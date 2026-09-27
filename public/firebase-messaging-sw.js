@@ -6,14 +6,14 @@
 importScripts('https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/10.13.0/firebase-messaging-compat.js');
 
-// Initialize the Firebase app in the service worker with default/fallback config
+// Initialize the Firebase app in the service worker with alsulaim-erp config
 firebase.initializeApp({
-  apiKey: "AIzaSyByjG0E7ctLIhsoNhgwL6CoMdzvrr8FN4Q",
-  authDomain: "suda-wallet.firebaseapp.com",
-  projectId: "suda-wallet",
-  storageBucket: "suda-wallet.firebasestorage.app",
-  messagingSenderId: "225048343678",
-  appId: "1:225048343678:web:2629936bff605a58ae142f"
+  apiKey: "AIzaSyAgotn_nMICi5GS7AHujdQAzQLdsRNp8kQ",
+  authDomain: "alsulaim-erp.firebaseapp.com",
+  projectId: "alsulaim-erp",
+  storageBucket: "alsulaim-erp.firebasestorage.app",
+  messagingSenderId: "204180754600",
+  appId: "1:204180754600:web:b408704116fd433527b29d"
 });
 
 const messaging = firebase.messaging();

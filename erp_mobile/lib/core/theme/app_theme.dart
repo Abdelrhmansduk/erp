@@ -13,7 +13,12 @@ class AppTheme {
   static const Color textMuted = Color(0xFF64748B);
 
   static ThemeData get lightTheme {
-    final baseTextTheme = GoogleFonts.cairoTextTheme();
+    TextTheme baseTextTheme;
+    try {
+      baseTextTheme = GoogleFonts.cairoTextTheme();
+    } catch (_) {
+      baseTextTheme = const TextTheme();
+    }
 
     return ThemeData(
       useMaterial3: true,

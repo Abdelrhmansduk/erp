@@ -4,14 +4,14 @@ import { getMessaging, Messaging, isSupported } from 'firebase/messaging';
 // Default / fallback Firebase configuration
 // Users can provide these via .env (VITE_FIREBASE_*) or in browser localStorage
 const DEFAULT_FIREBASE_CONFIG = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyByjG0E7ctLIhsoNhgwL6CoMdzvrr8FN4Q',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'suda-wallet.firebaseapp.com',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'suda-wallet',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'suda-wallet.firebasestorage.app',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '225048343678',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:225048343678:web:2629936bff605a58ae142f',
-  measurementId: 'G-53E47Z0ZRX',
-  vapidKey: import.meta.env.VITE_FIREBASE_VAPID_KEY || 'BEl8...demoVapidKey...Alsulaim2026'
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyAgotn_nMICi5GS7AHujdQAzQLdsRNp8kQ',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'alsulaim-erp.firebaseapp.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'alsulaim-erp',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'alsulaim-erp.firebasestorage.app',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '204180754600',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:204180754600:web:b408704116fd433527b29d',
+  measurementId: 'G-P89G8CRCKH',
+  vapidKey: import.meta.env.VITE_FIREBASE_VAPID_KEY || ''
 };
 
 export const getStoredFirebaseConfig = () => {
