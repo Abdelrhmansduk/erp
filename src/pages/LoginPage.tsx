@@ -30,10 +30,12 @@ import {
   AlertCircle,
   ChevronDown,
   Check,
-  User
+  User,
+  Bell
 } from 'lucide-react';
 import { performRealBiometricAuth, checkWebAuthnSupport, BiometricAuthResult } from '../services/webAuthnBiometricService';
 import { SaudiAssistantMascot } from '../components/auth/SaudiAssistantMascot';
+import { fcmService } from '../services/firebaseMessagingService';
 
 export interface SystemPortalOption {
   id: string;
@@ -267,9 +269,13 @@ interface LoginPageProps {
 // Unified Enterprise Login Page with Multi-Portal & Saudi Assistants
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const { currentLanguage, setLanguage, t } = useLanguage();
-  const { signIn, loading: authLoading, error: authError } = useAuthContext();
+  const { signIn, signInWithGoogle, loading: authLoading, error: authError } = useAuthContext();
   const { setActiveCompanyId } = useCompany();
   const { setActiveTab } = useAppStore();
+
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [pushStatus, setPushStatus] = useState<string | null>(null);
+  const [isSubscribingPush, setIsSubscribingPush] = useState(false);
 
   // Determine initial portal based on saved preference or URL param
   const getInitialPortal = (): SystemPortalOption => {
@@ -341,6 +347,41 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     setActiveCompanyId(selectedPortal.companyId);
     setActiveTab(selectedPortal.targetTab, selectedPortal.targetTitle);
     onLoginSuccess(selectedPortal.targetTab, selectedPortal.targetTitle, selectedPortal.companyId);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setIsGoogleLoading(true);
+    setLocalError(null);
+    try {
+      const result = await signInWithGoogle();
+      setIsGoogleLoading(false);
+      if (result.success) {
+        executeCompleteLogin();
+      } else {
+        setLocalError(result.error || 'تعذر تسجيل الدخول عبر حساب Google');
+      }
+    } catch (err: any) {
+      setIsGoogleLoading(false);
+      setLocalError(err.message || 'حدث خطأ أثناء الاتصال بخدمة Google');
+    }
+  };
+
+  const handleEnablePush = async () => {
+    setIsSubscribingPush(true);
+    setPushStatus(null);
+    try {
+      const res = await fcmService.requestPermissionAndGetToken();
+      setIsSubscribingPush(false);
+      if (res.token) {
+        setPushStatus('تم ربط وتفعيل إشعارات فيربيس (FCM) بنجاح على جهازك!');
+        setTimeout(() => setPushStatus(null), 5000);
+      } else {
+        setLocalError(res.error || 'تعذر تفعيل إشعارات فيربيس');
+      }
+    } catch (e: any) {
+      setIsSubscribingPush(false);
+      setLocalError('فشل تفعيل الإشعارات: ' + e.message);
+    }
   };
 
   const handleTriggerBiometric = async (type: 'fingerprint' | 'face') => {
@@ -1145,6 +1186,79 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     )}
                   </button>
                 </form>
+
+                {/* Google Sign-In with Supabase & FCM Notifications Status */}
+                <div style={{ marginTop: '12px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', margin: '0 0 10px 0', gap: '10px' }}>
+                    <div style={{ flex: 1, height: '1px', backgroundColor: '#e2e8f0' }} />
+                    <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>أو الدخول الموحد (SSO)</span>
+                    <div style={{ flex: 1, height: '1px', backgroundColor: '#e2e8f0' }} />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={isGoogleLoading || authLoading}
+                    style={{
+                      width: '100%',
+                      height: '42px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '10px',
+                      backgroundColor: '#ffffff',
+                      border: '1px solid #d1d5db',
+                      borderRadius: '9999px',
+                      color: '#1f2937',
+                      fontSize: '13px',
+                      fontWeight: '600',
+                      cursor: 'pointer',
+                      boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
+                      transition: 'all 0.2s ease',
+                    }}
+                  >
+                    {isGoogleLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-zinc-600" />
+                    ) : (
+                      <svg className="w-4 h-4" viewBox="0 0 24 24">
+                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
+                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
+                      </svg>
+                    )}
+                    <span>تسجيل الدخول بحساب Google (سوبابيس)</span>
+                  </button>
+
+                  {/* Firebase Push Activation Alert */}
+                  <div style={{ marginTop: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 12px', background: '#f8fafc', borderRadius: '10px', border: '1px dashed #cbd5e1' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Bell className="w-3.5 h-3.5 text-amber-500" />
+                      <span style={{ fontSize: '11px', color: '#475569', fontWeight: 600 }}>إشعارات فيربيس (FCM):</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleEnablePush}
+                      disabled={isSubscribingPush}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#0284c7',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textDecoration: 'underline'
+                      }}
+                    >
+                      {isSubscribingPush ? 'جاري التفعيل...' : 'تفعيل الإشعارات على هذا الجهاز'}
+                    </button>
+                  </div>
+                  {pushStatus && (
+                    <div style={{ marginTop: '4px', fontSize: '11px', color: '#059669', textAlign: 'center', fontWeight: 600 }}>
+                      ✓ {pushStatus}
+                    </div>
+                  )}
+                </div>
 
                 {/* Biometric Real Hardware WebAuthn Login Options */}
                 <div style={{ margin: '16px 0 12px 0' }}>

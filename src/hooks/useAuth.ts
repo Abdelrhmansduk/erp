@@ -7,6 +7,7 @@ export interface AuthContext {
   loading: boolean;
   error: string | null;
   signIn: (identifier: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  signInWithGoogle: () => Promise<{ success: boolean; error?: string; data?: any }>;
   signOut: () => Promise<void>;
   isAdmin: boolean;
   isFinance: boolean;
@@ -63,6 +64,25 @@ export const useAuth = (): AuthContext => {
     return { success: true };
   }, []);
 
+  const signInWithGoogle = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const result = await authService.signInWithGoogle();
+    setLoading(false);
+
+    if (result.error) {
+      const errMsg = result.error.message || 'فشل تسجيل الدخول عبر Google';
+      setError(errMsg);
+      return { success: false, error: errMsg };
+    }
+
+    if (result.data && 'email' in result.data && 'role' in result.data) {
+      setUser(result.data as UserProfile);
+    }
+    setError(null);
+    return { success: true, data: result.data };
+  }, []);
+
   const signOut = useCallback(async () => {
     setLoading(true);
     await authService.signOut();
@@ -77,6 +97,7 @@ export const useAuth = (): AuthContext => {
     loading,
     error,
     signIn,
+    signInWithGoogle,
     signOut,
     isAdmin: authService.isAdmin(user),
     isFinance: authService.isFinance(user),

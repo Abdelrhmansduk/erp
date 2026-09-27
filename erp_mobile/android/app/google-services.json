@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "225048343678",
+    "project_id": "suda-wallet",
+    "storage_bucket": "suda-wallet.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:225048343678:android:564308537d0bd7c5ae142f",
+        "android_client_info": {
+          "package_name": "sa.alsulaim.erp_mobile"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "225048343678-ov0ec5bikupkt6vh1qdu9d4rg6ovn576.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBxkiO9RoA8alLgWCRTrw7DhhfUDTimXRc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "225048343678-ov0ec5bikupkt6vh1qdu9d4rg6ovn576.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
