@@ -3,7 +3,18 @@
 -- Migration: 20261129000000_webauthn_biometrics_rls_and_audit.sql
 -- ============================================================================
 
--- 1. Extend `public.user_biometrics` with full FIDO2 cryptographic & revocation columns
+-- 1. Ensure `public.user_biometrics` exists & extend with full FIDO2 cryptographic & revocation columns
+CREATE TABLE IF NOT EXISTS public.user_biometrics (
+  id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+  company_id TEXT NOT NULL DEFAULT 'SAF',
+  user_id TEXT,
+  email TEXT NOT NULL,
+  credential_id TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  device_name TEXT DEFAULT 'Windows Hello / TouchID',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 ALTER TABLE public.user_biometrics
   ADD COLUMN IF NOT EXISTS sign_count INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS public_key_alg INTEGER NOT NULL DEFAULT -7,
