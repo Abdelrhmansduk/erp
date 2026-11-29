@@ -26,7 +26,6 @@ import {
   isFirebaseConfigured,
 } from '../services/firebaseClient';
 import { EmployeePhotoAvatar } from '../components/auth/EmployeePhotoAvatar';
-import { DEMO_AUTH_ENABLED, DEMO_QUICK_LOGIN_SECRET } from '../config/authMode';
 import {
   MARKETING_DISCLOSURE_LINE_AR,
   MARKETING_SENDER_IDENTITY,
@@ -72,10 +71,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
   // Account Activation / Registration State in Second Login Panel
   const [actFullName, setActFullName] = useState('');
   const [actEmail, setActEmail] = useState('');
-  const [actPhone, setActPhone] = useState('0543389314');
+  const [actPhone, setActPhone] = useState('');
   const [actCompanyId, setActCompanyId] = useState<'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR' | 'all'>('all');
   const [actDepartmentId, setActDepartmentId] = useState<DepartmentId>('executive');
-  const [actPassword, setActPassword] = useState(DEMO_QUICK_LOGIN_SECRET);
+  const [actPassword, setActPassword] = useState('');
   const [actAvatarUrl, setActAvatarUrl] = useState('');
   const [actCountryCode, setActCountryCode] = useState('SA');
   const [actAgeStatus, setActAgeStatus] = useState<'legal_adult_in_country' | 'minor_with_guardian_consent'>('legal_adult_in_country');
@@ -276,10 +275,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
     setStaffDirectory(getFullStaffDirectory());
     setIdentifier(newStaff.email);
     setAuthTab('login');
-    await executeQuickLogin(newStaff.email, actPassword || DEMO_QUICK_LOGIN_SECRET);
+    if (actPassword.trim()) {
+      await executeQuickLogin(newStaff.email, actPassword.trim());
+    } else {
+      setFlowState('login');
+    }
   };
 
-  const executeQuickLogin = async (loginEmail: string, loginPass = DEMO_QUICK_LOGIN_SECRET) => {
+  const executeQuickLogin = async (loginEmail: string, loginPass: string) => {
+    if (!loginPass.trim()) {
+      setErrorMsg('يرجى إدخال كلمة المرور القوية المعتمدة لحسابك المؤسسي (@kas.sa).');
+      return;
+    }
     setErrorMsg(null);
     setSuccessMsg(null);
     setIdentifier(loginEmail);
@@ -912,12 +919,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
                       <button
                         type="button"
                         onClick={() => {
-                          if (!DEMO_AUTH_ENABLED) {
-                            setFlowState('login');
-                            return;
-                          }
-                          setIdentifier('a.salif.dev@kas.sa');
-                          setPassword(DEMO_QUICK_LOGIN_SECRET);
+                          setFlowState('login');
                         }}
                         className="text-[11px] font-bold text-[#707070] hover:text-[#141414] transition-colors cursor-pointer"
                       >

@@ -279,10 +279,10 @@ export const UsersPage: React.FC = () => {
   };
 
   const handleDeleteBiometric = async (cred: RegisteredBiometricCredential) => {
-    if (!confirm(`هل أنت متأكد من حذف البصمة المسجلة (${cred.biometricType}) للمستخدم؟`)) return;
-    await removeStoredBiometricCredential(cred.id, cred.username);
+    if (!confirm(`هل أنت متأكد من إلغاء البصمة المسجلة (${cred.biometricType}) من الخادم للمستخدم؟`)) return;
+    await removeStoredBiometricCredential(cred.id, cred.email || cred.username, cred.credentialId);
     if (userForBiometrics) {
-      const updatedCreds = await getStoredBiometricCredentials(userForBiometrics.username);
+      const updatedCreds = await getStoredBiometricCredentials(userForBiometrics.email || userForBiometrics.username);
       setUserCredentials(updatedCreds);
 
       if (updatedCreds.length === 0) {

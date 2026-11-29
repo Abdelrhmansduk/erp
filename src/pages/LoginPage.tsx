@@ -538,16 +538,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [regFullName, setRegFullName] = useState('');
   const [regEmployeeNo, setRegEmployeeNo] = useState('');
   const [regEmail, setRegEmail] = useState('');
-  const [regPhone, setRegPhone] = useState('0543389314');
-  const [regNationalId, setRegNationalId] = useState('10');
+  const [regPhone, setRegPhone] = useState('');
+  const [regNationalId, setRegNationalId] = useState('');
   const [regCompanyId, setRegCompanyId] = useState<'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR' | 'all'>('SAF');
   const [regDepartmentId, setRegDepartmentId] = useState<DepartmentId>('finance');
   const [regJobTitle, setRegJobTitle] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regNewStrongPassword, setRegNewStrongPassword] = useState('');
   const [regAvatarUrl, setRegAvatarUrl] = useState('');
-  const [regOtpCode, setRegOtpCode] = useState('482910');
-  const [generatedOtp] = useState('482910');
+  const [regOtpCode, setRegOtpCode] = useState('');
+  const [regBindBiometric] = useState(true);
   const [regCountryCode, setRegCountryCode] = useState('SA');
   const [regAgeStatus, setRegAgeStatus] = useState<'legal_adult_in_country' | 'minor_with_guardian_consent'>('legal_adult_in_country');
   const [regGuardianName, setRegGuardianName] = useState('');
@@ -1263,7 +1263,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     setSuccessMsg(`تم إرسال رابط الدخول الموثق إلى بريدك المؤسسي (${identifier}). يرجى فتح الرسالة لإتمام الدخول.`);
   };
 
-  const handleSendOtpStep = (e: React.FormEvent) => {
+  const handleSendOtpStep = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!regFullName.trim() || !regEmail.trim() || !regPhone.trim()) {
       setErrorMsg('يرجى تعبئة الاسم الكامل والبريد الإلكتروني ورقم الجوال.');
@@ -1311,18 +1311,72 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       );
       return;
     }
+
     setErrorMsg(null);
-    setRegStep(2);
-    setSuccessMsg(`تم التحقق من كلمة المرور القوية وإرسال رمز التحقق الفوري (OTP: ${generatedOtp}) إلى الجوال ${regPhone}.`);
+    setLoading(true);
+    try {
+      const otpResp = await fetch('/api/auth/activation-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'send',
+          email: kasMatch.email,
+          fullName: regFullName.trim(),
+        }),
+      });
+      const otpJson = await otpResp.json().catch(() => ({}));
+      if (!otpResp.ok || !otpJson?.ok) {
+        setErrorMsg(
+          otpJson?.errorAr ||
+            'تعذر إرسال رمز التفعيل الحقيقي إلى بريدك الوظيفي (@kas.sa). يرجى المحاولة مجدداً.'
+        );
+        return;
+      }
+      setRegOtpCode('');
+      setRegStep(2);
+      setSuccessMsg(
+        `تم التحقق من كلمة المرور القوية وإرسال رمز تحقق حقيقي مكون من 6 أرقام إلى بريدك الوظيفي (${otpJson.maskedEmail || kasMatch.email}) عبر Resend (صالح لمدة 10 دقائق).`
+      );
+    } catch {
+      setErrorMsg('تعذر الاتصال بخدمة إرسال رمز التفعيل السحابية.');
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleVerifyOtpAndCreate = (e: React.FormEvent) => {
+  const handleVerifyOtpAndCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (regOtpCode.trim() !== generatedOtp && regOtpCode.trim().length < 4) {
-      setErrorMsg('رمز التحقق غير صحيح.');
+    const cleanOtp = regOtpCode.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setErrorMsg('يرجى إدخال رمز التفعيل الحقيقي المكون من 6 أرقام المرسل إلى بريدك الوظيفي.');
       return;
     }
     const cleanEmail = regEmail.trim().toLowerCase();
+
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const verifyResp = await fetch('/api/auth/activation-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'verify',
+          email: cleanEmail,
+          code: cleanOtp,
+        }),
+      });
+      const verifyJson = await verifyResp.json().catch(() => ({}));
+      if (!verifyResp.ok || !verifyJson?.ok || !verifyJson?.verified) {
+        setErrorMsg(verifyJson?.errorAr || 'رمز التفعيل غير صحيح أو منتهي الصلاحية.');
+        setLoading(false);
+        return;
+      }
+    } catch {
+      setErrorMsg('تعذر التحقق من رمز التفعيل عبر الخادم السحابي.');
+      setLoading(false);
+      return;
+    }
+
     const derivedUsername = cleanEmail.split('@')[0] || `emp_${Date.now()}`;
 
     // Persist Egypt PDPL Art. 1 & 12 Age / Guardian Consent Record
@@ -1375,12 +1429,35 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       setIdentifier(newStaff.email);
       setPassword(activePass);
       setShowDirectoryModal(false);
+
+      // Optional immediate hardware biometric binding right after verified activation
+      if (regBindBiometric && hwBioSupport.hasHardware) {
+        setSuccessMsg(
+          `تم تفعيل حسابك (${newStaff.full_name}) — يرجى مسح بصمتك الآن لربطها مباشرة بحسابك...`
+        );
+        const enrollRes = await enrollBiometricWithPassword(
+          newStaff.email,
+          activePass,
+          bioSensorType
+        );
+        if (enrollRes.success && enrollRes.user) {
+          routeVerifiedCorporateUser(
+            enrollRes.user.email || newStaff.email,
+            enrollRes.user.default_tab,
+            enrollRes.user.default_tab_title
+          );
+          return;
+        }
+      }
+
       setSuccessMsg(
         `تم تفعيل حسابك بنجاح (${newStaff.full_name}) — جاري توجيهك إلى ${CORPORATE_DEPARTMENTS[newStaff.department_id].nameAr}.`
       );
       void executeUnifiedSignIn(newStaff.email, activePass);
     } catch (err: any) {
       setErrorMsg(err?.message || 'رفض أمني: تعذر تفعيل الحساب.');
+    } finally {
+      setLoading(false);
     }
   };
 

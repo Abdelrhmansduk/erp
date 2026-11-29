@@ -22,6 +22,7 @@ import { UniversalNotificationToaster } from './components/common/UniversalNotif
 import { PwaInstallPrompt } from './components/common/PwaInstallPrompt';
 import { useModuleVisibility } from './hooks/useModuleVisibility';
 import { ExecutiveWelcomeScreen } from './components/auth/ExecutiveWelcomeScreen';
+import { CloudflareEntryGate } from './components/auth/CloudflareEntryGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { employeeMonitoringService } from './services/employeeMonitoringService';
 import { backgroundExecutionService } from './services/backgroundExecutionService';
@@ -1219,17 +1220,19 @@ export const App: React.FC = () => {
 
   return (
     <LanguageProvider>
-      <AuthProvider>
-        <CompanyProvider>
-          <IamSessionProvider>
-            <RBACProvider>
-              <ImpersonationProvider>
-                <MainContent />
-              </ImpersonationProvider>
-            </RBACProvider>
-          </IamSessionProvider>
-        </CompanyProvider>
-      </AuthProvider>
+      <CloudflareEntryGate>
+        <AuthProvider>
+          <CompanyProvider>
+            <IamSessionProvider>
+              <RBACProvider>
+                <ImpersonationProvider>
+                  <MainContent />
+                </ImpersonationProvider>
+              </RBACProvider>
+            </IamSessionProvider>
+          </CompanyProvider>
+        </AuthProvider>
+      </CloudflareEntryGate>
     </LanguageProvider>
   );
 };

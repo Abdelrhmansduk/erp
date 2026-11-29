@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v23-real-fido2-biometric-20261128';
+const CACHE_NAME = 'khalid-erp-pwa-v24-cloud-webauthn-cf-gate-20261129';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/logo.png',

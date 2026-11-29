@@ -2129,7 +2129,8 @@ export const authService = {
         companyId: resolved.companyId,
         systemScope: compMeta.nameAr,
       },
-      biometricType
+      biometricType,
+      { password: cleanPass }
     );
 
     if (!enrollRes.success || !enrollRes.credential) {

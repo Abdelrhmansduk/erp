@@ -17,6 +17,75 @@
 
 import { realErpDataStore } from './realErpDataStore';
 import { supabase, isSupabaseConfigured, isDummySupabase } from './supabaseClient';
+import { isLocalDevHostname } from './cloudflareEdgeService';
+
+export interface BiometricAuditLogEntry {
+  id: string;
+  company_id: string;
+  email: string;
+  action: 'enroll' | 'enroll_rejected' | 'login_success' | 'login_rejected' | 'revoke';
+  credential_id?: string | null;
+  device_name?: string | null;
+  reason?: string | null;
+  ip_address?: string | null;
+  colo?: string | null;
+  actor_email?: string | null;
+  created_at: string;
+}
+
+/**
+ * On production Cloudflare Edge domains (e.g. kas-erp.com and all subsidiary domains),
+ * ALL WebAuthn challenge issuance, cryptographic verification, and revocation execute
+ * strictly on the Cloudflare Edge Worker + Supabase (`service_role`).
+ */
+export function shouldUseCloudWebAuthnServer(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isLocalDevHostname(window.location.hostname)) return false;
+  return window.location.protocol === 'https:';
+}
+
+async function getCurrentSupabaseBearerHeader(): Promise<Record<string, string>> {
+  if (!isSupabaseConfigured || isDummySupabase) return {};
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function isConditionalMediationAvailable(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof window.PublicKeyCredential === 'undefined') {
+    return false;
+  }
+  const pkc = window.PublicKeyCredential as unknown as {
+    isConditionalMediationAvailable?: () => Promise<boolean>;
+  };
+  if (typeof pkc.isConditionalMediationAvailable !== 'function') return false;
+  try {
+    return Boolean(await pkc.isConditionalMediationAvailable());
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchBiometricAuditLogs(): Promise<BiometricAuditLogEntry[]> {
+  if (!shouldUseCloudWebAuthnServer()) return [];
+  try {
+    const authHeaders = await getCurrentSupabaseBearerHeader();
+    const resp = await fetch('/api/webauthn/audit', {
+      method: 'GET',
+      headers: { Accept: 'application/json', ...authHeaders },
+      cache: 'no-store',
+    });
+    if (!resp.ok) return [];
+    const data = await resp.json().catch(() => ({}));
+    return Array.isArray(data?.logs) ? (data.logs as BiometricAuditLogEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 export interface BiometricAuthResult {
   success: boolean;
@@ -338,7 +407,8 @@ export const registerUserBiometric = async (
     companyId?: string;
     systemScope?: string;
   },
-  biometricType: 'Touch ID (بصمة إصبع)' | 'Face ID (بصمة وجه)' | 'بصمة مزدوجة'
+  biometricType: 'Touch ID (بصمة إصبع)' | 'Face ID (بصمة وجه)' | 'بصمة مزدوجة',
+  authProof?: { password?: string }
 ): Promise<{
   success: boolean;
   credential?: RegisteredBiometricCredential;
@@ -357,6 +427,176 @@ export const registerUserBiometric = async (
   const canonicalEmail = normalizeIdentityKey(
     user.email || (user.username.includes('@') ? user.username : `${user.username}@kas.sa`)
   );
+
+  // ── Production Cloud Server-Side Registration (Cloudflare Edge KV + Supabase service_role) ──
+  if (shouldUseCloudWebAuthnServer()) {
+    try {
+      const authHeaders = await getCurrentSupabaseBearerHeader();
+      const optResp = await fetch('/api/webauthn/register/options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          email: canonicalEmail,
+          password: authProof?.password || undefined,
+        }),
+      });
+      const optJson = await optResp.json().catch(() => ({}));
+      if (!optResp.ok || !optJson?.ok || !optJson?.challenge) {
+        return {
+          success: false,
+          errorMessage:
+            optJson?.errorAr ||
+            'رفض أمني من الخادم: تعذر إصدار تحدي تسجيل البصمة السحابي.',
+        };
+      }
+
+      const serverChallenge = String(optJson.challenge);
+      const serverRpId = String(optJson.rpId || resolveEffectiveRpId());
+      const serverUserHandle = String(optJson.userHandle || '');
+      const serverExclude: PublicKeyCredentialDescriptor[] = Array.isArray(
+        optJson.excludeCredentials
+      )
+        ? optJson.excludeCredentials.map((c: { id: string }) => ({
+            type: 'public-key' as const,
+            id: base64OrUrlToBytes(c.id) as unknown as BufferSource,
+            transports: ['internal'] as AuthenticatorTransport[],
+          }))
+        : [];
+
+      const newCred = (await navigator.credentials.create({
+        publicKey: {
+          challenge: base64OrUrlToBytes(serverChallenge) as unknown as BufferSource,
+          rp: {
+            name: `مجموعة خالد السليم القابضة ERP — ${user.systemScope || 'النفاذ الموحد'}`,
+            id: serverRpId,
+          },
+          user: {
+            id: base64OrUrlToBytes(serverUserHandle) as unknown as BufferSource,
+            name: canonicalEmail,
+            displayName: `${user.fullName} (${canonicalEmail})`,
+          },
+          pubKeyCredParams: [
+            { type: 'public-key', alg: -7 },
+            { type: 'public-key', alg: -257 },
+          ],
+          excludeCredentials: serverExclude,
+          authenticatorSelection: {
+            authenticatorAttachment: 'platform',
+            userVerification: 'required',
+            residentKey: 'preferred',
+          },
+          timeout: 60000,
+          attestation: 'none',
+        },
+      })) as PublicKeyCredential | null;
+
+      if (!newCred) {
+        return {
+          success: false,
+          errorMessage: 'لم يتم استلام مفتاح البصمة المشفر من مستشعر الجهاز.',
+        };
+      }
+
+      const attestationResp = newCred.response as AuthenticatorAttestationResponse & {
+        getPublicKey?: () => ArrayBuffer | null;
+        getPublicKeyAlgorithm?: () => number;
+        getAuthenticatorData?: () => ArrayBuffer;
+      };
+      const spkiBuf =
+        typeof attestationResp.getPublicKey === 'function' ? attestationResp.getPublicKey() : null;
+      const authDataBuf =
+        typeof attestationResp.getAuthenticatorData === 'function'
+          ? attestationResp.getAuthenticatorData()
+          : null;
+      const publicKeyAlg =
+        typeof attestationResp.getPublicKeyAlgorithm === 'function'
+          ? attestationResp.getPublicKeyAlgorithm()
+          : -7;
+      const rawIdB64Url = bytesToBase64Url(newCred.rawId);
+      const authType: RegisteredBiometricCredential['authenticatorType'] =
+        biometricType === 'Touch ID (بصمة إصبع)'
+          ? 'touch-id'
+          : biometricType === 'Face ID (بصمة وجه)'
+            ? 'face-id'
+            : 'windows-hello';
+
+      const verifyResp = await fetch('/api/webauthn/register/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          email: canonicalEmail,
+          challenge: serverChallenge,
+          credentialId: rawIdB64Url,
+          clientDataJSON: bytesToBase64Url(attestationResp.clientDataJSON),
+          authenticatorData: authDataBuf ? bytesToBase64Url(authDataBuf) : '',
+          publicKeySpki: spkiBuf ? bytesToBase64Url(spkiBuf) : '',
+          publicKeyAlg,
+          deviceName: support.detectedDevice,
+          fullName: user.fullName,
+          companyId: user.companyId || 'SAF',
+          userId: user.id,
+          biometricType,
+          authenticatorType: authType,
+        }),
+      });
+      const verifyJson = await verifyResp.json().catch(() => ({}));
+      if (!verifyResp.ok || !verifyJson?.ok || !verifyJson?.credential) {
+        return {
+          success: false,
+          errorMessage:
+            verifyJson?.errorAr ||
+            'رفض الخادم توثيق مفتاح البصمة الرقمية في السحابة.',
+        };
+      }
+
+      const cloudRecord: RegisteredBiometricCredential = {
+        id: verifyJson.credential.id,
+        credentialId: rawIdB64Url,
+        userId: user.id,
+        username: user.username.includes('@') ? user.username.split('@')[0] : user.username,
+        email: canonicalEmail,
+        fullName: user.fullName,
+        companyId: user.companyId || 'SAF',
+        deviceName: support.detectedDevice,
+        authenticatorType: authType,
+        biometricType,
+        publicKeySpki: verifyJson.credential.publicKeySpki,
+        publicKeyAlg,
+        userHandleB64Url: serverUserHandle,
+        signCount: verifyJson.credential.signCount ?? 0,
+        rpId: serverRpId,
+        enrolledAt: verifyJson.credential.enrolledAt || new Date().toISOString(),
+        lastUsedAt: verifyJson.credential.lastUsedAt || new Date().toISOString(),
+        systemScope: user.systemScope || 'جميع المنظومات',
+        status: 'نشط',
+      };
+
+      // Local hint cache only (authoritative verification lives exclusively on Cloudflare Edge + Supabase)
+      await realErpDataStore.addRecord<RegisteredBiometricCredential>(
+        'user_biometrics',
+        cloudRecord,
+        INITIAL_SEEDED_CREDENTIALS
+      );
+      syncCredentialWithAttendanceGate(canonicalEmail, rawIdB64Url);
+      localStorage.setItem(`alsulaim_webauthn_cred_${canonicalEmail}`, rawIdB64Url);
+      return { success: true, credential: cloudRecord };
+    } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : '';
+      const errMsg = err instanceof Error ? err.message : '';
+      if (errName === 'NotAllowedError' || errName === 'AbortError') {
+        return {
+          success: false,
+          canceled: true,
+          errorMessage: 'تم إلغاء نافذة تسجيل البصمة من نظام التشغيل أو انتهت مهلة المسح.',
+        };
+      }
+      return {
+        success: false,
+        errorMessage: errMsg || 'تعذر تسجيل البصمة العتادية عبر الخادم السحابي.',
+      };
+    }
+  }
+
   const rpId = resolveEffectiveRpId();
   const challenge = new Uint8Array(32);
   window.crypto.getRandomValues(challenge);
@@ -845,6 +1085,131 @@ export const verifyAuthorizedUserBiometricLogin = async (
     };
   }
 
+  // ── Production Cloud Server-Side Verification (Cloudflare Edge KV + Supabase service_role) ──
+  if (shouldUseCloudWebAuthnServer()) {
+    try {
+      const optResp = await fetch('/api/webauthn/login/options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail }),
+      });
+      const optJson = await optResp.json().catch(() => ({}));
+      if (optResp.status === 404 || optJson?.notEnrolled) {
+        return {
+          success: false,
+          isRealHardware: true,
+          notEnrolled: true,
+          errorMessage:
+            optJson?.errorAr ||
+            `لم يتم تسجيل بصمة رقمية سحابية لحساب (${cleanEmail}) بعد. يرجى التحقق بكلمة المرور لربط بصمتك.`,
+        };
+      }
+      if (!optResp.ok || !optJson?.ok || !optJson?.challenge) {
+        return {
+          success: false,
+          isRealHardware: true,
+          errorMessage:
+            optJson?.errorAr || 'تعذر الحصول على تحدي البصمة المشفر من الخادم السحابي.',
+        };
+      }
+
+      const serverChallenge = String(optJson.challenge);
+      const serverRpId = String(optJson.rpId || resolveEffectiveRpId());
+      const allowCreds: PublicKeyCredentialDescriptor[] = Array.isArray(optJson.allowCredentials)
+        ? optJson.allowCredentials.map((c: { id: string }) => ({
+            type: 'public-key' as const,
+            id: base64OrUrlToBytes(c.id) as unknown as BufferSource,
+            transports: ['internal'] as AuthenticatorTransport[],
+          }))
+        : [];
+
+      const assertion = (await navigator.credentials.get({
+        publicKey: {
+          challenge: base64OrUrlToBytes(serverChallenge) as unknown as BufferSource,
+          timeout: 60000,
+          rpId: serverRpId,
+          userVerification: 'required',
+          allowCredentials: allowCreds,
+        },
+      })) as PublicKeyCredential | null;
+
+      if (!assertion) {
+        return {
+          success: false,
+          isRealHardware: true,
+          errorMessage: 'لم يتم استلام تأكيد البصمة من مستشعر الجهاز.',
+        };
+      }
+
+      const resp = assertion.response as AuthenticatorAssertionResponse;
+      const assertedCredId = bytesToBase64Url(assertion.rawId);
+      const verifyResp = await fetch('/api/webauthn/login/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: cleanEmail,
+          challenge: serverChallenge,
+          credentialId: assertedCredId,
+          clientDataJSON: bytesToBase64Url(resp.clientDataJSON),
+          authenticatorData: bytesToBase64Url(resp.authenticatorData),
+          signature: bytesToBase64Url(resp.signature),
+          userHandle:
+            resp.userHandle && resp.userHandle.byteLength > 0
+              ? bytesToBase64Url(resp.userHandle)
+              : '',
+        }),
+      });
+      const verifyJson = await verifyResp.json().catch(() => ({}));
+      if (!verifyResp.ok || !verifyJson?.ok || !verifyJson?.verified) {
+        return {
+          success: false,
+          isRealHardware: true,
+          tamperedOrMismatch: Boolean(verifyJson?.tamperedOrMismatch),
+          errorMessage:
+            verifyJson?.errorAr ||
+            'رفض أمني من الخادم: فشلت مطابقة البصمة مع المفتاح العام لصاحب الحساب المخوّل.',
+        };
+      }
+
+      // Hydrate a genuine RLS-backed Supabase JWT session when issued by the Edge Worker
+      if (verifyJson.supabaseOtpHash && isSupabaseConfigured && !isDummySupabase) {
+        void supabase.auth
+          .verifyOtp({
+            token_hash: String(verifyJson.supabaseOtpHash),
+            type: 'magiclink',
+          })
+          .catch(() => {});
+      }
+
+      syncCredentialWithAttendanceGate(cleanEmail, assertedCredId);
+      return {
+        success: true,
+        isRealHardware: true,
+        credentialId: assertedCredId,
+        verifiedEmail: verifyJson.email || cleanEmail,
+        verifiedFullName: verifyJson.fullName || cleanEmail,
+        authenticatorType: verifyJson.authenticatorType || 'generic-biometric',
+      };
+    } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : '';
+      const errMsg = err instanceof Error ? err.message : '';
+      if (errName === 'NotAllowedError' || errName === 'AbortError') {
+        return {
+          success: false,
+          isRealHardware: true,
+          canceled: true,
+          errorMessage:
+            'فشلت مطابقة البصمة أو تم إلغاء نافذة المستشعر — تأكد من مسح بصمة الشخص المخوّل صاحب الحساب.',
+        };
+      }
+      return {
+        success: false,
+        isRealHardware: true,
+        errorMessage: errMsg || 'تعذر الاتصال بخادم التحقق البيومتري السحابي.',
+      };
+    }
+  }
+
   const rpId = resolveEffectiveRpId();
   const allSystemCredentials = await getStoredBiometricCredentials();
   const userCredentials = allSystemCredentials.filter(
@@ -1058,7 +1423,8 @@ export const testBiometricAssertion = async (
  */
 export const removeStoredBiometricCredential = async (
   recordId: string,
-  usernameOrEmail?: string
+  usernameOrEmail?: string,
+  credentialId?: string
 ): Promise<boolean> => {
   await realErpDataStore.deleteRecord<RegisteredBiometricCredential>(
     'user_biometrics',
@@ -1066,7 +1432,23 @@ export const removeStoredBiometricCredential = async (
     INITIAL_SEEDED_CREDENTIALS
   );
 
-  if (isSupabaseConfigured && !isDummySupabase) {
+  if (shouldUseCloudWebAuthnServer()) {
+    try {
+      const authHeaders = await getCurrentSupabaseBearerHeader();
+      await fetch('/api/webauthn/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          recordId,
+          credentialId: credentialId || undefined,
+          email: usernameOrEmail || undefined,
+          reason: 'revoked_from_erp_admin_or_settings',
+        }),
+      });
+    } catch {
+      // non-blocking
+    }
+  } else if (isSupabaseConfigured && !isDummySupabase) {
     try {
       await supabase.from('user_biometrics').delete().eq('id', recordId);
     } catch {

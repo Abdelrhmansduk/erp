@@ -272,6 +272,14 @@ async function deployMainEdgeWorker(assetsJwt) {
     workerSource = workerSource.replace('/*__KAS_MARKETING_SITES_GATEWAY__*/', `${sitesGatewaySrc}\n`);
     console.log('  🌐 Marketing Group Websites Gateway inlined (/api/marketing-sites/*)');
   }
+
+  // Inline the Server-Side WebAuthn / FIDO2 & Real Activation OTP Gateway
+  const webAuthnGatewayPath = path.join(ROOT, 'scripts', 'lib', 'kasWebAuthnGateway.mjs');
+  if (workerSource.includes('/*__KAS_WEBAUTHN_GATEWAY__*/') && fs.existsSync(webAuthnGatewayPath)) {
+    const webAuthnSrc = fs.readFileSync(webAuthnGatewayPath, 'utf8').replace(/^export\s+/gm, '');
+    workerSource = workerSource.replace('/*__KAS_WEBAUTHN_GATEWAY__*/', `${webAuthnSrc}\n`);
+    console.log('  🔐 Server-Side WebAuthn & Activation OTP Gateway inlined (/api/webauthn/*, /api/auth/activation-otp)');
+  }
   const metadata = {
     main_module: 'edge-worker.mjs',
     compatibility_date: '2026-11-01',
@@ -324,6 +332,7 @@ async function syncEncryptedSecrets() {
     SUPABASE_SERVICE_ROLE_KEY: localEnv.SUPABASE_SERVICE_ROLE_KEY || localEnv.SUPABASE_SECRET_KEY,
     RESEND_API_KEY: localEnv.RESEND_API_KEY,
     RESEND_FROM_EMAIL: localEnv.RESEND_FROM_EMAIL || 'HR@kas-erp.com',
+    TURNSTILE_SECRET_KEY: pick('TURNSTILE_SECRET_KEY') || pick('CLOUDFLARE_TURNSTILE_SECRET_KEY'),
     // Faris & Noura optional cloned-voice cloud TTS (ElevenLabs) + spend caps — stored encrypted
     ELEVENLABS_API_KEY: pick('ELEVENLABS_API_KEY'),
     ELEVENLABS_VOICE_FARIS: pick('ELEVENLABS_VOICE_FARIS'),

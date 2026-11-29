@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'data/erp_system_data.dart';
+import 'services/biometric_auth_service.dart';
 import 'theme/erp_tokens.dart';
 import 'widgets/workspace_views.dart';
 import 'widgets/wms_field_scanner_view.dart';
@@ -1595,11 +1596,24 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () {
-                        if (_emailController.text.trim().isEmpty) {
-                          _applyPortalDefaults(portal);
+                      onPressed: () async {
+                        final email = _emailController.text.trim().toLowerCase();
+                        if (email.isEmpty) {
+                          setState(() {
+                            _authError = 'يرجى إدخال البريد الوظيفي (@kas.sa) للموظف المخوّل قبل مسح البصمة.';
+                          });
+                          return;
                         }
-                        _handleSignIn();
+                        final outcome = await BiometricAuthService.authenticateAuthorizedEmployee(email);
+                        if (!mounted) return;
+                        if (outcome.success) {
+                          setState(() => _authError = null);
+                          _handleSignIn();
+                        } else {
+                          setState(() {
+                            _authError = outcome.errorMessageAr ?? 'فشلت مطابقة البصمة مع صاحب الحساب المخوّل.';
+                          });
+                        }
                       },
                       style: OutlinedButton.styleFrom(
                         foregroundColor: ErpTokens.ink,

@@ -117,7 +117,7 @@ async function main() {
     executablePath,
     headless: true,
     defaultViewport: { width: 1440, height: 900 },
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu', '--host-resolver-rules=MAP localhost 127.0.0.1'],
   });
 
   let exitCode = 0;
@@ -251,10 +251,13 @@ async function main() {
     console.log(`     ✅ Table 2 (ورقة: الجدول C3:O112) rendered: ${hasBoqTable}`);
 
     // Open WhatsApp Share Modal from Table 1 (`[data-slot="exact-est-whatsapp-btn"]`)
-    const estWaBtn = await page.$('[data-slot="exact-est-whatsapp-btn"]');
+    const estWaBtn = await page.waitForSelector('[data-slot="exact-est-whatsapp-btn"]', { timeout: 6000 }).catch(() => null);
     if (estWaBtn) {
-      await estWaBtn.click();
-      await new Promise((r) => setTimeout(r, 600));
+      await page.evaluate((el) => {
+        el.scrollIntoView({ block: 'center' });
+        el.click();
+      }, estWaBtn);
+      await new Promise((r) => setTimeout(r, 900));
     }
     const modalText = await page.evaluate(() => document.body.innerText || '');
     const hasShareModal = modalText.includes(
@@ -270,6 +273,74 @@ async function main() {
     await page.screenshot({ path: KAS_MODAL_SCREENSHOT, fullPage: false });
     console.log(`     📸 Saved KAS Share & Attachment Modal screenshot → ${KAS_MODAL_SCREENSHOT}`);
 
+    // 5.75️⃣ Real Chromium CDP Virtual Authenticator WebAuthn E2E Test (Isolated Incognito Context)
+    console.log('  5.75️⃣ Testing Real WebAuthn / FIDO2 Virtual Authenticator on LoginPage...');
+    const bioContext = await browser.createBrowserContext();
+    const bioPage = await bioContext.newPage();
+    bioPage.on('pageerror', (err) => consoleErrors.push(err.message));
+    const cdp = await bioPage.createCDPSession();
+    await cdp.send('WebAuthn.enable');
+    await cdp.send('WebAuthn.addVirtualAuthenticator', {
+      options: {
+        protocol: 'ctap2',
+        transport: 'internal',
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+    await bioPage.evaluateOnNewDocument((digest) => {
+      localStorage.setItem(
+        'ALSULAIM_STAFF_PASSWORD_HASHES_V1',
+        JSON.stringify({ 'khalid@kas.sa': digest })
+      );
+    }, ephemeralDigest);
+    const bioUrl = baseUrl.replace('127.0.0.1', 'localhost');
+    await bioPage.goto(bioUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await new Promise((r) => setTimeout(r, 1500));
+
+    // If initial route is LandingPage, navigate to LoginPage first
+    const bioTriggerInitial = await bioPage.$('#biometric-signin-trigger-btn');
+    if (!bioTriggerInitial) {
+      await bioPage.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('button, a'));
+        const loginNav = btns.find((b) => (b.textContent || '').match(/بوابة النفاذ|تسجيل الدخول/));
+        if (loginNav && loginNav instanceof HTMLElement) loginNav.click();
+      });
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+
+    // Click "البصمة الرقمية" button on LoginPage
+    const bioTriggerBtn = await bioPage.waitForSelector('#biometric-signin-trigger-btn', { timeout: 5000 }).catch(() => null);
+    let bioEnrolledAndLoggedIn = false;
+    if (bioTriggerBtn) {
+      await bioTriggerBtn.click();
+      await new Promise((r) => setTimeout(r, 800));
+      const enrollPassInput = await bioPage.waitForSelector('#biometric-enroll-password-input', { timeout: 4000 }).catch(() => null);
+      const enrollSubmitBtn = await bioPage.$('#biometric-enroll-submit-btn');
+      if (enrollPassInput && enrollSubmitBtn) {
+        await enrollPassInput.type(ephemeralPass, { delay: 10 });
+        await enrollSubmitBtn.click();
+        await new Promise((r) => setTimeout(r, 3000));
+        const afterEnrollBody = await bioPage.evaluate(() => document.body.innerText || '');
+        const storedCreds = await bioPage.evaluate(
+          () => localStorage.getItem('alsulaim_webauthn_cred_khalid@kas.sa') || ''
+        );
+        bioEnrolledAndLoggedIn =
+          storedCreds.length > 10 &&
+          (afterEnrollBody.includes('خالد') || afterEnrollBody.includes('بصمة'));
+        if (!bioEnrolledAndLoggedIn) {
+          console.log('     ⚠️ Bio E2E debug:', {
+            storedCredLen: storedCreds.length,
+            snippet: afterEnrollBody.slice(0, 260),
+          });
+        }
+      }
+    }
+    await bioContext.close();
+    console.log(`     ✅ Virtual Authenticator FIDO2 Enroll & Verify passed: ${bioEnrolledAndLoggedIn}`);
+
     console.log(`  6️⃣  Runtime Page Errors: ${consoleErrors.length}`);
 
     if (
@@ -282,6 +353,7 @@ async function main() {
       !hasBoqTable ||
       !hasShareModal ||
       !hasLiveEmbeddedPreview ||
+      !bioEnrolledAndLoggedIn ||
       consoleErrors.length > 0
     ) {
       exitCode = 1;

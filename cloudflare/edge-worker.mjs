@@ -11,6 +11,7 @@
 
 /*__KAS_SESSION_BRIDGE__*/
 /*__KAS_MARKETING_SITES_GATEWAY__*/
+/*__KAS_WEBAUTHN_GATEWAY__*/
 
 const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
@@ -1154,6 +1155,41 @@ export default {
           password: body?.password,
         });
         return jsonResponse(result.body, result.status);
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err) }, 500);
+      }
+    }
+
+    // 7i. Server-Side WebAuthn / FIDO2 & Real Activation OTP Gateway (/api/webauthn/* & /api/auth/activation-otp)
+    if (path.startsWith('/api/webauthn/') || path === '/api/auth/activation-otp') {
+      // eslint-disable-next-line no-undef
+      if (typeof handleKasWebAuthnGateway !== 'function') {
+        return jsonResponse({ ok: false, error: 'WebAuthn gateway not bundled' }, 503);
+      }
+      try {
+        const parsedBody =
+          request.method === 'POST' ? await request.json().catch(() => ({})) : {};
+        // eslint-disable-next-line no-undef
+        const out = await handleKasWebAuthnGateway({
+          method: request.method,
+          pathname: path,
+          origin: url.origin,
+          hostname: url.hostname,
+          ip: request.headers.get('CF-Connecting-IP') || '0.0.0.0',
+          colo: cf.colo || 'EDGE',
+          body: parsedBody,
+          authHeader: request.headers.get('Authorization') || '',
+          kv: env.EDGE_KV,
+          supabaseUrl: env.SUPABASE_URL || env.VITE_SUPABASE_URL,
+          serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY,
+          // eslint-disable-next-line no-undef
+          hashes: typeof KAS_EMPLOYEE_PASSWORD_HASHES !== 'undefined' ? KAS_EMPLOYEE_PASSWORD_HASHES : {},
+          // eslint-disable-next-line no-undef
+          verifyPasswordFn: typeof kasBridgeVerifyPassword === 'function' ? kasBridgeVerifyPassword : null,
+          resendApiKey: env.RESEND_API_KEY || '',
+          resendFromEmail: env.RESEND_FROM_EMAIL || 'KAS Holding Security <HR@kas-erp.com>',
+        });
+        return jsonResponse(out.body || {}, out.status || 200);
       } catch (err) {
         return jsonResponse({ ok: false, error: String(err) }, 500);
       }
