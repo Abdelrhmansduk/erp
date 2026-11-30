@@ -119,6 +119,97 @@ describe('Executive Group Analytics Exclusive Allowlist (5 Viewers)', () => {
     expect(authService.isTabAuthorizedForUser(financeUser, 'dashboard')).toBe(false);
   });
 
+  it('restricts khalid@kas.sa strictly to Analytics, KPIs, Radars, and Reports ONLY (zero operational or setup clutter)', () => {
+    const khalid = buildProfileFromDirectory('khalid@kas.sa');
+    // Allowed: All Analytics, KPIs, Dashboards, Monitoring & Reports
+    for (const allowed of [
+      'dashboard',
+      'group-command-center',
+      'admin-dashboard',
+      'reports',
+      'financial-reports',
+      'sales-reports',
+      'recruitment-reports',
+      'ifrs-engine',
+      'income-statement',
+      'balance-sheet',
+      'trial-balance',
+      'cost-centers',
+      'employee-monitoring',
+      'daily-work-reports',
+      'attendances',
+      'hr-alerts-compliance',
+      'activity-log',
+      'crm-marketing-hub',
+      'csat-surveys',
+      'website-visitors',
+      'boq-analytics',
+    ]) {
+      expect(authService.isTabAuthorizedForUser(khalid, allowed)).toBe(true);
+    }
+
+    // Blocked for Khalid: Operational data-entry, contracts, CVs, vouchers, WMS, IAM setup, ESS profile
+    for (const operationalTab of [
+      'create-contract',
+      'current-contracts',
+      'orders',
+      'create-rent',
+      'create-cv',
+      'cvs-recruitment',
+      'add-employee',
+      'employees',
+      'payrolls',
+      'receipt-vouchers',
+      'payment-vouchers',
+      'zatca',
+      'shelter-suite',
+      'kas-warehouse',
+      'kas-exact-sheets',
+      'kas-suite',
+      'settings',
+      'users',
+      'module-visibility',
+      'profile',
+    ]) {
+      expect(authService.isTabAuthorizedForUser(khalid, operationalTab)).toBe(false);
+    }
+  });
+
+  it('isolates KAS company and KAS reports exclusively to Abdulrahman (full) and Khalid (reports/KPIs), hiding KAS from Hani, Nasser, and Reem', () => {
+    const khalid = buildProfileFromDirectory('khalid@kas.sa');
+    const abdulrahman = buildProfileFromDirectory('a.salif.dev@kas.sa');
+    const hani = buildProfileFromDirectory('hani@kas.sa');
+    const nasser = buildProfileFromDirectory('n.alshetwi@kas.sa');
+    const reem = buildProfileFromDirectory('hr@kas.sa');
+
+    // Abdulrahman: full KAS access + KAS reports
+    expect(authService.canAccessKasCompanyOrReports(abdulrahman)).toBe(true);
+    expect(authService.validateCompanyAccess(abdulrahman, 'KAS').allowed).toBe(true);
+    expect(authService.isTabAuthorizedForUser(abdulrahman, 'kas-suite')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(abdulrahman, 'kas-warehouse')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(abdulrahman, 'boq-analytics')).toBe(true);
+
+    // Khalid: KAS reports & analytics ONLY (no operational KAS forms)
+    expect(authService.canAccessKasCompanyOrReports(khalid)).toBe(true);
+    expect(authService.validateCompanyAccess(khalid, 'KAS').allowed).toBe(true);
+    expect(authService.isTabAuthorizedForUser(khalid, 'boq-analytics')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(khalid, 'reports')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(khalid, 'kas-suite')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(khalid, 'kas-warehouse')).toBe(false);
+
+    // Other management members (Hani, Nasser, Reem): ZERO access to KAS company or KAS analytics/tabs
+    for (const otherExec of [hani, nasser, reem]) {
+      expect(authService.canAccessKasCompanyOrReports(otherExec)).toBe(false);
+      expect(authService.validateCompanyAccess(otherExec, 'KAS').allowed).toBe(false);
+      expect(authService.isTabAuthorizedForUser(otherExec, 'kas-suite')).toBe(false);
+      expect(authService.isTabAuthorizedForUser(otherExec, 'tenders-boq')).toBe(false);
+      expect(authService.isTabAuthorizedForUser(otherExec, 'boq-analytics')).toBe(false);
+      expect(authService.isTabAuthorizedForUser(otherExec, 'kas-commercial')).toBe(false);
+      expect(authService.isTabAuthorizedForUser(otherExec, 'kas-warehouse')).toBe(false);
+      expect(authService.isTabAuthorizedForUser(otherExec, 'kas-exact-sheets')).toBe(false);
+    }
+  });
+
   it('returns false for external agency partners even on analytics queries', () => {
     const agencyProfile: UserProfile = {
       id: 'AG-01',

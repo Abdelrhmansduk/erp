@@ -5,8 +5,9 @@ import { useAuthContext } from '../../contexts/AuthContext';
 import { useAppStore } from '../../stores/appStore';
 import {
   authService,
-   resolveDepartmentAndCompany,
+  resolveDepartmentAndCompany,
 } from '../../services/authService';
+import { isKhalidAnalyticsOnlyUser } from '../../config/executiveAnalyticsAccess';
 import { ProductionDataHubModal } from '../database/ProductionDataHubModal';
 import { UniversalDocumentExtractorModal } from '../common/UniversalDocumentExtractorModal';
 import { EnterpriseErrorMonitorPanel } from '../monitoring/EnterpriseErrorMonitorPanel';
@@ -100,6 +101,7 @@ export const Header: React.FC<HeaderProps> = ({
   }, [activeTabTitle, activeTab, currentLanguage.code, t]);
 
   const effectiveProfile = authUser || authService.getCurrentUser();
+  const isKhalidAnalyticsOnly = isKhalidAnalyticsOnlyUser(effectiveProfile?.email);
   const resolvedScope = useMemo(() => {
     if (!effectiveProfile) {
       return resolveDepartmentAndCompany('a.alkinani.acc@kas.sa');
@@ -391,7 +393,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Left Section: Clean Non-Overlapping Mobbin Pills */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {resolvedScope.departmentId === 'executive' && (
+          {resolvedScope.departmentId === 'executive' && !isKhalidAnalyticsOnly && (
             <button
               type="button"
               onClick={() => setShowDataHubModal(true)}
@@ -404,33 +406,37 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {/* Live Enterprise Error Monitor */}
-          <button
-            type="button"
-            onClick={() => setShowErrorMonitorModal(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
-            title="رادار مراقبة وتشخيص الأخطاء المباشر ومحرك الإصلاح الذاتي"
-          >
-            <Activity className="w-3.5 h-3.5 text-[#707070] shrink-0" data-colored-icon="true" />
-            <span className="hidden 2xl:inline">
-              {openErrorCount > 0
-                ? t('header.systemErrors', 'الأخطاء')
-                : t('header.systemHealth', 'سلامة النظام')}
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[10px] font-bold font-mono leading-none">
-              {openErrorCount > 0 ? openErrorCount : '100%'}
-            </span>
-          </button>
+          {!isKhalidAnalyticsOnly && (
+            <button
+              type="button"
+              onClick={() => setShowErrorMonitorModal(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+              title="رادار مراقبة وتشخيص الأخطاء المباشر ومحرك الإصلاح الذاتي"
+            >
+              <Activity className="w-3.5 h-3.5 text-[#707070] shrink-0" data-colored-icon="true" />
+              <span className="hidden 2xl:inline">
+                {openErrorCount > 0
+                  ? t('header.systemErrors', 'الأخطاء')
+                  : t('header.systemHealth', 'سلامة النظام')}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[10px] font-bold font-mono leading-none">
+                {openErrorCount > 0 ? openErrorCount : '100%'}
+              </span>
+            </button>
+          )}
 
           {/* Universal Document & 100-Invoice Auto-Extractor Button */}
-          <button
-            type="button"
-            onClick={() => setShowUniversalExtractor(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#141414] hover:bg-[#262626] text-[#ffffff] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
-            title="رفع واستخلاص آلي لأي مستند (100 صورة فاتورة / PDF / Word / Excel)"
-          >
-            <UploadCloud className="w-3.5 h-3.5 text-[#707070] shrink-0" data-colored-icon="true" />
-            <span className="hidden xl:inline">{t('header.docExtractor', 'مستخرج المستندات')}</span>
-          </button>
+          {!isKhalidAnalyticsOnly && (
+            <button
+              type="button"
+              onClick={() => setShowUniversalExtractor(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#141414] hover:bg-[#262626] text-[#ffffff] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+              title="رفع واستخلاص آلي لأي مستند (100 صورة فاتورة / PDF / Word / Excel)"
+            >
+              <UploadCloud className="w-3.5 h-3.5 text-[#707070] shrink-0" data-colored-icon="true" />
+              <span className="hidden xl:inline">{t('header.docExtractor', 'مستخرج المستندات')}</span>
+            </button>
+          )}
 
           {/* Faris & Noura Institutional Advisor Quick Trigger */}
           <button
@@ -614,17 +620,19 @@ export const Header: React.FC<HeaderProps> = ({
             <Fingerprint className="w-4 h-4 text-[#707070]" data-colored-icon="true" />
           </button>
 
-          {/* Internal Corporate Mail Quick Button (Available to every employee in every department) */}
-          <button
-            type="button"
-            data-slot="header-internal-mail-btn"
-            onClick={() => navigateGuarded('corporate-mail', 'البريد المؤسسي الداخلي')}
-            className="w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#141414] hover:text-[#ffffff] border border-[#e0e0e0] flex items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
-            title="البريد الداخلي المباشر — إرسال واستقبال رسائل من داخل النظام"
-            aria-label="البريد الداخلي المباشر"
-          >
-            <Mail className="w-4 h-4" />
-          </button>
+          {/* Internal Corporate Mail Quick Button (Hidden in Chairman Khalid's pure analytics workspace) */}
+          {!isKhalidAnalyticsOnly && (
+            <button
+              type="button"
+              data-slot="header-internal-mail-btn"
+              onClick={() => navigateGuarded('corporate-mail', 'البريد المؤسسي الداخلي')}
+              className="w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#141414] hover:text-[#ffffff] border border-[#e0e0e0] flex items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
+              title="البريد الداخلي المباشر — إرسال واستقبال رسائل من داخل النظام"
+              aria-label="البريد الداخلي المباشر"
+            >
+              <Mail className="w-4 h-4" />
+            </button>
+          )}
 
           {/* Smart Notifications & Proactive Compliance Bell */}
           <div className="relative shrink-0">
@@ -654,7 +662,12 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Synced Google / Employee Profile Avatar Pill */}
           <button
             type="button"
-            onClick={() => navigateGuarded('profile', 'الملف الشخصي وصلاحيات الحساب')}
+            onClick={() =>
+              navigateGuarded(
+                isKhalidAnalyticsOnly ? 'group-command-center' : 'profile',
+                isKhalidAnalyticsOnly ? 'مركز القيادة الموحد للمجموعة' : 'الملف الشخصي وصلاحيات الحساب'
+              )
+            }
             className="inline-flex items-center gap-1.5 p-1 pr-1.5 pl-2.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold transition-colors shrink-0 cursor-pointer"
             title={`${effectiveProfile?.full_name || 'الشيخ خالد السليم'} (${effectiveProfile?.email || 'khalid@kas.sa'})`}
             aria-label="الملف الشخصي"

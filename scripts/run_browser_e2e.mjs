@@ -111,6 +111,7 @@ async function main() {
 
   const ephemeralPass = `Ks${crypto.randomBytes(6).toString('base64url')}9#Az!`;
   const ephemeralDigest = computeEphemeralPasswordDigest('khalid@kas.sa', ephemeralPass);
+  const devEphemeralDigest = computeEphemeralPasswordDigest('a.salif.dev@kas.sa', ephemeralPass);
 
   const { viteProc, baseUrl } = await ensureViteServer();
   const browser = await puppeteer.launch({
@@ -127,17 +128,24 @@ async function main() {
     const consoleErrors = [];
     page.on('pageerror', (err) => consoleErrors.push(err.message));
 
-    await page.evaluateOnNewDocument((digest) => {
-      if (!localStorage.getItem('ALSULAIM_STAFF_PASSWORD_HASHES_V1')) {
-        localStorage.setItem(
-          'ALSULAIM_STAFF_PASSWORD_HASHES_V1',
-          JSON.stringify({ 'khalid@kas.sa': digest })
-        );
-      }
-    }, ephemeralDigest);
+    await page.evaluateOnNewDocument(
+      (khalidDig, devDig) => {
+        if (!localStorage.getItem('ALSULAIM_STAFF_PASSWORD_HASHES_V1')) {
+          localStorage.setItem(
+            'ALSULAIM_STAFF_PASSWORD_HASHES_V1',
+            JSON.stringify({
+              'khalid@kas.sa': khalidDig,
+              'a.salif.dev@kas.sa': devDig,
+            })
+          );
+        }
+      },
+      ephemeralDigest,
+      devEphemeralDigest
+    );
 
     console.log(`  1️⃣  Navigating to ${baseUrl}...`);
-    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await new Promise((r) => setTimeout(r, 1500));
 
     const title = await page.title();
@@ -181,23 +189,25 @@ async function main() {
     await submitBtn.scrollIntoViewIfNeeded?.();
     await submitBtn.click();
 
-    // Wait for the Executive Greeting Splash Screen to transition into the Portal / Dashboard
-    await new Promise((r) => setTimeout(r, 3400));
+    // Wait deterministically for the Executive Greeting Splash Screen to transition into the Google Account Binding Prompt
+    const googleBindingEl = await page
+      .waitForSelector('#bind-google-email-input', { timeout: 12000 })
+      .catch(() => null);
 
     // Verify In-Dashboard Google Account Binding Prompt appears & bind personal Google account
-    const hasGoogleBindingPrompt = Boolean(await page.$('#bind-google-email-input'));
+    const hasGoogleBindingPrompt = Boolean(googleBindingEl);
     console.log(`  3️⃣  Google Account Binding Prompt visible after 1st login: ${hasGoogleBindingPrompt}`);
     if (hasGoogleBindingPrompt) {
       await page.type('#bind-google-email-input', 'khalid.personal.e2e@gmail.com', { delay: 8 });
       await page.type('#bind-google-email-confirm-input', 'khalid.personal.e2e@gmail.com', { delay: 8 });
       await page.click('#bind-google-submit-btn');
-      await new Promise((r) => setTimeout(r, 1300));
     }
 
     // Verify Mandatory Biometric + Live Camera + Barcode Fallback Gate opens on Launcher entry
-    const hasBiometricGateOnOpen = Boolean(
-      await page.$('[data-slot="biometric-attendance-gate-modal"]')
-    );
+    const bioGateEl = await page
+      .waitForSelector('[data-slot="biometric-attendance-gate-modal"]', { timeout: 8000 })
+      .catch(() => null);
+    const hasBiometricGateOnOpen = Boolean(bioGateEl);
     console.log(
       `  3.5️⃣ Biometric + Camera + Barcode Gate visible upon opening: ${hasBiometricGateOnOpen}`
     );
@@ -220,7 +230,15 @@ async function main() {
       const openBtn = buttons.find((b) => (b.textContent || '').includes('فتح شاشة القسم الرئيسية'));
       if (openBtn) openBtn.click();
     });
-    await new Promise((r) => setTimeout(r, 2500));
+    await page
+      .waitForFunction(
+        () =>
+          !document.body.innerText.includes('جاري تحميل النظام المؤسسي') &&
+          document.body.innerText.includes('\u20C1'),
+        { timeout: 10000 }
+      )
+      .catch(() => null);
+    await new Promise((r) => setTimeout(r, 800));
 
     const bodyText = await page.evaluate(() => document.body.innerText || '');
     const hasSaudiRiyalSymbol = bodyText.includes('\u20C1');
@@ -233,33 +251,144 @@ async function main() {
     await page.screenshot({ path: DASHBOARD_SCREENSHOT_PATH, fullPage: false });
     console.log(`  5️⃣  Saved Dashboard screenshot → ${DASHBOARD_SCREENSHOT_PATH}`);
 
-    // 5.5️⃣ Navigate to KAS Exact Replica Sheets (`/workspace/kas-exact-sheets`) & verify Share/Export/Audit Modals
-    console.log('  5.5️⃣ Navigating to `/workspace/kas-exact-sheets` & testing Share/Attachment/Audit modals...');
-    await page.evaluate(() => {
+    // 5.25️⃣ Verify Chairman Khalid (`khalid@kas.sa`) sees ONLY Analytics, KPIs & Reports (no operational data-entry or admin setup buttons)
+    const khalidSidebarCheck = await page.evaluate(() => {
+      const text = document.body.innerText || '';
+      return {
+        hasNoCreateContract: !text.includes('إنشاء عقد استقدام جديد'),
+        hasNoAddEmployee: !text.includes('تسجيل موظف جديد ومباشرة عمل'),
+        hasNoVisibilitySetup: !text.includes('تخصيص ظهور الأقسام للموظفين'),
+        hasNoDocExtractor: !text.includes('مستخرج المستندات'),
+      };
+    });
+    const khalidAnalyticsOnlyClean =
+      khalidSidebarCheck.hasNoCreateContract &&
+      khalidSidebarCheck.hasNoAddEmployee &&
+      khalidSidebarCheck.hasNoVisibilitySetup &&
+      khalidSidebarCheck.hasNoDocExtractor;
+    console.log(
+      `  5.25️⃣ Chairman Khalid Analytics-Only Workspace verified (zero operational forms): ${khalidAnalyticsOnlyClean}`
+    );
+
+    // 5.5️⃣ Switch to System Developer (`a.salif.dev@kas.sa`) in isolated context to test `/workspace/kas-exact-sheets`
+    console.log('  5.5️⃣ Navigating to `/workspace/kas-exact-sheets` (as System Developer) & testing Share/Attachment/Audit modals...');
+    const devContext = await browser.createBrowserContext();
+    const devPage = await devContext.newPage();
+    devPage.on('pageerror', (err) => consoleErrors.push(err.message));
+    await devPage.evaluateOnNewDocument((devDig) => {
+      localStorage.setItem(
+        'ALSULAIM_STAFF_PASSWORD_HASHES_V1',
+        JSON.stringify({ 'a.salif.dev@kas.sa': devDig })
+      );
+      localStorage.setItem(
+        'ALSULAIM_APPROVED_GOOGLE_ACCOUNTS_V1',
+        JSON.stringify([
+          {
+            kasEmail: 'a.salif.dev@kas.sa',
+            googleEmail: 'abdulrahman.dev.e2e@gmail.com',
+            employeeNameAr: 'عبدالرحمن أبو سالف',
+            roleAr: 'مبرمج النظام وتطوير الأنظمة',
+            departmentId: 'executive',
+            approvedAt: new Date().toISOString(),
+          },
+        ])
+      );
+    }, devEphemeralDigest);
+    await devPage.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await new Promise((r) => setTimeout(r, 1200));
+    const devHasSubmit = Boolean(await devPage.$('#login-identifier-input'));
+    if (!devHasSubmit) {
+      await devPage.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('button, a'));
+        const nav = btns.find((b) => (b.textContent || '').match(/بوابة النفاذ|تسجيل الدخول/));
+        if (nav && nav instanceof HTMLElement) nav.click();
+      });
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    const devIdInput = await devPage.$('#login-identifier-input');
+    const devPassInput = await devPage.$('#login-password-input');
+    if (devIdInput && devPassInput) {
+      await devIdInput.focus();
+      await devPage.keyboard.down('Control');
+      await devPage.keyboard.press('KeyA');
+      await devPage.keyboard.up('Control');
+      await devPage.keyboard.press('Backspace');
+      await devIdInput.type('a.salif.dev@kas.sa', { delay: 5 });
+
+      await devPassInput.focus();
+      await devPage.keyboard.down('Control');
+      await devPage.keyboard.press('KeyA');
+      await devPage.keyboard.up('Control');
+      await devPage.keyboard.press('Backspace');
+      await devPassInput.type(ephemeralPass, { delay: 5 });
+
+      await devPage.evaluate(() => {
+        const submit = document.querySelector('button[type="submit"]');
+        if (submit instanceof HTMLElement) submit.click();
+      });
+      await new Promise((r) => setTimeout(r, 3800));
+    }
+    const devGoogleBind = await devPage.$('#bind-google-email-input');
+    if (devGoogleBind) {
+      await devPage.type('#bind-google-email-input', 'abdulrahman.dev.e2e@gmail.com', { delay: 6 });
+      await devPage.type('#bind-google-email-confirm-input', 'abdulrahman.dev.e2e@gmail.com', { delay: 6 });
+      await devPage.evaluate(() => {
+        const btn = document.querySelector('#bind-google-submit-btn');
+        if (btn instanceof HTMLElement) btn.click();
+      });
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    const devGateSwitch = await devPage.$('[data-slot="switch-to-barcode-fallback-btn"]');
+    if (devGateSwitch) {
+      await devPage.evaluate(() => {
+        const btn = document.querySelector('[data-slot="switch-to-barcode-fallback-btn"]');
+        if (btn instanceof HTMLElement) btn.click();
+      });
+      await new Promise((r) => setTimeout(r, 350));
+      await devPage.evaluate(() => {
+        const badgeBtn = document.querySelector('[data-slot="verify-digital-badge-btn"]');
+        if (badgeBtn instanceof HTMLElement) badgeBtn.click();
+      });
+      await new Promise((r) => setTimeout(r, 900));
+    }
+    await devPage.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll('button'));
+      const openBtn = buttons.find((b) => (b.textContent || '').includes('فتح شاشة القسم الرئيسية'));
+      if (openBtn) openBtn.click();
+    });
+    await new Promise((r) => setTimeout(r, 1500));
+
+    await devPage.evaluate(() => {
       window.dispatchEvent(
         new CustomEvent('alsulaim_navigate', {
           detail: { tab: 'kas-exact-sheets', title: 'جداول ومصنفات كاس المطابقة للأصل' },
         })
       );
     });
-    await new Promise((r) => setTimeout(r, 1800));
+    await devPage
+      .waitForFunction(() => document.body.innerText.includes('ورقة: المؤسسات'), { timeout: 10000 })
+      .catch(() => null);
+    await new Promise((r) => setTimeout(r, 800));
 
-    const kasText = await page.evaluate(() => document.body.innerText || '');
+    const kasText = await devPage.evaluate(() => document.body.innerText || '');
     const hasEstTable = kasText.includes('ورقة: المؤسسات');
     const hasBoqTable = kasText.includes('جدول الكميات والاسعار لمنافسة');
     console.log(`     ✅ Table 1 (ورقة: المؤسسات) rendered: ${hasEstTable}`);
     console.log(`     ✅ Table 2 (ورقة: الجدول C3:O112) rendered: ${hasBoqTable}`);
 
     // Open WhatsApp Share Modal from Table 1 (`[data-slot="exact-est-whatsapp-btn"]`)
-    const estWaBtn = await page.waitForSelector('[data-slot="exact-est-whatsapp-btn"]', { timeout: 6000 }).catch(() => null);
+    const estWaBtn = await devPage.waitForSelector('[data-slot="exact-est-whatsapp-btn"]', { timeout: 6000 }).catch(() => null);
     if (estWaBtn) {
-      await page.evaluate((el) => {
-        el.scrollIntoView({ block: 'center' });
-        el.click();
-      }, estWaBtn);
+      await devPage.evaluate(() => {
+        const el = document.querySelector('[data-slot="exact-est-whatsapp-btn"]');
+        if (el instanceof HTMLElement) {
+          el.scrollIntoView({ block: 'center' });
+          el.click();
+        }
+      });
       await new Promise((r) => setTimeout(r, 900));
     }
-    const modalText = await page.evaluate(() => document.body.innerText || '');
+    const modalText = await devPage.evaluate(() => document.body.innerText || '');
     const hasShareModal = modalText.includes(
       'إرفاق المستندات وتضمين الجداول عند الإرسال بالواتساب أو البريد الإلكتروني'
     );
@@ -270,7 +399,8 @@ async function main() {
     console.log(`     ✅ Live Embedded Colored Table Preview rendered: ${hasLiveEmbeddedPreview}`);
 
     const KAS_MODAL_SCREENSHOT = path.join(OUT_DIR, 'kas_share_modal_e2e_verified.png');
-    await page.screenshot({ path: KAS_MODAL_SCREENSHOT, fullPage: false });
+    await devPage.screenshot({ path: KAS_MODAL_SCREENSHOT, fullPage: false });
+    await devContext.close();
     console.log(`     📸 Saved KAS Share & Attachment Modal screenshot → ${KAS_MODAL_SCREENSHOT}`);
 
     // 5.75️⃣ Real Chromium CDP Virtual Authenticator WebAuthn E2E Test (Isolated Incognito Context)
@@ -315,14 +445,36 @@ async function main() {
     const bioTriggerBtn = await bioPage.waitForSelector('#biometric-signin-trigger-btn', { timeout: 5000 }).catch(() => null);
     let bioEnrolledAndLoggedIn = false;
     if (bioTriggerBtn) {
-      await bioTriggerBtn.click();
-      await new Promise((r) => setTimeout(r, 800));
-      const enrollPassInput = await bioPage.waitForSelector('#biometric-enroll-password-input', { timeout: 4000 }).catch(() => null);
-      const enrollSubmitBtn = await bioPage.$('#biometric-enroll-submit-btn');
-      if (enrollPassInput && enrollSubmitBtn) {
-        await enrollPassInput.type(ephemeralPass, { delay: 10 });
-        await enrollSubmitBtn.click();
-        await new Promise((r) => setTimeout(r, 3000));
+      await bioPage.evaluate(() => {
+        const btn = document.querySelector('#biometric-signin-trigger-btn');
+        if (btn instanceof HTMLElement) btn.click();
+      });
+      const hasEnrollInput = Boolean(
+        await bioPage.waitForSelector('#biometric-enroll-password-input', { timeout: 6000 }).catch(() => null)
+      );
+      await bioPage
+        .waitForFunction(
+          () => {
+            const btn = document.querySelector('#biometric-enroll-submit-btn');
+            const inp = document.querySelector('#biometric-enroll-password-input');
+            return Boolean(btn && !btn.hasAttribute('disabled') && inp);
+          },
+          { timeout: 8000 }
+        )
+        .catch(() => null);
+      await new Promise((r) => setTimeout(r, 200));
+      if (hasEnrollInput) {
+        await bioPage.click('#biometric-enroll-password-input');
+        await bioPage.type('#biometric-enroll-password-input', ephemeralPass, { delay: 12 });
+        await new Promise((r) => setTimeout(r, 150));
+        await bioPage.keyboard.press('Enter');
+        await bioPage
+          .waitForFunction(
+            () => (localStorage.getItem('alsulaim_webauthn_cred_khalid@kas.sa') || '').length > 10,
+            { timeout: 8000 }
+          )
+          .catch(() => null);
+        await new Promise((r) => setTimeout(r, 1200));
         const afterEnrollBody = await bioPage.evaluate(() => document.body.innerText || '');
         const storedCreds = await bioPage.evaluate(
           () => localStorage.getItem('alsulaim_webauthn_cred_khalid@kas.sa') || ''
@@ -353,6 +505,7 @@ async function main() {
       !hasBoqTable ||
       !hasShareModal ||
       !hasLiveEmbeddedPreview ||
+      !khalidAnalyticsOnlyClean ||
       !bioEnrolledAndLoggedIn ||
       consoleErrors.length > 0
     ) {

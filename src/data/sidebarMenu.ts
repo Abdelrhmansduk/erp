@@ -19,6 +19,7 @@ export const SIDEBAR_MENU: NavItem[] = [
     children: [
       { id: 'group-command-center', title: 'مركز القيادة الموحد للمجموعة (5 شركات)', icon: 'Radio', href: 'group-command-center', badge: '5 كيانات', badgeType: 'primary' },
       { id: 'dashboard-exec', title: 'لوحة المؤشرات التنفيذية الحية', icon: 'LayoutDashboard', href: 'dashboard' },
+      { id: 'reports', title: 'التقارير التحليلية ومؤشرات كافة الأقسام', icon: 'BarChart3', href: 'reports', badge: 'شامل', badgeType: 'primary' },
       { id: 'admin-dashboard', title: 'لوحة الرقابة الإدارية وتدقيق العمليات', icon: 'ShieldAlert', href: 'admin-dashboard' },
       { id: 'company-selector', title: 'إدارة الكيانات والشركات التابعة', icon: 'Building2', href: 'company-selector' },
       { id: 'users', title: 'إدارة الهوية وصلاحيات الأقسام (IAM)', icon: 'ShieldCheck', href: 'users' },
@@ -220,6 +221,7 @@ export const SIDEBAR_MENU: NavItem[] = [
       { id: 'kas-exact-sheets', title: 'جداول ومصنفات كاس المطابقة للأصل (شهر 11 — النسخ 1..4)', icon: 'FileSpreadsheet', href: 'kas-exact-sheets', badge: 'طبق الأصل', badgeType: 'success', exclusiveToCompany: 'KAS' },
       { id: 'kas-commercial-sub', title: 'منظومة المعرض التجاري وقطاع الأميال (كاس)', icon: 'Package', href: 'kas-commercial', exclusiveToCompany: 'KAS' },
       { id: 'tenders-boq', title: 'منافسات اعتماد وجداول الكميات (BOQ)', icon: 'Scale', href: 'tenders-boq', exclusiveToCompany: 'KAS' },
+      { id: 'boq-analytics', title: 'تحليلات ومؤشرات منافسات وتقارير كاس (KAS)', icon: 'BarChart3', href: 'boq-analytics', badge: 'تحليلات كاس', badgeType: 'primary', exclusiveToCompany: 'KAS' },
       { id: 'kas-etmad', title: 'إدارة الضمانات البنكية والعطاءات (اعتماد)', icon: 'ShieldCheck', href: 'kas-etmad', exclusiveToCompany: 'KAS' },
       { id: 'gov-integrations-kas', title: 'الربط الحكومي (اعتماد • ZATCA)', icon: 'ShieldCheck', href: 'gov-integrations', exclusiveToCompany: 'KAS' },
     ],

@@ -304,6 +304,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
     const isItemCompanyAllowed = (item: NavItem): boolean => {
       if (!item.exclusiveToCompany) return true;
+      if (item.exclusiveToCompany.toUpperCase() === 'KAS') {
+        return authService.canAccessKasCompanyOrReports(effectiveProfile);
+      }
       if (isAdminUser) return true;
       if (grantedIds.has(item.id) || (item.href && grantedHrefs.has(item.href))) return true;
       if (item.children?.some((c) => grantedIds.has(c.id) || (c.href && grantedHrefs.has(c.href)))) return true;
@@ -806,7 +809,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               </div>
             </div>
-            {isVisibilityController && (
+            {isVisibilityController &&
+              authService.isTabAuthorizedForUser(effectiveProfile, 'module-visibility') && (
               <button
                 type="button"
                 onClick={() => {

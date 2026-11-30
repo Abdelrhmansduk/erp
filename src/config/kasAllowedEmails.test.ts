@@ -144,12 +144,16 @@ describe('KAS Official Email Whitelist & 9-Department / Standalone KAS Trade RBA
     const hatem = buildProfileForKasEmail('h.salman.trade@kas.sa');
     const ahmedGamal = buildProfileForKasEmail('a.albashir.trade@kas.sa');
     const mohammedIsmail = buildProfileForKasEmail('m.ismail.trade@kas.sa');
+    const devExecutive = buildProfileForKasEmail('a.salif.dev@kas.sa');
     const chairman = buildProfileForKasEmail('khalid@kas.sa');
 
     expect(authService.isTabAuthorizedForUser(hatem, 'kas-warehouse')).toBe(true);
     expect(authService.isTabAuthorizedForUser(ahmedGamal, 'kas-warehouse')).toBe(false);
     expect(authService.isTabAuthorizedForUser(kasTradeDirector, 'kas-warehouse')).toBe(true);
-    expect(authService.isTabAuthorizedForUser(chairman, 'kas-warehouse')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(devExecutive, 'kas-warehouse')).toBe(true);
+    // Chairman Khalid sees strictly Analytics, KPIs & Reports only (no operational WMS data entry)
+    expect(authService.isTabAuthorizedForUser(chairman, 'kas-warehouse')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(chairman, 'boq-analytics')).toBe(true);
     // Blocked for other .trade, .showroom, .imal, accountants, office helpers
     expect(authService.isTabAuthorizedForUser(mohammedIsmail, 'kas-warehouse')).toBe(false);
     expect(authService.isTabAuthorizedForUser(kasProcurement, 'kas-warehouse')).toBe(false);
@@ -217,9 +221,14 @@ describe('KAS Official Email Whitelist & 9-Department / Standalone KAS Trade RBA
     expect(hrSection?.children?.some((c) => c.href === 'welcome-screens')).toBe(true);
 
     const chairman = buildProfileForKasEmail('khalid@kas.sa');
+    const devExecutive = buildProfileForKasEmail('a.salif.dev@kas.sa');
     expect(authService.isAdmin(chairman)).toBe(true);
-    expect(authService.isTabAuthorizedForUser(chairman, 'settings')).toBe(true);
-    expect(authService.isTabAuthorizedForUser(chairman, 'kas-suite')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(chairman, 'dashboard')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(chairman, 'reports')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(chairman, 'settings')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(chairman, 'kas-suite')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(devExecutive, 'settings')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(devExecutive, 'kas-suite')).toBe(true);
   });
 
   it('routes Mahmoud Fouda & Islam Arafa to transactions-followup and authorizes complete follow-up department tools while keeping KAS isolated', () => {

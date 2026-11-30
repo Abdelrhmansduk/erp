@@ -214,12 +214,17 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return 'SAF';
   });
   const [activeBranch, setActiveBranch] = useState<string>('الفرع الرئيسي');
+  const [authVersion, setAuthVersion] = useState<number>(0);
 
   const setActiveCompanyId = (id: CompanyId) => {
     const normalized = normalizeCompanyId(id);
     const currentUser = authService.getCurrentUser();
     const isGroupAdmin = authService.isAdmin(currentUser);
     const sessionLocked = getLockedSessionCompany();
+
+    if (normalized === 'KAS' && currentUser && !authService.canAccessKasCompanyOrReports(currentUser)) {
+      return;
+    }
 
     // Enforce strict per-company session lock for non-Group-Admin sessions
     if (sessionLocked && currentUser && !isGroupAdmin) {
@@ -242,6 +247,7 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   useEffect(() => {
     const syncCompanyFromAuth = () => {
+      setAuthVersion((v) => v + 1);
       const currentUser = authService.getCurrentUser();
       const isGroupAdmin = authService.isAdmin(currentUser);
       const sessionLocked = getLockedSessionCompany();
@@ -299,17 +305,25 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [normalizedId]);
 
+  const visibleCompanies = React.useMemo(() => {
+    void authVersion;
+    const currentUser = authService.getCurrentUser();
+    if (!currentUser) return COMPANIES_LIST;
+    if (authService.canAccessKasCompanyOrReports(currentUser)) return COMPANIES_LIST;
+    return COMPANIES_LIST.filter((c) => c.id !== 'KAS' && c.code !== 'KAS');
+  }, [authVersion]);
+
   const activeCompany =
     normalizedId === 'all'
       ? GROUP_MASTER_ENTITY
-      : COMPANIES_LIST.find((c) => c.id === normalizedId || c.code === normalizedId) || GROUP_MASTER_ENTITY;
+      : visibleCompanies.find((c) => c.id === normalizedId || c.code === normalizedId) || GROUP_MASTER_ENTITY;
 
   const isGroupAdminView = normalizedId === 'all';
   const isSessionCompanyLocked = Boolean(getLockedSessionCompany()) && !authService.isAdmin(authService.getCurrentUser());
 
   const getCompanyByCode = (code: string): CompanyEntity | undefined => {
     const norm = normalizeCompanyId(code);
-    return COMPANIES_LIST.find((c) => c.id === norm || c.code === norm);
+    return visibleCompanies.find((c) => c.id === norm || c.code === norm);
   };
 
   return (
@@ -320,7 +334,7 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         activeBranch,
         setActiveCompanyId,
         setActiveBranch,
-        companies: COMPANIES_LIST,
+        companies: visibleCompanies,
         isGroupAdminView,
         isSessionCompanyLocked,
         getCompanyByCode,

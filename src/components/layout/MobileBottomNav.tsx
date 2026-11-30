@@ -140,6 +140,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           title: 'البوابة المستقلة لشركة كاس (KAS Suite)',
           icon: Building2,
         };
+      case 'executive':
+        return {
+          href: 'reports',
+          label: 'التقارير الشاملة',
+          title: 'التقارير التحليلية والمؤشرات الشاملة للمجموعة',
+          icon: FileText,
+        };
       case 'recruitment':
       default:
         return {

@@ -64,6 +64,7 @@ export const ReportsPage: React.FC = () => {
 
   const currentUser = authService.getCurrentUser();
   const canSeeAll = authService.canViewGroupAnalytics(currentUser);
+  const canSeeKasReports = authService.canAccessKasCompanyOrReports(currentUser);
   const allowedTabs = React.useMemo<Array<'executive' | 'sales' | 'recruitment' | 'financial'>>(() => {
     if (canSeeAll) return ['executive', 'sales', 'recruitment', 'financial'];
     switch (currentUser?.department_id) {
@@ -127,7 +128,9 @@ export const ReportsPage: React.FC = () => {
     { id: '3', companyCode: 'TOP', name: 'شركة توب تالنت الدولية للتوظيف (TOP RC03)', recruitment_contracts: topContracts, rent_contracts: topRent, total_revenue: topContracts * 2345, expenses: Math.round(topContracts * 1047), net_profit: topContracts * 2345 - Math.round(topContracts * 1047), margin: '55.3%' },
     { id: '4', companyCode: 'KAS', name: 'مؤسسة كاس وسحابة اعتماد للمنافسات (KAS RC04)', recruitment_contracts: kasContracts, rent_contracts: kasRent, total_revenue: kasContracts * 4500, expenses: Math.round(kasContracts * 1950), net_profit: kasContracts * 4500 - Math.round(kasContracts * 1950), margin: '56.6%' },
     { id: '5', companyCode: 'DAR', name: 'دار الرواد للإيواء ونقل الخدمات (DAR RC05)', recruitment_contracts: darContracts, rent_contracts: darRent, total_revenue: darContracts * 3100, expenses: Math.round(darContracts * 1240), net_profit: darContracts * 3100 - Math.round(darContracts * 1240), margin: '60.0%' },
-  ].filter(item => selectedCompany === 'all' ? true : item.companyCode === selectedCompany);
+  ]
+    .filter(item => canSeeKasReports || item.companyCode !== 'KAS')
+    .filter(item => selectedCompany === 'all' ? true : item.companyCode === selectedCompany);
 
   // 2. بيانات تقارير المبيعات والتعاقدات
   const salesReportData = [
@@ -175,11 +178,13 @@ export const ReportsPage: React.FC = () => {
         });
       });
     }
-    const allList = Array.from(map.values());
+    const allList = Array.from(map.values()).filter(
+      (e: any) => canSeeKasReports || String(e.company_id || 'SAF').toUpperCase() !== 'KAS'
+    );
     return selectedCompany === 'all'
       ? allList
       : allList.filter((e: any) => String(e.company_id || 'SAF').toUpperCase() === selectedCompany.toUpperCase());
-  }, [hrEmployees, legacyEmployees, selectedCompany]);
+  }, [hrEmployees, legacyEmployees, selectedCompany, canSeeKasReports]);
 
   const liveWpsMonthlyPayrollTotal = mergedReportRoster.reduce((sum: number, e: any) => {
     const sal = Number(
@@ -477,7 +482,7 @@ export const ReportsPage: React.FC = () => {
             <option value="SAF">شركة السفير الماسي (SAF RC01)</option>
             <option value="YAQ">شركة الياقوت الشرقية (YAQ RC02)</option>
             <option value="TOP">شركة توب تالنت الدولية (TOP RC03)</option>
-            <option value="KAS">مؤسسة كاس وسحابة اعتماد (KAS RC04)</option>
+            {canSeeKasReports && <option value="KAS">مؤسسة كاس وسحابة اعتماد (KAS RC04)</option>}
             <option value="DAR">دار الرواد للإيواء ونقل الخدمات (DAR RC05)</option>
           </select>
         </div>

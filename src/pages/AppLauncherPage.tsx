@@ -781,6 +781,20 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     metricBadge: 'طبق الأصل بالملي'
   },
   {
+    id: 'boq-analytics',
+    titleKey: 'boq-analytics',
+    defaultTitle: '٣-ج. تحليلات ومؤشرات وتقارير شركة كاس للتجارة (KAS)',
+    subKey: 'kasAnalyticsSub',
+    defaultSubtitle: 'مؤشرات الربحية، تحليل منافسات اعتماد، وتقارير أداء وعطاءات شركة كاس للتجارة والمنافسات.',
+    icon: TrendingUp,
+    emoji: '',
+    href: 'boq-analytics',
+    category: 'governance',
+    categoryLabel: 'شركة كاس للتجارة • التقارير والمؤشرات',
+    smaccCode: 'KAS-KPI',
+    metricBadge: 'تقارير كاس'
+  },
+  {
     id: 'group-command-center',
     titleKey: 'group-command-center',
     defaultTitle: '٤. مركز قيادة المجموعة والحوكمة المركزية',

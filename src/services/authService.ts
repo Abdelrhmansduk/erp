@@ -40,7 +40,11 @@ import {
 import {
   EXECUTIVE_ANALYTICS_VIEWERS,
   EXECUTIVE_ANALYTICS_TABS,
+  KAS_COMPANY_EXECUTIVE_VIEWERS,
+  KHALID_ALLOWED_ANALYTICS_TABS,
+  canExecutiveAccessKasCompany,
   isExecutiveAnalyticsViewerEmail,
+  isKhalidAnalyticsOnlyUser,
 } from '../config/executiveAnalyticsAccess';
 import {
   verifyExternalAgencyCredentials,
@@ -63,6 +67,10 @@ export {
   saveCustomEmployeePassword,
   EXECUTIVE_ANALYTICS_VIEWERS,
   EXECUTIVE_ANALYTICS_TABS,
+  KAS_COMPANY_EXECUTIVE_VIEWERS,
+  KHALID_ALLOWED_ANALYTICS_TABS,
+  canExecutiveAccessKasCompany,
+  isKhalidAnalyticsOnlyUser,
 };
 
 export type DepartmentId =
@@ -1411,13 +1419,21 @@ export const authService = {
     }
 
     if (
-      tabHref === 'profile' ||
-      tabHref === 'ess-self-service' ||
       tabHref === 'appearance-display' ||
       tabHref === 'appearance' ||
       tabHref === 'display-settings' ||
       tabHref === 'security-2fa'
     ) {
+      return true;
+    }
+
+    // Chairman Khalid (`khalid@kas.sa`) strictly sees ONLY Analytics, KPIs, Monitoring & Reports
+    // across all departments and employees — hiding all operational data-entry & admin setup screens.
+    if (isKhalidAnalyticsOnlyUser(profile.email)) {
+      return KHALID_ALLOWED_ANALYTICS_TABS.has(tabHref);
+    }
+
+    if (tabHref === 'profile' || tabHref === 'ess-self-service') {
       return true;
     }
 
@@ -1443,6 +1459,37 @@ export const authService = {
     const effectiveDept = officialKas?.department_id || profile.department_id;
     const effectiveCompany = (officialKas?.company_id || profile.company_id || '').toUpperCase();
     const effectiveDefaultTab = officialKas?.defaultTab || profile.default_tab;
+
+    const KAS_TRADE_EXCLUSIVE_TABS = new Set([
+      'kas-suite',
+      'kas-portal',
+      'kas-standalone',
+      'kas-company',
+      'kas-commercial',
+      'kas-exact-sheets',
+      'kas-replica-tables',
+      'kas-warehouse',
+      'kas-wms',
+      'warehouse-wms',
+      'tenders-boq',
+      'tenders',
+      'boq',
+      'kas-tenders',
+      'kas-spreadsheet',
+      'boq-analytics',
+      'kas-etmad',
+      'kas-etmad-cloud',
+      'etmad-cloud',
+      'etmad',
+      'kas-cloud-suite',
+    ]);
+
+    // Strict KAS Company & Reports Isolation:
+    // Among management/executives, ONLY Eng. Abdulrahman (`a.salif.dev@kas.sa`) and Chairman Khalid (`khalid@kas.sa`)
+    // (plus actual `KAS` company staff) may access KAS screens or KAS analytics; hidden from other management members.
+    if (KAS_TRADE_EXCLUSIVE_TABS.has(tabHref) && !this.canAccessKasCompanyOrReports(profile)) {
+      return false;
+    }
 
     // Check granular Department & Per-Employee Visibility Engine (controlled by Eng. Abdulrahman):
     // 1) Explicit blocks (e.g., hiding Finance & Gov Hub from HR, or hiding any module from a specific employee) take priority!
@@ -1493,29 +1540,6 @@ export const authService = {
       'website-visitors',
       'group-dispatch',
       'branch-communication',
-    ]);
-
-    const KAS_TRADE_EXCLUSIVE_TABS = new Set([
-      'kas-suite',
-      'kas-portal',
-      'kas-standalone',
-      'kas-company',
-      'kas-commercial',
-      'kas-exact-sheets',
-      'kas-replica-tables',
-      'kas-warehouse',
-      'kas-wms',
-      'warehouse-wms',
-      'tenders-boq',
-      'tenders',
-      'boq',
-      'kas-tenders',
-      'boq-analytics',
-      'kas-etmad',
-      'kas-etmad-cloud',
-      'etmad-cloud',
-      'etmad',
-      'kas-cloud-suite',
     ]);
 
     const KAS_COMPETITIONS_ONLY_TABS = new Set([
@@ -1651,14 +1675,15 @@ export const authService = {
     }
 
     // Strict Standalone KAS Trade Company Isolation:
-    // Non-executive `company_id === 'all'` staff (e.g. recruitment followup / marketing) CANNOT enter KAS Trade portal
+    // Among executives, ONLY Eng. Abdulrahman (`a.salif.dev@kas.sa`) and Chairman Khalid (`khalid@kas.sa`)
+    // (plus dedicated KAS staff) can access KAS; blocked for all other management members.
     if (normalizedTarget === 'KAS') {
-      if (isGroupAdmin || normalizedUserCompany === 'KAS') {
+      if (this.canAccessKasCompanyOrReports(profile)) {
         return { allowed: true };
       }
       return {
         allowed: false,
-        reason: 'رفض أمني (عزل الأنظمة): شركة كاس للتجارة نظام تجاري مستقل ومنفصل كلياً عن أنظمة الاستقدام.',
+        reason: 'رفض أمني (عزل شركة كاس): الوصول لشركة كاس وتقاريرها مقتصر حصرياً على رئيس مجلس الإدارة ومبرمج النظام وموظفي الشركة المعتمدين.',
       };
     }
 
@@ -2274,42 +2299,56 @@ export const authService = {
 
   async getUserProfile(userId: string): Promise<{ data: UserProfile | null; error: any }> {
     if (!isSupabaseConfigured) return { data: null, error: notConfiguredError() };
-    try {
-      const { data: userRow, error: userErr } = await supabase
-        .from('users')
-        .select('id, email, full_name, role, avatar_url, phone')
-        .eq('id', userId)
-        .maybeSingle();
-      if (userRow && !userErr) {
-        const resolved = resolveDepartmentAndCompany(userRow.email || '', userRow.role);
-        const mapped: UserProfile = {
-          id: userRow.id,
-          username: (userRow.email || '').split('@')[0] || userRow.id,
-          full_name: userRow.full_name || userRow.email || 'موظف معتمد',
-          email: userRow.email || '',
-          role: userRow.role || resolved.departmentDef.nameAr,
-          branch: 'المقر الرئيسي - الرياض',
-          avatar_url: userRow.avatar_url || undefined,
-          company_id: resolved.companyId,
-          department_id: resolved.departmentId,
-          department_name_ar: resolved.departmentDef.nameAr,
-          default_tab: resolved.departmentDef.defaultTab,
-          default_tab_title: resolved.departmentDef.defaultTabTitle,
-          status: 'نشط',
-          created_at: new Date().toISOString(),
-        };
-        return { data: mapped, error: null };
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId || '');
+    if (!isUuid) {
+      return { data: null, error: null };
+    }
+    if (!(globalThis as any).__KAS_USERS_TABLE_MISSING__) {
+      try {
+        const { data: userRow, error: userErr } = await supabase
+          .from('users')
+          .select('id, email, full_name, role, avatar_url, phone')
+          .eq('id', userId)
+          .maybeSingle();
+        if (userErr) {
+          (globalThis as any).__KAS_USERS_TABLE_MISSING__ = true;
+        } else if (userRow) {
+          const resolved = resolveDepartmentAndCompany(userRow.email || '', userRow.role);
+          const mapped: UserProfile = {
+            id: userRow.id,
+            username: (userRow.email || '').split('@')[0] || userRow.id,
+            full_name: userRow.full_name || userRow.email || 'موظف معتمد',
+            email: userRow.email || '',
+            role: userRow.role || resolved.departmentDef.nameAr,
+            branch: 'المقر الرئيسي - الرياض',
+            avatar_url: userRow.avatar_url || undefined,
+            company_id: resolved.companyId,
+            department_id: resolved.departmentId,
+            department_name_ar: resolved.departmentDef.nameAr,
+            default_tab: resolved.departmentDef.defaultTab,
+            default_tab_title: resolved.departmentDef.defaultTabTitle,
+            status: 'نشط',
+            created_at: new Date().toISOString(),
+          };
+          return { data: mapped, error: null };
+        }
+      } catch {
+        (globalThis as any).__KAS_USERS_TABLE_MISSING__ = true;
       }
-    } catch {
-      // Fall back to system_users if present
     }
-    try {
-      const { data, error } = await supabase.from('system_users').select('*').eq('id', userId).maybeSingle();
-      if (error) return { data: null, error };
-      return { data: (data as UserProfile) || null, error: null };
-    } catch (error) {
-      return { data: null, error };
+    if (!(globalThis as any).__KAS_SYSTEM_USERS_TABLE_MISSING__) {
+      try {
+        const { data, error } = await supabase.from('system_users').select('*').eq('id', userId).maybeSingle();
+        if (error) {
+          (globalThis as any).__KAS_SYSTEM_USERS_TABLE_MISSING__ = true;
+          return { data: null, error: null };
+        }
+        return { data: (data as UserProfile) || null, error: null };
+      } catch {
+        (globalThis as any).__KAS_SYSTEM_USERS_TABLE_MISSING__ = true;
+      }
     }
+    return { data: null, error: null };
   },
 
   async signOut() {
@@ -2606,7 +2645,11 @@ export const authService = {
         ) {
           return { session: { ...session, user: { ...session.user, profile: cachedSame } }, error };
         }
-        const { data: profile } = await this.getUserProfile(session.user.id);
+        // Authoritative @kas.sa corporate staff resolve directly from directory without hitting /rest/v1/users
+        const officialEmp = session.user.email ? findAllowedKasEmployee(session.user.email) : null;
+        const { data: profile } = officialEmp
+          ? { data: null }
+          : await this.getUserProfile(session.user.id);
         const resolvedProfile = profile || buildProfileFromAuthUser(session.user, session.user.email || '');
         cacheProfile(resolvedProfile);
         markBrowserSessionAuthenticated();
@@ -2652,7 +2695,10 @@ export const authService = {
         return;
       }
       setTimeout(async () => {
-        const { data: profile } = await this.getUserProfile(authUser.id);
+        const officialEmp = authUser.email ? findAllowedKasEmployee(authUser.email) : null;
+        const { data: profile } = officialEmp
+          ? { data: null }
+          : await this.getUserProfile(authUser.id);
         const resolved = profile || buildProfileFromAuthUser(authUser, authUser.email || '');
         cacheProfile(resolved);
         callback(event, { ...session, user: { ...authUser, profile: resolved } });
@@ -2673,6 +2719,15 @@ export const authService = {
     if (!user) return false;
     if (this.isExternalAgency(user)) return false;
     return isExecutiveAnalyticsViewerEmail(user.email);
+  },
+
+  canAccessKasCompanyOrReports(user: UserProfile | null): boolean {
+    if (!user) return false;
+    if (this.isExternalAgency(user)) return false;
+    if (canExecutiveAccessKasCompany(user.email)) return true;
+    const officialKas = user.email ? findAllowedKasEmployee(user.email) : null;
+    const effectiveCompany = (officialKas?.company_id || user.company_id || '').trim().toUpperCase();
+    return effectiveCompany === 'KAS';
   },
 
   isAdmin(user: UserProfile | null): boolean {

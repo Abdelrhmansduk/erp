@@ -293,6 +293,12 @@ class IamPolicyEngine {
       },
     ];
     if (isDummySupabase) return defaultMembership;
+    // Corporate directory IDs (e.g. KAS-EMP-001, USR-...) are non-UUIDs; querying a Postgres UUID column
+    // with a non-UUID string triggers HTTP 400 (22P02). Return authoritative local corporate membership directly.
+    const isValidUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId || '');
+    if (!isValidUuid || (globalThis as any).__KAS_IAM_MEMBERSHIPS_UNAVAILABLE__) {
+      return defaultMembership;
+    }
     try {
       const { data, error } = await supabase
         .from('iam_memberships')
@@ -303,7 +309,10 @@ class IamPolicyEngine {
         .eq('user_id', userId)
         .eq('status', 'نشط');
 
-      if (error) throw error;
+      if (error) {
+        (globalThis as any).__KAS_IAM_MEMBERSHIPS_UNAVAILABLE__ = true;
+        throw error;
+      }
       if (!data || data.length === 0) return defaultMembership;
       return data.map(m => ({
         id: m.id,

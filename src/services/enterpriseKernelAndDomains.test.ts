@@ -463,12 +463,12 @@ describe('Enterprise Shared Kernel & Domain Engines Verification Suite', () => {
     const multiMemAttempt = authService.validateCompanyAccess(safEmployee, 'YAQ', ['YAQ']);
     expect(multiMemAttempt.allowed).toBe(true);
 
-    // 4. Group Super Admin can access Central Admin and any subsidiary portal
+    // 4. Group Chairman (khalid@kas.sa) can access Central Admin and any subsidiary portal including KAS reports
     const groupChairman: UserProfile = {
       id: 'usr-chairman-01',
       username: 'khalid.admin',
       full_name: 'خالد السليم',
-      email: 'khalid@alsulaim.sa',
+      email: 'khalid@kas.sa',
       role: 'رئيس المجموعة',
       branch: 'المركز الرئيسي',
       company_id: 'all',
@@ -478,6 +478,18 @@ describe('Enterprise Shared Kernel & Domain Engines Verification Suite', () => {
     expect(authService.validateCompanyAccess(groupChairman, 'all').allowed).toBe(true);
     expect(authService.validateCompanyAccess(groupChairman, 'KAS').allowed).toBe(true);
     expect(authService.validateCompanyAccess(groupChairman, 'YAQ').allowed).toBe(true);
+
+    // Other executive board members cannot access KAS company (isolated to Khalid & Eng. Abdulrahman)
+    const otherExecutive: UserProfile = {
+      ...groupChairman,
+      id: 'KAS-EMP-002',
+      username: 'hani',
+      full_name: 'هاني السليم',
+      email: 'hani@kas.sa',
+      role: 'المدير التنفيذي',
+    };
+    expect(authService.validateCompanyAccess(otherExecutive, 'YAQ').allowed).toBe(true);
+    expect(authService.validateCompanyAccess(otherExecutive, 'KAS').allowed).toBe(false);
 
     // 5. Session tenant lock persistence and cleanup
     setLockedSessionCompany('YAQ');

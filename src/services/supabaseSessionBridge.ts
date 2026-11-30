@@ -49,25 +49,22 @@ export function ensureSupabaseSession(
     try {
       if (await hasSupabaseSession(cleanEmail)) return { ok: true };
 
-      const first = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
-      if (!first.error && first.data?.session) {
-        window.dispatchEvent(new CustomEvent(SUPABASE_SESSION_READY_EVENT, { detail: { email: cleanEmail } }));
-        return { ok: true };
-      }
-
+      // 1. Align/provision the Supabase Auth user server-side FIRST so we never trigger a 400 on /auth/v1/token
       const resp = await fetch('/api/auth/supabase-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail, password }),
-      });
-      if (!resp.ok) {
+      }).catch(() => null);
+
+      if (resp && !resp.ok && resp.status !== 404) {
         const body = await resp.json().catch(() => ({}));
         return { ok: false, error: body?.error || `HTTP ${resp.status}` };
       }
 
-      const second = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
-      if (second.error || !second.data?.session) {
-        return { ok: false, error: second.error?.message || 'Supabase sign-in failed' };
+      // 2. Sign in cleanly once the Auth user is aligned (or directly in local dev when bridge returns 404)
+      const signInRes = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+      if (signInRes.error || !signInRes.data?.session) {
+        return { ok: false, error: signInRes.error?.message || 'Supabase sign-in failed' };
       }
       window.dispatchEvent(new CustomEvent(SUPABASE_SESSION_READY_EVENT, { detail: { email: cleanEmail } }));
       return { ok: true };

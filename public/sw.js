@@ -3,8 +3,10 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v25-exec-analytics-gate-20261130';
+const CACHE_NAME = 'khalid-erp-pwa-v26-khalid-analytics-only-zero-errors-20261130';
 const STATIC_ASSETS = [
+  '/',
+  '/index.html',
   '/manifest.json',
   '/logo.png',
   '/mascot.webp',
@@ -103,17 +105,34 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (event.request.mode === 'navigate') {
+  const isSpaRouteRequest =
+    event.request.mode === 'navigate' ||
+    (!url.pathname.includes('.') &&
+      (event.request.headers.get('Accept') || '').includes('text/html'));
+
+  if (isSpaRouteRequest) {
     event.respondWith(
       fetch(event.request)
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            const cloneForRoute = networkResponse.clone();
+            const cloneForShell = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(event.request, cloneForRoute);
+              cache.put('/index.html', cloneForShell);
+            });
+            return networkResponse;
+          }
+          if (networkResponse && networkResponse.status >= 500) {
+            return caches.match('/index.html').then((r) => r || caches.match('/') || networkResponse);
           }
           return networkResponse;
         })
-        .catch(() => caches.match('/index.html') || caches.match('/'))
+        .catch(() =>
+          caches
+            .match('/index.html')
+            .then((r) => r || caches.match('/') || new Response('<!doctype html><meta http-equiv="refresh" content="1;url=/">', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
+        )
     );
     return;
   }
@@ -131,7 +150,9 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         })
-        .catch(() => caches.match('/index.html').then((r) => r || new Response('', { status: 503 })));
+        .catch(() =>
+          caches.match(event.request).then((r) => r || caches.match('/index.html') || caches.match('/'))
+        );
     })
   );
 });
