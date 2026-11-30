@@ -152,7 +152,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   })();
 
   const OpsIcon = primaryOpsTab.icon;
-  const isHomeActive = activeTab === 'dashboard' && !isNotificationsOpen;
+  const canViewGroupAnalytics = authService.canViewGroupAnalytics(currentUser);
+  const homeTabHref = canViewGroupAnalytics
+    ? 'dashboard'
+    : currentUser?.default_tab || primaryOpsTab.href || 'profile';
+  const homeTabTitle = canViewGroupAnalytics
+    ? t('dashboard', 'الرئيسية والمؤشرات التشغيلية')
+    : currentUser?.default_tab_title || primaryOpsTab.title || 'الرئيسية';
+  const isHomeActive = activeTab === homeTabHref && !isNotificationsOpen;
   const isOpsActive =
     (activeTab === primaryOpsTab.href || activeTab === deptMeta.defaultTab) &&
     !isNotificationsOpen;
@@ -350,10 +357,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
         {/* 5-Column Ergonomic Mobile Navigation Bar */}
         <div className="grid grid-cols-5 items-center h-16 px-1 max-w-md mx-auto">
-          {/* 1. Home / Dashboard */}
+          {/* 1. Home / Dashboard (scoped to department default for non-executive analytics users) */}
           <button
             type="button"
-            onClick={() => onSelectTab('dashboard', t('dashboard', 'الرئيسية والمؤشرات التشغيلية'))}
+            onClick={() => onSelectTab(homeTabHref, homeTabTitle)}
             className={`flex flex-col items-center justify-center gap-1 h-full min-h-[48px] rounded-[14px] transition-colors motion-spring-press cursor-pointer ${
               isHomeActive ? 'text-[#141414] font-bold' : 'text-[#707070] hover:text-[#141414]'
             }`}

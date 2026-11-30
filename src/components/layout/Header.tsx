@@ -353,7 +353,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={() =>
                 navigateGuarded(
-                  effectiveProfile?.default_tab || (authService.isAdmin(effectiveProfile) ? 'dashboard' : 'profile'),
+                  effectiveProfile?.default_tab || (authService.canViewGroupAnalytics(effectiveProfile) ? 'dashboard' : 'profile'),
                   effectiveProfile?.default_tab_title || 'الرئيسية'
                 )
               }

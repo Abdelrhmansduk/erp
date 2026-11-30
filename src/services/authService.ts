@@ -38,6 +38,11 @@ import {
   useModuleVisibilityStore,
 } from './moduleVisibility';
 import {
+  EXECUTIVE_ANALYTICS_VIEWERS,
+  EXECUTIVE_ANALYTICS_TABS,
+  isExecutiveAnalyticsViewerEmail,
+} from '../config/executiveAnalyticsAccess';
+import {
   verifyExternalAgencyCredentials,
   verifyExternalAgencyCredentialsAsync,
   getExternalAgencyAccountsSync,
@@ -56,6 +61,8 @@ export {
   validateStrongPasswordPolicy,
   generateStrongClientPassword,
   saveCustomEmployeePassword,
+  EXECUTIVE_ANALYTICS_VIEWERS,
+  EXECUTIVE_ANALYTICS_TABS,
 };
 
 export type DepartmentId =
@@ -164,7 +171,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'petty-cash',
       'agent-accounts',
       'financial-reports',
-      'reports',
       'data-import',
       'gov-integrations',
       'government-hub',
@@ -352,9 +358,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'salaries',
       'hr',
       'attendances',
-      'daily-work-reports',
-      'employee-monitoring',
-      'monitoring',
       'leave-requests',
       'employee-advances',
       'custodies',
@@ -1416,6 +1419,12 @@ export const authService = {
       tabHref === 'security-2fa'
     ) {
       return true;
+    }
+
+    // Strict allowlist gate for group-wide analytics, KPIs, employee monitoring, and executive reports.
+    // Evaluated BEFORE visibility grants, visibility-controller shortcuts, and generic `isAdmin` / role overrides.
+    if (EXECUTIVE_ANALYTICS_TABS.has(tabHref)) {
+      return this.canViewGroupAnalytics(profile);
     }
 
     // Visibility controllers (Eng. Abdulrahman `a.salif.dev@kas.sa` & Chairman `khalid@kas.sa`)
@@ -2658,6 +2667,12 @@ export const authService = {
       Boolean(user.agency_id) ||
       user.authenticated_via === 'external_agency_key'
     );
+  },
+
+  canViewGroupAnalytics(user: UserProfile | null): boolean {
+    if (!user) return false;
+    if (this.isExternalAgency(user)) return false;
+    return isExecutiveAnalyticsViewerEmail(user.email);
   },
 
   isAdmin(user: UserProfile | null): boolean {

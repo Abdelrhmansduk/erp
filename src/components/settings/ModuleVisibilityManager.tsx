@@ -24,11 +24,13 @@ import { useAuthContext } from '../../contexts/AuthContext';
 import {
   COMPANY_AUTH_METADATA,
   CORPORATE_DEPARTMENTS,
+  EXECUTIVE_ANALYTICS_TABS,
   KAS_ALLOWED_EMPLOYEES,
   authService,
   type DepartmentId,
   type UserProfile,
 } from '../../services/authService';
+import { isExecutiveAnalyticsViewerEmail } from '../../config/executiveAnalyticsAccess';
 import { realErpDataStore } from '../../services/realErpDataStore';
 import {
   useModuleVisibilityStore,
@@ -444,7 +446,21 @@ export const ModuleVisibilityManager: React.FC = () => {
     };
   }, [mode, selectedDept, draftHidden, draftGranted]);
 
+  const isExecutiveRestrictedForTarget = (item: NavItem): boolean => {
+    if (!item.href || !EXECUTIVE_ANALYTICS_TABS.has(item.href)) return false;
+    if (mode === 'employee' && selectedEmployee) {
+      return !isExecutiveAnalyticsViewerEmail(selectedEmployee.email);
+    }
+    if (mode === 'department') {
+      return selectedDept !== 'executive';
+    }
+    return false;
+  };
+
   const toggleItemInEmployeeOrDeptMode = (item: NavItem, parentSection?: NavItem) => {
+    if (isExecutiveRestrictedForTarget(item)) {
+      return;
+    }
     if (
       LOCKED_NAV_IDS.has(item.id) &&
       mode === 'employee' &&
@@ -767,13 +783,15 @@ export const ModuleVisibilityManager: React.FC = () => {
     const hasChildren = Boolean(item.children && item.children.length > 0);
     const isOpen = query ? true : Boolean(expanded[item.id]);
 
+    const lockedExecutiveOnly = !hasChildren && isExecutiveRestrictedForTarget(item);
     const lockedForTarget =
-      LOCKED_NAV_IDS.has(item.id) &&
-      (mode === 'org' ||
-        mode === 'personal' ||
-        (mode === 'employee' &&
-          selectedEmployee &&
-          isVisibilityControllerUser({ email: selectedEmployee.email, id: selectedEmployee.id })));
+      lockedExecutiveOnly ||
+      (LOCKED_NAV_IDS.has(item.id) &&
+        (mode === 'org' ||
+          mode === 'personal' ||
+          (mode === 'employee' &&
+            selectedEmployee &&
+            isVisibilityControllerUser({ email: selectedEmployee.email, id: selectedEmployee.id }))));
 
     let isVisible = true;
     let isCustomGrant = false;
@@ -896,7 +914,7 @@ export const ModuleVisibilityManager: React.FC = () => {
           {lockedForTarget ? (
             <span className="shrink-0 inline-flex items-center gap-1 h-8 px-3 rounded-full text-[11px] font-bold bg-[#f3f3f3] text-[#707070] border border-[#e0e0e0]">
               <Lock className="w-3.5 h-3.5" />
-              مثبّت
+              {lockedExecutiveOnly ? 'حصري للإدارة العليا' : 'مثبّت'}
             </span>
           ) : (
             <VisibilityToggle

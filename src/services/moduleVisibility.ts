@@ -16,6 +16,10 @@ import { persist } from 'zustand/middleware';
 import type { NavItem } from '../types';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import {
+  EXECUTIVE_ANALYTICS_TABS,
+  isExecutiveAnalyticsViewerEmail,
+} from '../config/executiveAnalyticsAccess';
+import {
   cryptoRandomAlphanumeric,
   decryptStoragePayload,
   encryptStoragePayload,
@@ -862,6 +866,28 @@ export function resolveUserVisibilityAccess(
     }
   }
 
+  // Enforce strict executive-analytics allowlist inside visibility resolution:
+  // Non-allowlisted employees can never unlock group-wide analytics/KPIs/monitoring via grants.
+  const canViewExecAnalytics = isExecutiveAnalyticsViewerEmail(user?.email);
+  if (!canViewExecAnalytics) {
+    EXECUTIVE_ANALYTICS_TABS.forEach((execHref) => {
+      grantedHrefs.delete(execHref);
+    });
+    for (const section of fullMenu) {
+      const children = section.children || [];
+      if (children.length === 0 && section.href && EXECUTIVE_ANALYTICS_TABS.has(section.href)) {
+        hiddenIds.add(section.id);
+        expandedGrantedIds.delete(section.id);
+      }
+      for (const child of children) {
+        if (child.href && EXECUTIVE_ANALYTICS_TABS.has(child.href)) {
+          hiddenIds.add(child.id);
+          expandedGrantedIds.delete(child.id);
+        }
+      }
+    }
+  }
+
   // Also map any direct leaf items hidden individually into blockedHrefs
   const visibleMenu = filterNavTree(fullMenu, hiddenIds);
   const visibleHrefs = collectHrefs(visibleMenu, new Set());
@@ -895,10 +921,12 @@ export function resolveUserVisibilityAccess(
     }
   }
 
-  // Safety invariant: Abdulrahman (`a.salif.dev@kas.sa`) and Khalid (`khalid@kas.sa`) can never be blocked from `module-visibility`
+  // Safety invariant: Visibility controllers can never be blocked from `module-visibility`
   if (isVisibilityControllerUser(user)) {
     blockedHrefs.delete('module-visibility');
-    blockedHrefs.delete('dashboard');
+    if (canViewExecAnalytics) {
+      blockedHrefs.delete('dashboard');
+    }
   }
 
   return {

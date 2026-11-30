@@ -8,6 +8,7 @@ import {
 
 import { useAppStore } from '../stores/appStore';
 import { useCompany } from '../contexts/CompanyContext';
+import { authService } from '../services/authService';
 import { realErpDataStore } from '../services/realErpDataStore';
 import { KAS_ALLOWED_EMPLOYEES } from '../config/kasAllowedEmails';
 import { exportData } from '../services/exportService';
@@ -61,14 +62,51 @@ export const ReportsPage: React.FC = () => {
     }
   };
 
-  const [activeReportTab, setActiveReportTab] = useState<'executive' | 'sales' | 'recruitment' | 'financial'>(() => getMappedReportTab(storeActiveTab));
+  const currentUser = authService.getCurrentUser();
+  const canSeeAll = authService.canViewGroupAnalytics(currentUser);
+  const allowedTabs = React.useMemo<Array<'executive' | 'sales' | 'recruitment' | 'financial'>>(() => {
+    if (canSeeAll) return ['executive', 'sales', 'recruitment', 'financial'];
+    switch (currentUser?.department_id) {
+      case 'finance':
+        return ['financial'];
+      case 'crm':
+        return ['sales'];
+      case 'recruitment':
+        return ['recruitment'];
+      default:
+        return [];
+    }
+  }, [canSeeAll, currentUser?.department_id]);
+
+  const userCompanyUpper = (currentUser?.company_id || '').trim().toUpperCase();
+  const isCompanyLocked = !canSeeAll && Boolean(userCompanyUpper) && userCompanyUpper !== 'ALL';
+
+  const clampReportTab = React.useCallback(
+    (mapped: 'executive' | 'sales' | 'recruitment' | 'financial') => {
+      if (allowedTabs.includes(mapped)) return mapped;
+      return allowedTabs[0] || 'financial';
+    },
+    [allowedTabs]
+  );
+
+  const [activeReportTab, setActiveReportTab] = useState<'executive' | 'sales' | 'recruitment' | 'financial'>(() =>
+    clampReportTab(getMappedReportTab(storeActiveTab))
+  );
 
   React.useEffect(() => {
-    setActiveReportTab(getMappedReportTab(storeActiveTab));
-  }, [storeActiveTab]);
+    setActiveReportTab(clampReportTab(getMappedReportTab(storeActiveTab)));
+  }, [storeActiveTab, clampReportTab]);
 
   const [selectedPeriod, setSelectedPeriod] = useState<'today' | 'month' | 'quarter' | 'year'>('month');
-  const [selectedCompany, setSelectedCompany] = useState<string>('all');
+  const [selectedCompany, setSelectedCompany] = useState<string>(() =>
+    isCompanyLocked ? userCompanyUpper : 'all'
+  );
+
+  React.useEffect(() => {
+    if (isCompanyLocked && selectedCompany !== userCompanyUpper) {
+      setSelectedCompany(userCompanyUpper);
+    }
+  }, [isCompanyLocked, userCompanyUpper, selectedCompany]);
 
   const safContracts = contracts.filter(c => c.company_id === 'SAF' || !c.company_id).length || 115;
   const yaqContracts = contracts.filter(c => c.company_id === 'YAQ').length || 74;
@@ -257,6 +295,20 @@ export const ReportsPage: React.FC = () => {
 
   const currentExport = getCurrentExportInfo();
 
+  if (!canSeeAll && allowedTabs.length === 0) {
+    return (
+      <div
+        dir="rtl"
+        className="max-w-md mx-auto mt-12 p-8 rounded-[24px] bg-[#ffffff] border border-[#e0e0e0] text-center space-y-2"
+      >
+        <h2 className="text-sm font-bold text-[#141414] m-0">لا توجد تقارير متاحة لقسمك</h2>
+        <p className="text-xs text-[#707070] m-0">
+          التقارير والتحليلات الشاملة مقتصرة على الإدارة التنفيذية العليا وتقارير كل قسم معتمد.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Top Banner */}
@@ -343,38 +395,42 @@ export const ReportsPage: React.FC = () => {
       </div>
 
       {/* Sub Tabs Navigation */}
-      <div className="flex flex-wrap gap-2 border-b border-[#e0e0e0] pb-3">
-        {[
-          { id: 'executive', label: 'الملخص التنفيذي الموحد' },
-          { id: 'sales', label: 'تقارير المبيعات والتعاقدات' },
-          { id: 'recruitment', label: 'تقارير الاستقدام والمدد الزمنية' },
-          { id: 'financial', label: 'التقارير المالية وهوامش الأرباح' },
-        ].map((tab) => {
-          const isActive = activeReportTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveReportTab(tab.id as any)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                padding: '6px 16px',
-                borderRadius: '9999px',
-                border: '1px solid',
-                borderColor: isActive ? '#141414' : '#e0e0e0',
-                backgroundColor: isActive ? '#141414' : '#ffffff',
-                color: isActive ? '#ffffff' : '#262626',
-                fontWeight: isActive ? 550 : 420,
-                fontSize: '12.5px',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {allowedTabs.length > 1 && (
+        <div className="flex flex-wrap gap-2 border-b border-[#e0e0e0] pb-3">
+          {[
+            { id: 'executive', label: 'الملخص التنفيذي الموحد' },
+            { id: 'sales', label: 'تقارير المبيعات والتعاقدات' },
+            { id: 'recruitment', label: 'تقارير الاستقدام والمدد الزمنية' },
+            { id: 'financial', label: 'التقارير المالية وهوامش الأرباح' },
+          ]
+            .filter((tab) => allowedTabs.includes(tab.id as any))
+            .map((tab) => {
+              const isActive = activeReportTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveReportTab(tab.id as any)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    padding: '6px 16px',
+                    borderRadius: '9999px',
+                    border: '1px solid',
+                    borderColor: isActive ? '#141414' : '#e0e0e0',
+                    backgroundColor: isActive ? '#141414' : '#ffffff',
+                    color: isActive ? '#ffffff' : '#262626',
+                    fontWeight: isActive ? 550 : 420,
+                    fontSize: '12.5px',
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+        </div>
+      )}
 
       {/* Filters Bar */}
       <div className="card-pricing" style={{ padding: '14px 20px', borderRadius: '16px', background: '#ffffff', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
@@ -410,11 +466,14 @@ export const ReportsPage: React.FC = () => {
           <span className="text-xs font-semibold text-[#141414]">الشركة:</span>
           <select
             aria-label="تصفية حسب الشركة"
+            disabled={isCompanyLocked}
             value={selectedCompany}
-            onChange={(e) => setSelectedCompany(e.target.value)}
-            className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-full py-1.5 px-3 text-xs text-[#141414] focus:border-[#141414] focus:outline-none"
+            onChange={(e) => {
+              if (!isCompanyLocked) setSelectedCompany(e.target.value);
+            }}
+            className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-full py-1.5 px-3 text-xs text-[#141414] focus:border-[#141414] focus:outline-none disabled:opacity-75"
           >
-            <option value="all">كافة شركات المجموعة الموحدة</option>
+            {!isCompanyLocked && <option value="all">كافة شركات المجموعة الموحدة</option>}
             <option value="SAF">شركة السفير الماسي (SAF RC01)</option>
             <option value="YAQ">شركة الياقوت الشرقية (YAQ RC02)</option>
             <option value="TOP">شركة توب تالنت الدولية (TOP RC03)</option>
@@ -425,7 +484,7 @@ export const ReportsPage: React.FC = () => {
       </div>
 
       {/* 1. Executive Summary Tab */}
-      {activeReportTab === 'executive' && (
+      {allowedTabs.includes('executive') && activeReportTab === 'executive' && (
         <div className="card-pricing" style={{ padding: 0, borderRadius: '24px', background: '#ffffff', overflow: 'hidden' }}>
           <div className="p-4 border-b border-[#e0e0e0] bg-white flex items-center justify-between flex-wrap gap-2">
             <h2 className="text-sm font-bold text-[#141414] flex items-center gap-2 m-0">
@@ -486,7 +545,7 @@ export const ReportsPage: React.FC = () => {
       )}
 
       {/* 2. Sales Reports Tab */}
-      {activeReportTab === 'sales' && (
+      {allowedTabs.includes('sales') && activeReportTab === 'sales' && (
         <div className="card-pricing" style={{ padding: 0, borderRadius: '24px', background: '#ffffff', overflow: 'hidden' }}>
           <div className="p-4 border-b border-[#e0e0e0] bg-white flex items-center justify-between flex-wrap gap-2">
             <div>
@@ -531,7 +590,7 @@ export const ReportsPage: React.FC = () => {
       )}
 
       {/* 3. Recruitment Logistics & Timelines Tab */}
-      {activeReportTab === 'recruitment' && (
+      {allowedTabs.includes('recruitment') && activeReportTab === 'recruitment' && (
         <div className="card-pricing" style={{ padding: 0, borderRadius: '24px', background: '#ffffff', overflow: 'hidden' }}>
           <div className="p-4 border-b border-[#e0e0e0] bg-white flex items-center justify-between flex-wrap gap-2">
             <div>
@@ -576,7 +635,7 @@ export const ReportsPage: React.FC = () => {
       )}
 
       {/* 4. Financial & Profit Margins Tab */}
-      {activeReportTab === 'financial' && (
+      {allowedTabs.includes('financial') && activeReportTab === 'financial' && (
         <div className="card-pricing" style={{ padding: 0, borderRadius: '24px', background: '#ffffff', overflow: 'hidden' }}>
           <div className="p-4 border-b border-[#e0e0e0] bg-white flex items-center justify-between flex-wrap gap-2">
             <div>
@@ -622,7 +681,8 @@ export const ReportsPage: React.FC = () => {
         </div>
       )}
 
-      {/* ملخص تقارير الموارد البشرية ومسيرات الرواتب والمخصصات */}
+      {/* ملخص تقارير الموارد البشرية ومسيرات الرواتب والمخصصات (حصري للمصرح لهم بتحليلات المجموعة) */}
+      {canSeeAll && (
       <div
         className="card-pricing"
         style={{
@@ -763,6 +823,7 @@ export const ReportsPage: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 };
