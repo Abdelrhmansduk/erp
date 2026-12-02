@@ -143,6 +143,7 @@ export const SIDEBAR_MENU: NavItem[] = [
     href: 'employees',
     children: [
       { id: 'employees', title: 'سجل الموظفين والملفات الوظيفية', icon: 'UserCheck', href: 'employees' },
+      { id: 'hr-interview-scheduler', title: 'رفع جدول المعاينات وتنسيق أوقات القدوم', icon: 'CalendarCheck', href: 'hr-interview-scheduler', badge: 'واتس + بريد', badgeType: 'primary' },
       { id: 'welcome-screens', title: 'شاشات العرض الموصولة بالشبكة (رادار البث الذكي)', icon: 'Tv', href: 'welcome-screens', badge: 'LAN Live', badgeType: 'success' },
       { id: 'network-biometrics', title: 'البصمات الموصولة بالشبكة (رادار أجهزة البصمة)', icon: 'Fingerprint', href: 'network-biometrics', badge: 'LAN Live', badgeType: 'success' },
       { id: 'hr-welcome-signage', title: 'الترحيب بالموظف الجديد وشاشات العرض الذكية', icon: 'Sparkles', href: 'hr-welcome-signage', badge: 'TV Live', badgeType: 'primary' },

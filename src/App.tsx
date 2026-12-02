@@ -821,6 +821,9 @@ const MainContent: React.FC = () => {
       case 'hr-arrears-b2b':
       case 'hr-cards-rollover':
       case 'hr-workflows-pulse':
+      case 'hr-interview-scheduler':
+      case 'interview-scheduler':
+      case 'hr-interviews':
       case 'reem-hr-emails':
       case 'hr-official-emails':
       case 'hr-pro':

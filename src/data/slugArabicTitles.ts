@@ -49,6 +49,7 @@ export const SLUG_ARABIC_TITLES: Record<string, string> = {
   'foreign-agency-portal': 'بوابة الشركاء والوكالات الخارجية',
   'agent-imports': 'استيراد دفعات السير الذاتية من الوكلاء',
   hr: 'إدارة الموارد البشرية ومسيرات الرواتب',
+  'hr-interview-scheduler': 'جدولة المعاينات وتنسيق أوقات القدوم (واتساب وبريد)',
   employees: 'سجل الموظفين والملفات الوظيفية (HR)',
   'reem-hr-emails': 'مراسلات وقوالب بريد الموارد البشرية (HR@kas.sa)',
   'hr-official-emails': 'مراسلات وقوالب بريد الموارد البشرية (HR@kas.sa)',

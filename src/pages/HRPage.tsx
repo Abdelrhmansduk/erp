@@ -124,6 +124,7 @@ import {
   sanitizeHrDemoDataPreservingUserAdditions,
 } from '../services/hrUserAddedDataSanitizer';
 import { UserAddedHrDataModal } from '../components/hr/UserAddedHrDataModal';
+import { HrInterviewScheduleHub } from '../components/hr/HrInterviewScheduleHub';
 
 export interface EmployeeRecord {
   id: string;
@@ -338,6 +339,7 @@ export type HrSubTab =
   | 'hr-arrears-b2b'
   | 'hr-cards-rollover'
   | 'hr-workflows-pulse'
+  | 'hr-interview-scheduler'
   | 'reem-hr-emails'
   | 'end-of-service'
   | 'gosi'
@@ -424,6 +426,10 @@ export const mapGlobalTabToHrTab = (tabKey: string): HRTabType => {
       return 'hr-cards-rollover';
     case 'hr-workflows-pulse':
       return 'hr-workflows-pulse';
+    case 'hr-interview-scheduler':
+    case 'interview-scheduler':
+    case 'hr-interviews':
+      return 'hr-interview-scheduler';
     case 'maids-hr':
     case 'domestic-fleet':
       return 'maids-hr';
@@ -2268,6 +2274,7 @@ export const HRPage: React.FC = () => {
       defaultTab: 'employees',
       tabs: [
         { id: 'employees', label: `سجل الموظفين (${filteredEmployees.length})`, icon: Users },
+        { id: 'hr-interview-scheduler', label: 'رفع جدول المعاينات وتنسيق أوقات القدوم (واتس + بريد)', icon: CalendarCheck },
         { id: 'welcome-screens', label: 'شاشات العرض الموصولة بالشبكة (Live LAN)', icon: Radio },
         { id: 'hr-welcome-signage', label: 'الترحيب بالموظف الجديد وشاشات العرض الذكية (TV)', icon: Tv },
         { id: 'reem-hr-emails', label: 'مراسلات وقوالب بريد الموارد البشرية — HR@kas.sa', icon: MailCheck },
@@ -2405,6 +2412,21 @@ export const HRPage: React.FC = () => {
             >
               <Briefcase className="w-3.5 h-3.5" />
               <span>إدارة المسميات ({jobTitlesCatalog.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveGlobalTab('hr-interview-scheduler')}
+              data-slot="hr-interview-scheduler-btn"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'hr-interview-scheduler'
+                  ? 'bg-[#141414] border-[#141414] text-[#ffffff]'
+                  : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] border-[#141414] text-[#141414]'
+              }`}
+              title="رفع جدول معلومات المعاينة وتنسيق وقت كل معاينة بناءً على إجمالي الزمن وإرسال إشعار واتساب وبريد بزمن القدوم بالضبط"
+            >
+              <CalendarCheck className="w-3.5 h-3.5" />
+              <span>جدولة المعاينات وإشعار القدوم</span>
             </button>
 
             <button
@@ -4862,6 +4884,14 @@ export const HRPage: React.FC = () => {
             monthlyWageSar: Number(emp.salary ?? 0),
           }))}
           onDataChanged={() => void reloadHrData()}
+        />
+      )}
+
+      {/* Tab: HR Interview Upload, Time Scheduling & Exact Arrival Notification Hub */}
+      {activeTab === 'hr-interview-scheduler' && (
+        <HrInterviewScheduleHub
+          companyId={effectiveCompanyCode}
+          companyName={activeCompany.name}
         />
       )}
 
