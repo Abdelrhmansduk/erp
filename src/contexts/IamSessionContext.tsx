@@ -159,6 +159,8 @@ function mapProfileToIamUser(profile: UserProfile | null): {
   };
 }
 
+let cachedIamCompaniesPromise: Promise<IamCompany[]> | null = null;
+
 export const IamSessionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialMapped = mapProfileToIamUser(authService.getCurrentUser());
   const [currentUser, setCurrentUser] = useState<IamUser | null>(initialMapped.iamUser);
@@ -210,7 +212,10 @@ export const IamSessionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
     window.addEventListener('alsulaim-auth-updated', handleDirectUpdate);
 
-    iamPolicyEngine.getCompanies().then((realCos) => {
+    if (!cachedIamCompaniesPromise) {
+      cachedIamCompaniesPromise = iamPolicyEngine.getCompanies().catch(() => []);
+    }
+    cachedIamCompaniesPromise.then((realCos) => {
       if (isMounted && realCos.length > 0) {
         setCompanies(realCos);
       }

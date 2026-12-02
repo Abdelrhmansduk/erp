@@ -61,9 +61,9 @@ export function isTurnstileEnabled(hostname?: string): boolean {
 }
 
 /**
- * Resolves the effective Supabase URL, routing through the first-party Cloudflare Pages
- * Edge Proxy (/api/supabase-proxy) when explicitly enabled via VITE_USE_CLOUDFLARE_SUPABASE_PROXY=true
- * on a remote Cloudflare deployment.
+ * Resolves the effective Supabase URL, routing through the first-party Cloudflare
+ * Edge Proxy (/api/supabase-proxy) automatically on HTTPS production hosts (kas-erp.com)
+ * so ISP/firewall blocks on direct *.supabase.co connections never cause ERR_CONNECTION_TIMED_OUT.
  */
 export function resolveSupabaseEdgeUrl(
   rawUrl: string,
@@ -72,18 +72,19 @@ export function resolveSupabaseEdgeUrl(
   const trimmed = rawUrl.trim();
   if (!trimmed) return '';
 
-  const useProxy =
-    options?.useEdgeProxy ??
-    import.meta.env.VITE_USE_CLOUDFLARE_SUPABASE_PROXY === 'true';
-
-  if (!useProxy) return trimmed;
-
   const host = options?.hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '');
   const origin = options?.origin ?? (typeof window !== 'undefined' ? window.location.origin : '');
+  const isRemoteHttps = !isLocalDevHostname(host) && origin.startsWith('https://');
 
-  if (isLocalDevHostname(host) || !origin.startsWith('https://')) {
-    return trimmed;
-  }
+  const envExplicit = import.meta.env.VITE_USE_CLOUDFLARE_SUPABASE_PROXY;
+  const useProxy =
+    options?.useEdgeProxy !== undefined
+      ? options.useEdgeProxy
+      : envExplicit === 'false'
+        ? false
+        : envExplicit === 'true' || isRemoteHttps;
+
+  if (!useProxy || !isRemoteHttps) return trimmed;
 
   return `${origin.replace(/\/+$/, '')}/api/supabase-proxy`;
 }

@@ -92,6 +92,7 @@ if (sentryDsn && !isLocalDev) {
   try {
     Sentry.init({
       dsn: sentryDsn,
+      tunnel: '/api/sentry-tunnel',
       // Saudi PDPL Art. 11: Collect only minimum necessary, disable default PII & session replay recording
       sendDefaultPii: false,
       replaysSessionSampleRate: 0,

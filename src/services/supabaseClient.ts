@@ -71,11 +71,17 @@ export const supabaseConfigError: string | null = CONFIG.error;
 /** True when the client has a usable URL + key. */
 export const isSupabaseConfigured: boolean = CONFIG.error === null;
 
-// When unconfigured or when local loopback (127.0.0.1:54421) is offline, circuit-break to avoid spamming ERR_CONNECTION_REFUSED
+// Circuit-break when local loopback is offline OR when upstream times out repeatedly (prevents 30s+ browser hangs)
 let localSupabaseOfflineCircuitOpen =
   isLocalHost(CONFIG.url) &&
   typeof window !== 'undefined' &&
   window.localStorage.getItem('ENABLE_LOCAL_SUPABASE_DOCKER') !== 'true';
+
+let remoteCircuitOpenUntilMs = 0;
+let consecutiveRemoteTimeouts = 0;
+
+export const isSupabaseCircuitOpen = (): boolean =>
+  localSupabaseOfflineCircuitOpen || Date.now() < remoteCircuitOpenUntilMs;
 
 /**
  * @deprecated Kept for backwards compatibility with existing read-only callers.
@@ -94,19 +100,52 @@ export class SupabaseNotConfiguredError extends Error {
 }
 
 export const isSupabaseRealtimeAvailable = (): boolean =>
-  isSupabaseConfigured && !localSupabaseOfflineCircuitOpen;
+  isSupabaseConfigured &&
+  !isSupabaseCircuitOpen() &&
+  (!CONFIG.url.includes('/api/supabase-proxy') || import.meta.env.VITE_ENABLE_EDGE_REALTIME_WS === 'true');
+
+const SUPABASE_FETCH_TIMEOUT_MS = import.meta.env.MODE === 'test' ? 200 : 7500;
+const SUPABASE_CIRCUIT_THRESHOLD = import.meta.env.MODE === 'test' ? 1 : 2;
 
 const resilientSupabaseFetch: typeof fetch = async (input, init) => {
-  if (!isSupabaseConfigured || localSupabaseOfflineCircuitOpen) {
-    throw new SupabaseNotConfiguredError();
+  if (!isSupabaseConfigured || isSupabaseCircuitOpen()) {
+    return new Response(
+      JSON.stringify({ code: 'SUPABASE_STANDBY', message: 'Database in offline standby mode' }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    );
   }
+
+  const controller = new AbortController();
+  const externalSignal = init?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), SUPABASE_FETCH_TIMEOUT_MS);
+
   try {
-    return await fetch(input, init);
+    const res = await fetch(input, { ...init, signal: controller.signal });
+    consecutiveRemoteTimeouts = 0;
+    return res;
   } catch (err) {
     if (isLocalHost(CONFIG.url)) {
       localSupabaseOfflineCircuitOpen = true;
+    } else {
+      consecutiveRemoteTimeouts += 1;
+      if (consecutiveRemoteTimeouts >= SUPABASE_CIRCUIT_THRESHOLD) {
+        remoteCircuitOpenUntilMs = Date.now() + 45_000;
+      }
     }
-    throw err;
+    return new Response(
+      JSON.stringify({ code: 'NETWORK_TIMEOUT', message: err instanceof Error ? err.message : 'Network timeout' }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    );
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 };
 

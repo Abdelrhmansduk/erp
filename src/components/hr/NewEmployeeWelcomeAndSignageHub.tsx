@@ -530,12 +530,13 @@ export const NewEmployeeWelcomeAndSignageHub: React.FC<NewEmployeeWelcomeAndSign
       report: SignageNetworkScanReport,
       persistIfLive = true
     ) => {
-      const checkMap = new Map(report.screen_health_checks.map((c) => [c.screen_id, c]));
+      const checks = Array.isArray(report?.screen_health_checks) ? report.screen_health_checks : [];
+      const checkMap = new Map(checks.map((c) => [c.screen_id, c]));
       const nowIso = new Date().toISOString();
       const updated = currentScreens.map((scr) => {
         const check =
           checkMap.get(scr.id) ||
-          report.screen_health_checks.find((c) => c.screen_code === scr.screen_code);
+          checks.find((c) => c.screen_code === scr.screen_code);
         if (!check) return scr;
         const isLiveDaemon = report.scanner_source === 'LOCAL_LAN_DAEMON';
         return {
@@ -1502,38 +1503,38 @@ export const NewEmployeeWelcomeAndSignageHub: React.FC<NewEmployeeWelcomeAndSign
                   <div className="rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] p-3">
                     <div className="text-[11px] text-[#707070]">واجهات الشبكة النشطة</div>
                     <div className="text-base font-bold font-mono text-[#141414] mt-0.5">
-                      {networkScanReport.interfaces.length}
+                      {(networkScanReport.interfaces || []).length}
                     </div>
                   </div>
                   <div className="rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] p-3">
                     <div className="text-[11px] text-[#707070]">أجهزة الشبكة (ARP / SSDP)</div>
                     <div className="text-base font-bold font-mono text-[#141414] mt-0.5">
-                      {networkScanReport.arp_neighbor_count} / {networkScanReport.ssdp_responder_count}
+                      {networkScanReport.arp_neighbor_count ?? 0} / {networkScanReport.ssdp_responder_count ?? 0}
                     </div>
                   </div>
                   <div className="rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] p-3">
                     <div className="text-[11px] text-[#707070]">شاشات ووحدات عرض مكتشفة</div>
                     <div className="text-base font-bold font-mono text-[#141414] mt-0.5">
-                      {networkScanReport.summary.discovered_count}
+                      {networkScanReport.summary?.discovered_count ?? 0}
                     </div>
                   </div>
                   <div className="rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] p-3">
                     <div className="text-[11px] text-[#707070]">الشاشات المسجلة المتصلة فعلياً</div>
                     <div className="text-base font-bold font-mono text-[#141414] mt-0.5">
-                      {networkScanReport.summary.registered_reachable} /{' '}
-                      {networkScanReport.summary.registered_total}
+                      {networkScanReport.summary?.registered_reachable ?? 0} /{' '}
+                      {networkScanReport.summary?.registered_total ?? screens.length}
                     </div>
                   </div>
                 </div>
 
                 {/* LAN Broadcast Kiosk URLs */}
-                {networkScanReport.kiosk_broadcast_urls.length > 0 && (
+                {(networkScanReport.kiosk_broadcast_urls || []).length > 0 && (
                   <div className="rounded-[18px] bg-[#f3f3f3] border border-[#e0e0e0] p-3.5 space-y-2">
                     <div className="text-[11px] font-bold text-[#141414]">
                       رابط البث المباشر للشاشات على الشبكة المحلية (افتحه من متصفح أي شاشة Smart TV):
                     </div>
                     <div className="space-y-2">
-                      {networkScanReport.kiosk_broadcast_urls.map((item) => (
+                      {(networkScanReport.kiosk_broadcast_urls || []).map((item) => (
                         <div
                           key={`${item.interface_name}-${item.ip}`}
                           className="flex flex-wrap items-center justify-between gap-2 bg-[#ffffff] border border-[#e0e0e0] rounded-[14px] px-3 py-2"
@@ -1563,13 +1564,13 @@ export const NewEmployeeWelcomeAndSignageHub: React.FC<NewEmployeeWelcomeAndSign
                 )}
 
                 {/* Discovered Physical Display Devices */}
-                {networkScanReport.discovered_devices.length > 0 ? (
+                {(networkScanReport.discovered_devices || []).length > 0 ? (
                   <div className="space-y-2">
                     <div className="text-xs font-bold text-[#141414]">
                       شاشات ووحدات عرض تم اكتشافها على الشبكة:
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {networkScanReport.discovered_devices.map((dev) => {
+                      {(networkScanReport.discovered_devices || []).map((dev) => {
                         const alreadyRegistered = screens.some(
                           (s) => s.ip_or_host.trim() === dev.ip.trim()
                         );

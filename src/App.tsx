@@ -815,6 +815,7 @@ const MainContent: React.FC = () => {
       case 'hr-org-muqeem':
       case 'hr-talent-360':
       case 'hr-shifts-overtime':
+      case 'hr-helpdesk-circulars':
       case 'hr-welcome-signage':
       case 'welcome-screens':
       case 'signage-screens':

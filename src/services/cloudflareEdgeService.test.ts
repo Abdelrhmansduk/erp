@@ -35,6 +35,13 @@ describe('cloudflareEdgeService', () => {
 
     expect(
       resolveSupabaseEdgeUrl(raw, {
+        origin: 'https://kas-erp.com',
+        hostname: 'kas-erp.com',
+      })
+    ).toBe('https://kas-erp.com/api/supabase-proxy');
+
+    expect(
+      resolveSupabaseEdgeUrl(raw, {
         useEdgeProxy: true,
         origin: 'http://localhost:5180',
         hostname: 'localhost',

@@ -391,6 +391,7 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'network-biometrics',
       'biometric-devices',
       'hr-shifts-overtime',
+      'hr-helpdesk-circulars',
       'hr-arrears-b2b',
       'hr-cards-rollover',
       'hr-workflows-pulse',

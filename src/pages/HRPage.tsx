@@ -415,6 +415,8 @@ export const mapGlobalTabToHrTab = (tabKey: string): HRTabType => {
     case 'shift-rosters':
     case 'overtime':
       return 'hr-shifts-overtime';
+    case 'hr-helpdesk-circulars':
+      return 'hr-helpdesk-circulars';
     case 'hr-welcome-signage':
       return 'hr-welcome-signage';
     case 'welcome-screens':
@@ -499,10 +501,13 @@ export const HRPage: React.FC = () => {
         const report = await runLiveSignageNetworkScan(targetScreens, effectiveCompanyCode);
         setHrNetworkScan(report);
         if (!silent) {
+          const reachable = report.summary?.registered_reachable ?? 0;
+          const total = report.summary?.registered_total ?? targetScreens.length;
+          const discovered = report.summary?.discovered_count ?? 0;
           addNotification({
-            type: report.summary.registered_reachable > 0 ? 'success' : 'info',
+            type: reachable > 0 ? 'success' : 'info',
             title: 'تم تحديث فحص شاشات العرض للموارد البشرية',
-            message: `${report.summary.registered_reachable} متصلة من أصل ${report.summary.registered_total} شاشة مسجلة • ${report.summary.discovered_count} أجهزة عرض مكتشفة على الشبكة المحلية.`,
+            message: `${reachable} متصلة من أصل ${total} شاشة مسجلة • ${discovered} أجهزة عرض مكتشفة على الشبكة المحلية.`,
           });
         }
       } finally {
@@ -1017,7 +1022,11 @@ export const HRPage: React.FC = () => {
       transport_allowance: newSal * 0.1,
       system_role: promoSystemRole
     };
-    await updateItem.mutateAsync({ id: updatedEmp.id, data: updatedEmp as any });
+    try {
+      await updateItem.mutateAsync({ id: updatedEmp.id, data: updatedEmp as any });
+    } catch {
+      // Handled gracefully by realErpDataStore local-first persistence below
+    }
     setEmployeesList(employeesList.map(e => e.id === updatedEmp.id ? updatedEmp : e));
     await realErpDataStore.updateRecord('hr_employees', updatedEmp.id, updatedEmp);
 
@@ -1274,6 +1283,19 @@ export const HRPage: React.FC = () => {
     return employeesList.filter((e) => !e.company_id || e.company_id === activeCompanyId);
   }, [employeesList, activeCompanyId]);
 
+  // Keep modal employee selectors synced to real active employees instead of stale placeholder IDs
+  useEffect(() => {
+    const firstId = companyScopedEmployees[0]?.id;
+    if (!firstId) return;
+    const exists = (id: string) => companyScopedEmployees.some((e) => e.id === id);
+    if (!exists(vacEmpId)) setVacEmpId(firstId);
+    if (!exists(advEmpId)) setAdvEmpId(firstId);
+    if (!exists(sancEmpId)) setSancEmpId(firstId);
+    if (!exists(permEmpId)) setPermEmpId(firstId);
+    if (!exists(rewEmpId)) setRewEmpId(firstId);
+    if (!exists(selectedEosEmpId)) setSelectedEosEmpId(firstId);
+  }, [companyScopedEmployees, vacEmpId, advEmpId, sancEmpId, permEmpId, rewEmpId, selectedEosEmpId]);
+
   const hrComplianceEmployees = useMemo(
     () =>
       companyScopedEmployees.map((emp) => ({
@@ -1411,7 +1433,14 @@ export const HRPage: React.FC = () => {
   const handleCreateVacation = async (e: React.FormEvent) => {
     e.preventDefault();
     const emp = employeesList.find((x) => x.id === vacEmpId) || employeesList[0];
-    if (!emp) return;
+    if (!emp) {
+      addNotification({
+        title: 'لا يوجد موظفون مسجلون حالياً',
+        message: 'يرجى إضافة موظف واحد على الأقل من تبويب سجل الموظفين قبل إنشاء طلب إجازة.',
+        type: 'warning',
+      });
+      return;
+    }
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : emp.company_id || 'SAF';
     const holidayExclusion = calculateNetLeaveDaysExcludingHolidays(vacFrom, vacTo, {
       holidays: publicHolidays,
@@ -1446,7 +1475,7 @@ export const HRPage: React.FC = () => {
         : '';
 
     const newVac: VacationRequest = {
-      id: `VAC-${String(vacations.length + 1).padStart(2, '0')}`,
+      id: `VAC-${Date.now().toString().slice(-5)}-${String(vacations.length + 1).padStart(2, '0')}`,
       company_id: companyCode,
       employee_id: emp.id,
       employee_name: emp.name,
@@ -1540,7 +1569,14 @@ export const HRPage: React.FC = () => {
   const handleCreateAdvance = async (e: React.FormEvent) => {
     e.preventDefault();
     const emp = employeesList.find((x) => x.id === advEmpId) || employeesList[0];
-    if (!emp) return;
+    if (!emp) {
+      addNotification({
+        title: 'لا يوجد موظفون مسجلون حالياً',
+        message: 'يرجى إضافة موظف أولاً قبل تسجيل طلب سلفة.',
+        type: 'warning',
+      });
+      return;
+    }
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : emp.company_id || 'SAF';
     const amt = Math.max(100, parseFloat(advAmount) || 1000);
     const months = Math.max(1, parseInt(advInstallments, 10) || 1);
@@ -1548,7 +1584,7 @@ export const HRPage: React.FC = () => {
     const capCheck = WpsPayrollEngine.validateAdvanceInstallmentCap(emp.salary, monthly);
 
     const newAdv: AdvanceRequest = {
-      id: `ADV-${String(advances.length + 1).padStart(2, '0')}`,
+      id: `ADV-${Date.now().toString().slice(-5)}-${String(advances.length + 1).padStart(2, '0')}`,
       company_id: companyCode,
       employee_id: emp.id,
       employee_name: emp.name,
@@ -1669,7 +1705,14 @@ export const HRPage: React.FC = () => {
   const handleCreateSanction = async (e: React.FormEvent) => {
     e.preventDefault();
     const emp = employeesList.find((x) => x.id === sancEmpId) || employeesList[0];
-    if (!emp) return;
+    if (!emp) {
+      addNotification({
+        title: 'لا يوجد موظفون مسجلون حالياً',
+        message: 'يرجى إضافة موظف أولاً قبل قيد جزاء إداري.',
+        type: 'warning',
+      });
+      return;
+    }
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : emp.company_id || 'SAF';
     const rawAmt = Math.max(0, parseFloat(sancAmount) || 0);
     const basicSal = emp.basic_salary || emp.salary * 0.7;
@@ -1681,7 +1724,7 @@ export const HRPage: React.FC = () => {
     const effectiveAmt = sancDeduct ? capValidation.allowedAmountThisMonth : rawAmt;
 
     const newSanc: SanctionItem = {
-      id: `SANC-${String(sanctions.length + 1).padStart(2, '0')}`,
+      id: `SANC-${Date.now().toString().slice(-5)}-${String(sanctions.length + 1).padStart(2, '0')}`,
       company_id: companyCode,
       employee_id: emp.id,
       employee_name: emp.name,
@@ -1710,10 +1753,17 @@ export const HRPage: React.FC = () => {
   const handleCreatePermission = async (e: React.FormEvent) => {
     e.preventDefault();
     const emp = employeesList.find((x) => x.id === permEmpId) || employeesList[0];
-    if (!emp) return;
+    if (!emp) {
+      addNotification({
+        title: 'لا يوجد موظفون مسجلون حالياً',
+        message: 'يرجى إضافة موظف أولاً قبل تسجيل إذن خروج.',
+        type: 'warning',
+      });
+      return;
+    }
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : emp.company_id || 'SAF';
     const newPerm: PermissionRequest = {
-      id: `PERM-${String(permissions.length + 1).padStart(2, '0')}`,
+      id: `PERM-${Date.now().toString().slice(-5)}-${String(permissions.length + 1).padStart(2, '0')}`,
       company_id: companyCode,
       employee_id: emp.id,
       employee_name: emp.name,
@@ -1737,11 +1787,18 @@ export const HRPage: React.FC = () => {
   const handleCreateReward = async (e: React.FormEvent) => {
     e.preventDefault();
     const emp = employeesList.find((x) => x.id === rewEmpId) || employeesList[0];
-    if (!emp) return;
+    if (!emp) {
+      addNotification({
+        title: 'لا يوجد موظفون مسجلون حالياً',
+        message: 'يرجى إضافة موظف أولاً قبل اعتماد مكافأة أو حافز.',
+        type: 'warning',
+      });
+      return;
+    }
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : emp.company_id || 'SAF';
     const amt = Math.max(50, parseFloat(rewAmount) || 500);
     const newRew: RewardRequest = {
-      id: `REW-${String(rewards.length + 1).padStart(2, '0')}`,
+      id: `REW-${Date.now().toString().slice(-5)}-${String(rewards.length + 1).padStart(2, '0')}`,
       company_id: companyCode,
       employee_id: emp.id,
       employee_name: emp.name,
@@ -1772,11 +1829,19 @@ export const HRPage: React.FC = () => {
     nextYear.setFullYear(nextYear.getFullYear() + 1);
     const newDateStr = nextYear.toISOString().slice(0, 10);
 
-    const patch: Partial<EmployeeRecord> = {};
-    if (docType === 'IQAMA_OR_ID') patch.iqama_expiry_date = newDateStr;
-    else if (docType === 'QIWA_CONTRACT') patch.contract_end_date = newDateStr;
-    else if (docType === 'MEDICAL_INSURANCE') patch.medical_insurance_expiry = newDateStr;
-    else if (docType === 'PASSPORT') patch.passport_expiry_date = newDateStr;
+    const patch: Record<string, any> = {};
+    if (docType === 'IQAMA_OR_ID') {
+      patch.iqama_expiry_date = newDateStr;
+      patch.iqama_expiry = newDateStr;
+    } else if (docType === 'QIWA_CONTRACT') {
+      patch.contract_end_date = newDateStr;
+      patch.qiwa_contract_expiry = newDateStr;
+    } else if (docType === 'MEDICAL_INSURANCE') {
+      patch.medical_insurance_expiry = newDateStr;
+    } else if (docType === 'PASSPORT') {
+      patch.passport_expiry_date = newDateStr;
+      patch.passport_expiry = newDateStr;
+    }
 
     await realErpDataStore.updateRecord('hr_employees', emp.id, patch);
     setEmployeesList((prev) => prev.map((x) => (x.id === emp.id ? { ...x, ...patch } : x)));
@@ -1826,7 +1891,7 @@ export const HRPage: React.FC = () => {
     const basic = emp.basic_salary || emp.salary * 0.7;
     const housing = emp.housing_allowance || emp.salary * 0.2;
     const transport = emp.transport_allowance || emp.salary * 0.1;
-    const other = emp.allowances || 0;
+    const other = Number((emp as any).other_allowances ?? emp.allowances ?? 0);
     const isSaudi = emp.national_id ? emp.national_id.startsWith('1') : true;
     const isPostJuly2024 =
       typeof emp.is_new_gosi_subscriber === 'boolean'
@@ -2801,25 +2866,25 @@ export const HRPage: React.FC = () => {
                 <p className="text-[11px] text-[#707070] m-0 mt-0.5">
                   متصل فعلياً:{' '}
                   <span className="font-mono font-bold text-[#141414]">
-                    {hrNetworkScan?.summary.registered_reachable ??
+                    {hrNetworkScan?.summary?.registered_reachable ??
                       hrSignageScreens.filter((s) => s.is_online).length}{' '}
-                    / {hrNetworkScan?.summary.registered_total ?? hrSignageScreens.length}
+                    / {hrNetworkScan?.summary?.registered_total ?? hrSignageScreens.length}
                   </span>{' '}
                   • أجهزة مكتشفة بالشبكة:{' '}
                   <span className="font-mono font-bold text-[#141414]">
-                    {hrNetworkScan?.summary.discovered_count ?? 0}
+                    {hrNetworkScan?.summary?.discovered_count ?? 0}
                   </span>
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap" data-no-dyn-enhancer="true">
-              {hrNetworkScan?.kiosk_broadcast_urls[0]?.kiosk_url && (
+              {(hrNetworkScan?.kiosk_broadcast_urls || [])[0]?.kiosk_url && (
                 <button
                   type="button"
                   onClick={() => {
-                    const url = hrNetworkScan.kiosk_broadcast_urls[0].kiosk_url;
-                    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                    const url = (hrNetworkScan?.kiosk_broadcast_urls || [])[0]?.kiosk_url || '';
+                    if (url && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
                       void navigator.clipboard.writeText(url);
                     }
                     addNotification({
@@ -2829,7 +2894,7 @@ export const HRPage: React.FC = () => {
                     });
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold cursor-pointer"
-                  title={hrNetworkScan.kiosk_broadcast_urls[0].kiosk_url}
+                  title={(hrNetworkScan?.kiosk_broadcast_urls || [])[0]?.kiosk_url}
                 >
                   <Copy className="w-3 h-3" />
                   <span>نسخ رابط البث المباشر</span>
@@ -2857,7 +2922,7 @@ export const HRPage: React.FC = () => {
 
           {hrNetworkScan && (
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#e0e0e0]">
-              {hrNetworkScan.screen_health_checks.slice(0, 4).map((chk) => (
+              {(hrNetworkScan.screen_health_checks || []).slice(0, 4).map((chk) => (
                 <span
                   key={chk.screen_code}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
@@ -2873,7 +2938,7 @@ export const HRPage: React.FC = () => {
                   )}
                 </span>
               ))}
-              {hrNetworkScan.discovered_devices.map((dev) => (
+              {(hrNetworkScan.discovered_devices || []).map((dev) => (
                 <button
                   key={dev.ip}
                   type="button"

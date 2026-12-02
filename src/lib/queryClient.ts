@@ -7,11 +7,18 @@ export const queryClient = new QueryClient({
       gcTime: 1000 * 60 * 15, // 15 minutes
       refetchOnWindowFocus: false,
       retry: (failureCount, error: any) => {
-        // Do not retry on 401 / 403 authorization errors
-        if (error?.status === 401 || error?.status === 403 || error?.code === 'PGRST301') {
+        // Do not retry on 401 / 403 authorization errors or 503 offline circuit-breaker responses
+        if (
+          error?.status === 401 ||
+          error?.status === 403 ||
+          error?.status === 503 ||
+          error?.code === 'PGRST301' ||
+          error?.code === 'SUPABASE_STANDBY' ||
+          error?.code === 'NETWORK_TIMEOUT'
+        ) {
           return false;
         }
-        return failureCount < 2;
+        return failureCount < 1;
       },
     },
     mutations: {

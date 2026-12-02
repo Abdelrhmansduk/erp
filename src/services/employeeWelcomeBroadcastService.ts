@@ -1063,6 +1063,30 @@ export async function runLiveSignageNetworkScan(
   companyCode = 'SAF',
   timeoutMs = 500
 ): Promise<SignageNetworkScanReport> {
+  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  const buildFallbackChecks = (): ScreenHealthProbeResult[] =>
+    screens.map((scr) => {
+      const ipStr = String(scr.ip_or_host || '');
+      const isWebRelay =
+        scr.connection_type === 'INTERNET_WEB_PLAYER' ||
+        ipStr.toLowerCase().includes('cloud') ||
+        ipStr.startsWith('http');
+
+      return {
+        screen_id: scr.id || scr.screen_code,
+        screen_code: scr.screen_code,
+        ip_or_host: ipStr,
+        resolved_ip: null,
+        reachable: isWebRelay,
+        probe_mode: isWebRelay ? 'WEB_RELAY' : 'BROWSER_FALLBACK',
+        latency_ms: isWebRelay ? 0 : null,
+        open_ports: [],
+        reason_ar: isWebRelay
+          ? 'شاشة بث سحابي عبر متصفح الويب (Kiosk Relay)'
+          : 'يتطلب فحص TCP/ARP تشغيل خادم الشبكة المحلي (/api/signage-scan)',
+      };
+    });
+
   try {
     const res = await fetch('/api/signage-scan', {
       method: 'POST',
@@ -1072,9 +1096,43 @@ export async function runLiveSignageNetworkScan(
     if (res.ok) {
       const data = await res.json();
       if (data?.ok && data?.report) {
+        const raw = data.report as Partial<SignageNetworkScanReport>;
+        const checks = Array.isArray(raw.screen_health_checks)
+          ? raw.screen_health_checks
+          : buildFallbackChecks();
+        const discovered = Array.isArray(raw.discovered_devices) ? raw.discovered_devices : [];
+        const interfaces = Array.isArray(raw.interfaces) ? raw.interfaces : [];
+        const kioskUrls = Array.isArray(raw.kiosk_broadcast_urls)
+          ? raw.kiosk_broadcast_urls
+          : origin
+            ? [
+                {
+                  interface_name: 'Browser Origin',
+                  ip: origin,
+                  cidr: origin,
+                  kiosk_url: `${origin}/?signage_screen=ALL&company=${encodeURIComponent(companyCode)}`,
+                },
+              ]
+            : [];
+        const reachableCount = checks.filter((c) => c.reachable).length;
         return {
-          ...(data.report as SignageNetworkScanReport),
-          scanner_source: 'LOCAL_LAN_DAEMON',
+          scanned_at: raw.scanned_at || new Date().toISOString(),
+          interfaces,
+          arp_neighbor_count: typeof raw.arp_neighbor_count === 'number' ? raw.arp_neighbor_count : 0,
+          ssdp_responder_count: typeof raw.ssdp_responder_count === 'number' ? raw.ssdp_responder_count : 0,
+          discovered_devices: discovered,
+          screen_health_checks: checks,
+          kiosk_broadcast_urls: kioskUrls,
+          summary: {
+            discovered_count: raw.summary?.discovered_count ?? discovered.length,
+            registered_total: raw.summary?.registered_total ?? checks.length,
+            registered_reachable: raw.summary?.registered_reachable ?? reachableCount,
+            registered_unreachable:
+              raw.summary?.registered_unreachable ?? Math.max(0, checks.length - reachableCount),
+          },
+          scanner_source: raw.scanner_source === 'LOCAL_LAN_DAEMON' || data?.mode !== 'cloud-edge'
+            ? 'LOCAL_LAN_DAEMON'
+            : 'CLIENT_FALLBACK',
         };
       }
     }
@@ -1082,27 +1140,7 @@ export async function runLiveSignageNetworkScan(
     // Fallback when running in pure static browser / Vitest jsdom without dev server middleware
   }
 
-  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
-  const fallbackChecks: ScreenHealthProbeResult[] = screens.map((scr) => {
-    const isWebRelay =
-      scr.connection_type === 'INTERNET_WEB_PLAYER' ||
-      scr.ip_or_host.toLowerCase().includes('cloud') ||
-      scr.ip_or_host.startsWith('http');
-
-    return {
-      screen_id: scr.id || scr.screen_code,
-      screen_code: scr.screen_code,
-      ip_or_host: scr.ip_or_host,
-      resolved_ip: null,
-      reachable: isWebRelay,
-      probe_mode: isWebRelay ? 'WEB_RELAY' : 'BROWSER_FALLBACK',
-      latency_ms: isWebRelay ? 0 : null,
-      open_ports: [],
-      reason_ar: isWebRelay
-        ? 'شاشة بث سحابي عبر متصفح الويب (Kiosk Relay)'
-        : 'يتطلب فحص TCP/ARP تشغيل خادم الشبكة المحلي (/api/signage-scan)',
-    };
-  });
+  const fallbackChecks = buildFallbackChecks();
 
   return {
     scanned_at: new Date().toISOString(),

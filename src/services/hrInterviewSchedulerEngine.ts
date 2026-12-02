@@ -36,6 +36,8 @@ export interface HrInterviewCandidateRow {
   nationalId: string;
   location: string;
   interviewer: string;
+  /** Optional per-candidate company name override if sheet has multiple entities */
+  companyNameOverride?: string;
   notes: string;
   included: boolean;
   /** Qualification & evaluation state for multi-stage progression */
@@ -68,6 +70,10 @@ export interface HrInterviewScheduleConfig {
   totalDurationMinutes: number;
   bufferMinutesBetween: number;
   arrivalLeadMinutes: number;
+  /** Editable company name (Arabic) injected into outgoing WhatsApp & Email messages */
+  senderCompanyNameAr?: string;
+  /** Editable company name (English) injected into outgoing bilingual Email messages */
+  senderCompanyNameEn?: string;
   defaultLocation: string;
   defaultInterviewer: string;
   whatsappTemplate: string;
@@ -145,12 +151,58 @@ export interface CreateNextStageOptions {
   totalDurationMinutes?: number;
   bufferMinutesBetween?: number;
   arrivalLeadMinutes?: number;
+  senderCompanyNameAr?: string;
+  senderCompanyNameEn?: string;
   defaultLocation?: string;
   defaultInterviewer?: string;
   /** Optional explicit candidate IDs to promote; defaults to all included candidates with qualificationStatus === 'qualified' */
   candidateIds?: string[];
   includeWaitlist?: boolean;
 }
+
+export const COMPANY_MESSAGE_NAME_PRESETS: Array<{
+  code: string;
+  shortLabel: string;
+  nameAr: string;
+  nameEn: string;
+}> = [
+  {
+    code: 'GROUP',
+    shortLabel: 'مجموعة خالد السليم',
+    nameAr: 'مجموعة خالد السليم التجارية',
+    nameEn: 'Khalid Al-Sulaim Commercial Group',
+  },
+  {
+    code: 'SAF',
+    shortLabel: 'السفير الماسي',
+    nameAr: 'شركة السفير الماسي للاستقدام',
+    nameEn: 'Alsafeer Almassy Recruitment Company',
+  },
+  {
+    code: 'YAQ',
+    shortLabel: 'ياقوت نجد',
+    nameAr: 'شركة ياقوت نجد لتشغيل الكوادر والتأجير',
+    nameEn: 'Yaqout Najed Operations & Staffing Company',
+  },
+  {
+    code: 'TOP',
+    shortLabel: 'توباز للاستقدام',
+    nameAr: 'شركة توباز للاستقدام',
+    nameEn: 'Topaz Recruitment Company',
+  },
+  {
+    code: 'KAS',
+    shortLabel: 'كاس للتجارة',
+    nameAr: 'شركة كاس للتجارة والمنافسات',
+    nameEn: 'KAS Trading & Commercial Tenders Company',
+  },
+  {
+    code: 'DAR',
+    shortLabel: 'دار الرواد',
+    nameAr: 'دار الرواد لمراكز الإيواء والخدمات اللوجستية',
+    nameEn: 'Dar Al-Ruwad Shelter & Logistics Company',
+  },
+];
 
 export const STAGE_NAME_PRESETS: Array<{ stageNumber: number; labelAr: string }> = [
   { stageNumber: 1, labelAr: 'المرحلة الأولى: المعاينة والفرز الأولي' },
@@ -399,6 +451,14 @@ export function createNextStageFromQualified(
       options.arrivalLeadMinutes !== undefined
         ? options.arrivalLeadMinutes
         : sourceStage.config.arrivalLeadMinutes,
+    senderCompanyNameAr:
+      options.senderCompanyNameAr !== undefined
+        ? options.senderCompanyNameAr
+        : sourceStage.config.senderCompanyNameAr,
+    senderCompanyNameEn:
+      options.senderCompanyNameEn !== undefined
+        ? options.senderCompanyNameEn
+        : sourceStage.config.senderCompanyNameEn,
     defaultLocation:
       options.defaultLocation?.trim() || sourceStage.config.defaultLocation,
     defaultInterviewer:
@@ -1191,6 +1251,31 @@ export function scheduleInterviewsByTotalDuration(
 
 // ─── Template Interpolation & Dispatchers ────────────────────────────────────
 
+export function resolveEffectiveMessageCompanyNames(
+  candidate: Pick<HrInterviewCandidateRow, 'companyNameOverride'> | null | undefined,
+  config: Pick<HrInterviewScheduleConfig, 'senderCompanyNameAr' | 'senderCompanyNameEn'>,
+  fallbackCompanyAr = 'مجموعة خالد السليم',
+  fallbackCompanyEn = 'Khalid Al-Sulaim Group'
+): { companyAr: string; companyEn: string } {
+  const companyAr =
+    candidate?.companyNameOverride?.trim() ||
+    config.senderCompanyNameAr?.trim() ||
+    fallbackCompanyAr ||
+    'مجموعة خالد السليم';
+
+  const matchedPreset = COMPANY_MESSAGE_NAME_PRESETS.find(
+    (p) => p.nameAr === companyAr || p.shortLabel === companyAr
+  );
+
+  const companyEn =
+    config.senderCompanyNameEn?.trim() ||
+    matchedPreset?.nameEn ||
+    fallbackCompanyEn ||
+    companyAr;
+
+  return { companyAr, companyEn };
+}
+
 export function interpolateInterviewTemplate(
   template: string,
   candidate: HrInterviewCandidateRow,
@@ -1201,6 +1286,8 @@ export function interpolateInterviewTemplate(
 ): string {
   const stageNumber = stageMeta?.stageNumber || 1;
   const stageNameAr = stageMeta?.stageNameAr || getSuggestedStageNameAr(stageNumber);
+  const { companyAr: effectiveCompanyAr, companyEn: effectiveCompanyEn } =
+    resolveEffectiveMessageCompanyNames(candidate, config, companyNameAr, companyNameEn);
 
   const vars: Record<string, string> = {
     name: candidate.candidateName || 'المرشح الكريم',
@@ -1223,8 +1310,8 @@ export function interpolateInterviewTemplate(
     duration: String(candidate.slotDurationMinutes),
     location: candidate.location || config.defaultLocation,
     interviewer: candidate.interviewer || config.defaultInterviewer,
-    company: companyNameAr,
-    company_en: companyNameEn,
+    company: effectiveCompanyAr,
+    company_en: effectiveCompanyEn,
     notes: candidate.notes || '',
   };
 
@@ -1398,29 +1485,36 @@ export async function dispatchCandidateEmailInvite(params: {
     stageNameAr: stageNameAr || getSuggestedStageNameAr(stageNumber || 1),
     stageNumber: stageNumber || 1,
   };
+  const { companyAr: effectiveCompanyAr, companyEn: effectiveCompanyEn } =
+    resolveEffectiveMessageCompanyNames(
+      candidate,
+      config,
+      companyNameAr,
+      'Khalid Al-Sulaim Trading Group'
+    );
 
   const subjectAr = interpolateInterviewTemplate(
     config.emailSubjectTemplate || DEFAULT_EMAIL_SUBJECT_TEMPLATE,
     candidate,
     config,
-    companyNameAr,
-    'Khalid Al-Sulaim Trading Group',
+    effectiveCompanyAr,
+    effectiveCompanyEn,
     stageMeta
   );
   const bodyAr = interpolateInterviewTemplate(
     config.emailBodyArTemplate || DEFAULT_EMAIL_BODY_AR_TEMPLATE,
     candidate,
     config,
-    companyNameAr,
-    'Khalid Al-Sulaim Trading Group',
+    effectiveCompanyAr,
+    effectiveCompanyEn,
     stageMeta
   );
   const bodyEn = interpolateInterviewTemplate(
     config.emailBodyEnTemplate || DEFAULT_EMAIL_BODY_EN_TEMPLATE,
     candidate,
     config,
-    companyNameAr,
-    'Khalid Al-Sulaim Trading Group',
+    effectiveCompanyAr,
+    effectiveCompanyEn,
     stageMeta
   );
 
@@ -1430,8 +1524,10 @@ export async function dispatchCandidateEmailInvite(params: {
     ccEmails: [...REEM_HR_SIGNATORY.defaultCc],
     recipientNameAr: candidate.candidateName,
     recipientNameEn: candidate.candidateName,
-    customSubjectAr: subjectAr,
-    customSubjectEn: `Stage ${stageMeta.stageNumber} Interview & Exact Arrival Time (${candidate.exactArrivalTimeEn})`,
+    customSubjectAr: subjectAr.includes(effectiveCompanyAr)
+      ? subjectAr
+      : `${effectiveCompanyAr} — ${subjectAr}`,
+    customSubjectEn: `${effectiveCompanyEn} — Stage ${stageMeta.stageNumber} Interview (${candidate.exactArrivalTimeEn})`,
     customBodyAr: bodyAr,
     customBodyEn: bodyEn,
     includeReemSignature: true,

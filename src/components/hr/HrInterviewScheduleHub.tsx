@@ -29,6 +29,7 @@ import {
   UserCheck,
   Layers,
   Edit3,
+  Building2,
 } from 'lucide-react';
 import {
   type HrInterviewCandidateRow,
@@ -39,6 +40,7 @@ import {
   type InterviewCanonicalField,
   type StoredHrInterviewBatch,
   STAGE_NAME_PRESETS,
+  COMPANY_MESSAGE_NAME_PRESETS,
   getSuggestedStageNameAr,
   createInitialInterviewStage,
   normalizeStoredBatchToStages,
@@ -137,6 +139,8 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
   const [nextStageTotalMinsDraft, setNextStageTotalMinsDraft] = useState<number>(90);
   const [nextStageBufferDraft, setNextStageBufferDraft] = useState<number>(0);
   const [nextStageLeadMinsDraft, setNextStageLeadMinsDraft] = useState<number>(0);
+  const [nextStageCompanyArDraft, setNextStageCompanyArDraft] = useState<string>('');
+  const [nextStageCompanyEnDraft, setNextStageCompanyEnDraft] = useState<string>('');
   const [nextStageLocationDraft, setNextStageLocationDraft] = useState<string>('');
   const [nextStageInterviewerDraft, setNextStageInterviewerDraft] = useState<string>(
     'اللجنة الفنية والإدارة التنفيذية'
@@ -462,6 +466,8 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     setNextStageTotalMinsDraft(Math.max(30, countToPromote * 20));
     setNextStageBufferDraft(config.bufferMinutesBetween);
     setNextStageLeadMinsDraft(config.arrivalLeadMinutes);
+    setNextStageCompanyArDraft(config.senderCompanyNameAr?.trim() || companyName);
+    setNextStageCompanyEnDraft(config.senderCompanyNameEn?.trim() || '');
     setNextStageLocationDraft(config.defaultLocation);
     setNextStageInterviewerDraft(
       nextNum === 2
@@ -501,6 +507,8 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         totalDurationMinutes: nextStageTotalMinsDraft,
         bufferMinutesBetween: nextStageBufferDraft,
         arrivalLeadMinutes: nextStageLeadMinsDraft,
+        senderCompanyNameAr: nextStageCompanyArDraft.trim() || companyName,
+        senderCompanyNameEn: nextStageCompanyEnDraft.trim(),
         defaultLocation: nextStageLocationDraft,
         defaultInterviewer: nextStageInterviewerDraft,
         includeWaitlist: includeWaitlistInPromote,
@@ -806,6 +814,8 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     parseTime24ToMinutes(config.sessionStartTime) + config.totalDurationMinutes
   );
 
+  const effectiveSenderCompanyAr = config.senderCompanyNameAr?.trim() || companyName;
+
   const currentStageMeta = useMemo(
     () => ({
       stageNameAr: activeStage.stageNameAr,
@@ -828,7 +838,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                 جدولة المعاينات وتأهيل المرشحين للمرحلة الثانية وما بعدها.
               </h2>
               <span className="px-2.5 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold">
-                {companyName}
+                باسم: {effectiveSenderCompanyAr}
               </span>
               <span className="px-2.5 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-bold">
                 {stages.length} {stages.length === 1 ? 'مرحلة نشطة' : 'مراحل تقييم'}
@@ -1350,6 +1360,75 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                   تعميم للكل
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* Editable Company Name in Sent Messages (WhatsApp & Email) */}
+          <div className="pt-3 border-t border-[#e0e0e0] space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-bold text-[#141414] flex items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5" />
+                <span>اسم الشركة في الرسالة المرسلة (واتساب + بريد إلكتروني):</span>
+              </label>
+              <div className="flex items-center gap-1 flex-wrap">
+                {COMPANY_MESSAGE_NAME_PRESETS.map((preset) => {
+                  const isSelected = effectiveSenderCompanyAr === preset.nameAr;
+                  return (
+                    <button
+                      key={preset.code}
+                      type="button"
+                      onClick={() => {
+                        mutateActiveStage((st) => ({
+                          ...st,
+                          config: {
+                            ...st.config,
+                            senderCompanyNameAr: preset.nameAr,
+                            senderCompanyNameEn: preset.nameEn,
+                          },
+                        }));
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-colors cursor-pointer border ${
+                        isSelected
+                          ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                          : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
+                      }`}
+                    >
+                      {preset.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <input
+                  type="text"
+                  aria-label="اسم الشركة بالعربية في الرسالة المرسلة"
+                  value={config.senderCompanyNameAr ?? companyName}
+                  onChange={(e) => updateConfigField('senderCompanyNameAr', e.target.value)}
+                  placeholder="اكتب اسم الشركة بالعربية كما سيظهر للمرشح..."
+                  className="w-full h-10 rounded-[16px] bg-[#f0f0f0] px-3.5 font-bold text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
+                />
+                <span className="block text-[10px] text-[#707070] mt-1">
+                  يُعوّض تلقائياً مكان المتغير {'{company}'} في رسائل الواتساب والبريد
+                </span>
+              </div>
+
+              <div>
+                <input
+                  type="text"
+                  dir="ltr"
+                  aria-label="اسم الشركة بالإنجليزية في البريد الإلكتروني"
+                  value={config.senderCompanyNameEn ?? ''}
+                  onChange={(e) => updateConfigField('senderCompanyNameEn', e.target.value)}
+                  placeholder="Company Name in English (optional for bilingual Email)"
+                  className="w-full h-10 rounded-[16px] bg-[#f0f0f0] px-3.5 text-left font-semibold text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
+                />
+                <span className="block text-[10px] text-[#707070] mt-1">
+                  الاسم الإنجليزي الاختياري للقسم الإنجليزي في البريد الرسمي ({'{company_en}'})
+                </span>
+              </div>
             </div>
           </div>
 
@@ -2177,6 +2256,35 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                       setNextStageBufferDraft(Math.max(0, Number(e.target.value) || 0))
                     }
                     className="w-full h-10 rounded-[14px] bg-[#f0f0f0] px-3 font-mono font-bold text-[#141414]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold mb-1">
+                    اسم الشركة في رسائل المرحلة الجديدة *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={nextStageCompanyArDraft}
+                    onChange={(e) => setNextStageCompanyArDraft(e.target.value)}
+                    placeholder="اكتب اسم الشركة كما سيظهر للمتأهلين..."
+                    className="w-full h-10 rounded-[14px] bg-[#f0f0f0] px-3 font-bold text-[#141414]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">
+                    اسم الشركة بالإنجليزية للبريد (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={nextStageCompanyEnDraft}
+                    onChange={(e) => setNextStageCompanyEnDraft(e.target.value)}
+                    placeholder="Company Name in English"
+                    className="w-full h-10 rounded-[14px] bg-[#f0f0f0] px-3 text-left text-[#141414]"
                   />
                 </div>
               </div>

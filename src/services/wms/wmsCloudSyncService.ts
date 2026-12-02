@@ -2,7 +2,7 @@
  * KAS Enterprise WMS — Cloud Synchronization, Atomic PostgreSQL RPC,
  * Supabase Storage Attachments (`wms-attachments`), and Realtime Multi-User Sync Service
  */
-import { supabase, isSupabaseConfigured, isDummySupabase } from '../supabaseClient';
+import { supabase, isSupabaseConfigured, isDummySupabase, isSupabaseRealtimeAvailable } from '../supabaseClient';
 import {
   WmsAbcClass,
   WmsAuditLog,
@@ -1064,7 +1064,7 @@ export const wmsCloudSyncService = {
 
   /** Subscribe to Realtime PostgreSQL changes on vouchers & quants */
   subscribeWmsRealtime(companyId: WmsCompanyId, onRemoteChange: () => void): () => void {
-    if (!canUseCloudSync()) return () => {};
+    if (!canUseCloudSync() || !isSupabaseRealtimeAvailable()) return () => {};
     try {
       const channel = supabase
         .channel(`wms-realtime-${companyId}`)

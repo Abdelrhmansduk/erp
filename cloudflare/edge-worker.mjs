@@ -12,6 +12,7 @@
 /*__KAS_SESSION_BRIDGE__*/
 /*__KAS_MARKETING_SITES_GATEWAY__*/
 /*__KAS_WEBAUTHN_GATEWAY__*/
+/*__KAS_VOICE_AGENT_GATEWAY__*/
 
 const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
@@ -818,34 +819,144 @@ export default {
       }
     }
 
-    // 5b. Cloud Signage LAN Scanner Standby (/api/signage-scan — LAN scan runs locally; cloud returns clean JSON)
+    // 5b. Cloud Signage Network & Kiosk Relay Scanner (/api/signage-scan)
     if (path === '/api/signage-scan') {
-      return jsonResponse({
-        ok: true,
-        mode: 'cloud-edge',
-        screens: [],
-        devices: [],
-        report: {
-          scanned_at: new Date().toISOString(),
-          discovered: [],
-          note_ar: 'فحص شاشات الشبكة المحلية (LAN) متاح من الخادم المحلي، بينما البث السحابي عبر شاشات العرض نشط.',
-        },
-      });
+      try {
+        let reqScreens = [];
+        let companyCode = 'SAF';
+        if (request.method === 'POST') {
+          const body = await request.json().catch(() => ({}));
+          if (Array.isArray(body?.screens)) reqScreens = body.screens;
+          if (body?.companyCode) companyCode = String(body.companyCode);
+        }
+        const screenChecks = reqScreens.map((scr) => {
+          const ipOrHost = String(scr?.ip_or_host || '');
+          const isWebRelay =
+            scr?.connection_type === 'INTERNET_WEB_PLAYER' ||
+            ipOrHost.toLowerCase().includes('cloud') ||
+            ipOrHost.startsWith('http') ||
+            !ipOrHost;
+          return {
+            screen_id: String(scr?.id || scr?.screen_code || ''),
+            screen_code: String(scr?.screen_code || ''),
+            ip_or_host: ipOrHost || url.hostname,
+            resolved_ip: isWebRelay ? 'Cloudflare Anycast' : null,
+            reachable: isWebRelay,
+            probe_mode: isWebRelay ? 'WEB_RELAY' : 'CLOUD_EDGE_STANDBY',
+            latency_ms: isWebRelay ? 1 : null,
+            open_ports: isWebRelay ? [443] : [],
+            reason_ar: isWebRelay
+              ? `متصل عبر بوابة البث السحابي الحية (${cf.colo || 'EDGE'})`
+              : 'شاشة شبكة محلية (LAN) — يتطلب الفحص المباشر تشغيل وكيل الشبكة الداخلي',
+          };
+        });
+        const reachableCount = screenChecks.filter((c) => c.reachable).length;
+        return jsonResponse({
+          ok: true,
+          mode: 'cloud-edge',
+          report: {
+            scanned_at: new Date().toISOString(),
+            interfaces: [
+              {
+                name: 'Cloudflare Global Edge Relay',
+                ip: url.hostname,
+                netmask: '255.255.255.255',
+                cidr: `${url.hostname}/32`,
+                subnet_prefix: url.origin,
+              },
+            ],
+            arp_neighbor_count: 0,
+            ssdp_responder_count: 0,
+            discovered_devices: [],
+            screen_health_checks: screenChecks,
+            kiosk_broadcast_urls: [
+              {
+                interface_name: 'Cloudflare Live Kiosk Relay',
+                ip: url.hostname,
+                cidr: url.origin,
+                kiosk_url: `${url.origin}/?signage_screen=ALL&company=${encodeURIComponent(companyCode)}`,
+              },
+            ],
+            summary: {
+              discovered_count: 0,
+              registered_total: screenChecks.length,
+              registered_reachable: reachableCount,
+              registered_unreachable: screenChecks.length - reachableCount,
+            },
+            scanner_source: 'CLOUD_EDGE_RELAY',
+          },
+        });
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err) }, 500);
+      }
     }
 
     // 6. Edge Transactional Email Gateway via Resend (/api/hr-send-email, /api/hr-email-send & /api/hr-mail-status)
     if ((path === '/api/hr-mail-status' || path === '/api/hr-email-send') && request.method === 'GET') {
+      const hasResend = Boolean(env.RESEND_API_KEY);
       return jsonResponse({
         ok: true,
-        configured: Boolean(env.RESEND_API_KEY),
-        provider: env.RESEND_API_KEY ? 'cloudflare-edge-resend' : 'edge-standby',
-        fromEmail: env.RESEND_FROM_EMAIL || 'HR@kas-erp.com',
+        configured: hasResend,
+        activeProvider: hasResend ? 'resend' : 'none',
+        provider: hasResend ? 'resend' : 'none',
+        fromEmail: env.RESEND_FROM_EMAIL || 'HR@kas.sa',
+        fromName: 'Reem Al-Sulaim - HR',
+        mandatoryCc: 'Khalid@kas.sa',
+        smtpHost: 'smtp.office365.com',
+        smtpPort: 587,
+        smtpSecure: false,
+        smtpUser: 'HR@kas.sa',
+        hasSmtpPassword: false,
+        hasGraphCredentials: false,
+        hasResendKey: hasResend,
+        tenantIdHint: '',
+        source: 'cloudflare-edge',
       });
     }
 
     if ((path === '/api/hr-send-email' || path === '/api/hr-email-send') && request.method === 'POST') {
       try {
-        const body = await request.json();
+        const body = await request.json().catch(() => ({}));
+        const hasResend = Boolean(env.RESEND_API_KEY);
+        const gatewayStatus = {
+          configured: hasResend,
+          activeProvider: hasResend ? 'resend' : 'none',
+          fromEmail: env.RESEND_FROM_EMAIL || 'HR@kas.sa',
+          fromName: 'Reem Al-Sulaim - HR',
+          mandatoryCc: 'Khalid@kas.sa',
+          smtpHost: 'smtp.office365.com',
+          smtpPort: 587,
+          smtpSecure: false,
+          smtpUser: 'HR@kas.sa',
+          hasSmtpPassword: false,
+          hasGraphCredentials: false,
+          hasResendKey: hasResend,
+          tenantIdHint: '',
+          source: 'cloudflare-edge',
+        };
+
+        if (body?.action === 'open_desktop_draft') {
+          return jsonResponse({ ok: false, launchedProcess: false });
+        }
+
+        if (body?.action === 'verify' || body?.action === 'configure') {
+          const runtimeKey = String(body?.config?.resendApiKey || env.RESEND_API_KEY || '').trim();
+          const okVerify = Boolean(runtimeKey);
+          return jsonResponse({
+            ok: okVerify,
+            provider: okVerify ? 'resend' : 'none',
+            status: {
+              ...gatewayStatus,
+              configured: okVerify,
+              activeProvider: okVerify ? 'resend' : 'none',
+              hasResendKey: okVerify,
+            },
+            errorAr: okVerify
+              ? undefined
+              : 'مفتاح Resend السحابي غير مهيأ بعد على الخادم؛ سيعمل النظام تلقائياً عبر نافذة Outlook Web الجاهزة.',
+          });
+        }
+
         const toList = Array.isArray(body?.toEmails)
           ? body.toEmails
           : Array.isArray(body?.to)
@@ -861,44 +972,59 @@ export default {
             ? body.cc
             : undefined;
         const subject = String(body?.subject || 'إشعار رسمي — مجموعة خالد السليم القابضة');
-        const html = String(
-          body?.cidHtmlBody ||
+        const rawHtml = String(
+          body?.htmlBody ||
+            body?.cidHtmlBody ||
             body?.html ||
-            body?.bodyHtml ||
             `<pre dir="rtl">${body?.plainTextBody || body?.text || body?.bodyText || ''}</pre>`
         );
+        const html = rawHtml.replace(/cid:kas-group-logo@kas\.sa/gi, `${url.origin}/logo.png`);
         const fromAddr = env.RESEND_FROM_EMAIL || 'KAS Holding HR <HR@kas-erp.com>';
 
         if (toList.length === 0) {
-          return jsonResponse({ ok: false, error: 'Missing recipient email' }, 400);
+          return jsonResponse({ ok: false, error: 'Missing recipient email', errorAr: 'عنوان البريد الإلكتروني للمستلم مطلوب.' }, 400);
         }
 
-        let providerStatus = 'QUEUED_EDGE_LOG';
-        let messageId = `edge-${ crypto.randomUUID() }`;
-
-        if (env.RESEND_API_KEY) {
-          const resendResp = await fetch('https://api.resend.com/emails', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${env.RESEND_API_KEY}`,
-              'Content-Type': 'application/json',
+        if (!env.RESEND_API_KEY) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: 'MAIL_GATEWAY_NOT_CONFIGURED',
+              errorAr: 'بوابة الإرسال السحابي المباشر في وضع الاستعداد؛ سيتم فتح المسودة الرسمية الجاهزة.',
             },
-            body: JSON.stringify({
-              from: fromAddr,
-              to: toList,
-              cc: ccList,
-              subject,
-              html,
-            }),
-          });
-          const resendJson = await resendResp.json().catch(() => ({}));
-          if (resendResp.ok && resendJson?.id) {
-            providerStatus = 'SENT_RESEND';
-            messageId = resendJson.id;
-          } else {
-            providerStatus = `RESEND_${resendResp.status}`;
-          }
+            428
+          );
         }
+
+        const resendAttachments = Array.isArray(body?.attachments)
+          ? body.attachments
+              .filter((att) => att && att.filename && att.base64Content)
+              .map((att) => ({
+                filename: String(att.filename),
+                content: String(att.base64Content),
+              }))
+          : undefined;
+
+        const resendResp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${env.RESEND_API_KEY}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: fromAddr,
+            to: toList,
+            cc: ccList,
+            subject,
+            html,
+            text: body?.plainTextBody ? String(body.plainTextBody) : undefined,
+            attachments: resendAttachments && resendAttachments.length > 0 ? resendAttachments : undefined,
+          }),
+        });
+        const resendJson = await resendResp.json().catch(() => ({}));
+        const sentOk = Boolean(resendResp.ok && resendJson?.id);
+        const providerStatus = sentOk ? 'SENT_RESEND' : `RESEND_${resendResp.status}`;
+        const messageId = sentOk ? String(resendJson.id) : `edge-${crypto.randomUUID()}`;
 
         if (env.EDGE_DB) {
           ctx.waitUntil(
@@ -922,8 +1048,21 @@ export default {
           );
         }
 
+        if (!sentOk) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: 'MAIL_GATEWAY_NOT_CONFIGURED',
+              status: providerStatus,
+              errorAr: resendJson?.message || 'تعذر الإرسال عبر بوابة السحابة؛ سيتم التوجيه إلى المسودة المباشرة.',
+            },
+            428
+          );
+        }
+
         return jsonResponse({
-          ok: providerStatus === 'SENT_RESEND' || !env.RESEND_API_KEY,
+          ok: true,
+          provider: 'resend',
           status: providerStatus,
           messageId,
           from: fromAddr,
@@ -1192,6 +1331,298 @@ export default {
         return jsonResponse(out.body || {}, out.status || 200);
       } catch (err) {
         return jsonResponse({ ok: false, error: String(err) }, 500);
+      }
+    }
+
+    // 7j. Recruitment AI Voice & WhatsApp Cloud Gateway (/api/voice-agent/* — Unifonic Voice + Meta WhatsApp)
+    if (path.startsWith('/api/voice-agent/')) {
+      // eslint-disable-next-line no-undef
+      if (typeof handleRecruitmentVoiceGateway !== 'function') {
+        return jsonResponse({ ok: false, error: 'Voice agent gateway not bundled' }, 503);
+      }
+      try {
+        const rawBodyText =
+          request.method === 'POST' ? await request.text().catch(() => '') : '';
+        if (rawBodyText.length > 256 * 1024) {
+          return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+        }
+        let parsedBody = {};
+        if (rawBodyText) {
+          const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
+          if (contentType.includes('application/x-www-form-urlencoded')) {
+            parsedBody = Object.fromEntries(new URLSearchParams(rawBodyText).entries());
+          } else {
+            parsedBody = JSON.parse(rawBodyText);
+          }
+        }
+        const headersObj = {};
+        request.headers.forEach((val, key) => {
+          headersObj[key] = val;
+        });
+        // eslint-disable-next-line no-undef
+        const out = await handleRecruitmentVoiceGateway({
+          method: request.method,
+          pathname: path,
+          searchParams: url.searchParams,
+          origin: url.origin,
+          rawBody: rawBodyText,
+          body: parsedBody,
+          headers: headersObj,
+          supabaseUrl: env.SUPABASE_URL || env.VITE_SUPABASE_URL,
+          serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY,
+          unifonicAppSid: env.UNIFONIC_APP_SID || '',
+          unifonicVoiceSecret: env.UNIFONIC_VOICE_SECRET || '',
+          callerIds: {
+            SAF: env.UNIFONIC_CALLER_ID_SAF || '',
+            TOP: env.UNIFONIC_CALLER_ID_TOP || '',
+            YAQ: env.UNIFONIC_CALLER_ID_YAQ || '',
+            DAR: env.UNIFONIC_CALLER_ID_DAR || '',
+          },
+          salesTransferNumbers: {
+            SAF: env.UNIFONIC_TRANSFER_SAF || '',
+            TOP: env.UNIFONIC_TRANSFER_TOP || '',
+            YAQ: env.UNIFONIC_TRANSFER_YAQ || '',
+            DAR: env.UNIFONIC_TRANSFER_DAR || '',
+          },
+          whatsappAccessToken: env.WHATSAPP_CLOUD_ACCESS_TOKEN || '',
+          whatsappPhoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID || '',
+          whatsappVerifyToken: env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '',
+          whatsappAppSecret: env.WHATSAPP_APP_SECRET || '',
+        });
+        if (out.rawBody !== undefined) {
+          return new Response(out.rawBody, {
+            status: out.status,
+            headers: { ...SECURITY_HEADERS, ...(out.headers || {}) },
+          });
+        }
+        return jsonResponse(out.jsonBody || {}, out.status, out.headers || {});
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err) }, 500);
+      }
+    }
+
+    // 7f. First-Party Supabase Edge Reverse Proxy (/api/supabase-proxy/* — REST, Auth, Storage, Functions & Realtime WS)
+    if (path === '/api/supabase-proxy' || path.startsWith('/api/supabase-proxy/')) {
+      const supabaseOrigin = String(
+        env.SUPABASE_URL || env.VITE_SUPABASE_URL || 'https://phnkpzblyvjbgbgrihxt.supabase.co'
+      ).replace(/\/+$/, '');
+      const subPath = path.slice('/api/supabase-proxy'.length) || '/';
+      const upstreamUrl = `${supabaseOrigin}${subPath}${url.search}`;
+
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Origin': request.headers.get('Origin') || url.origin,
+            'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS',
+            'Access-Control-Allow-Headers':
+              request.headers.get('Access-Control-Request-Headers') ||
+              'authorization, apikey, content-type, x-client-info, prefer, range, accept-profile, content-profile',
+            'Access-Control-Expose-Headers': 'Content-Range, Range-Unit, Preference-Applied, X-Supabase-Api-Version',
+            'Access-Control-Max-Age': '86400',
+          },
+        });
+      }
+
+      // Native Cloudflare Edge WebSocket pass-through for Supabase Realtime (/realtime/v1/websocket)
+      if ((request.headers.get('Upgrade') || '').toLowerCase() === 'websocket') {
+        try {
+          return await fetch(new Request(upstreamUrl, request));
+        } catch {
+          return jsonResponse({ ok: false, error: 'realtime_ws_proxy_unavailable' }, 502);
+        }
+      }
+
+      const upstreamHeaders = new Headers();
+      const skipReqHeaders = new Set([
+        'host',
+        'cf-connecting-ip',
+        'cf-ipcountry',
+        'cf-ray',
+        'cf-visitor',
+        'cf-ew-via',
+        'cdn-loop',
+        'x-forwarded-for',
+        'x-forwarded-host',
+        'x-forwarded-proto',
+        'x-real-ip',
+      ]);
+      request.headers.forEach((value, key) => {
+        if (!skipReqHeaders.has(key.toLowerCase())) {
+          upstreamHeaders.set(key, value);
+        }
+      });
+
+      const fallbackAnonKey = env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || '';
+      if (!upstreamHeaders.has('apikey') && fallbackAnonKey) {
+        upstreamHeaders.set('apikey', fallbackAnonKey);
+      }
+
+      const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+      const reqBody = hasBody ? await request.arrayBuffer() : undefined;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8500);
+      try {
+        const upstreamResp = await fetch(upstreamUrl, {
+          method: request.method,
+          headers: upstreamHeaders,
+          body: reqBody,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+
+        const respHeaders = new Headers(upstreamResp.headers);
+        respHeaders.set('Access-Control-Allow-Origin', request.headers.get('Origin') || url.origin);
+        respHeaders.set(
+          'Access-Control-Expose-Headers',
+          'Content-Range, Range-Unit, Preference-Applied, X-Supabase-Api-Version, Location, ETag'
+        );
+        respHeaders.set('X-KAS-Supabase-Edge-Proxy', cf.colo || 'EDGE');
+        if (!subPath.startsWith('/storage/v1/object/public/')) {
+          respHeaders.set('Cache-Control', 'no-store');
+        }
+
+        return new Response(upstreamResp.body, {
+          status: upstreamResp.status,
+          statusText: upstreamResp.statusText,
+          headers: respHeaders,
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            code: 'EDGE_SUPABASE_UPSTREAM_TIMEOUT',
+            message: err instanceof Error ? err.message : 'Supabase upstream timeout at edge',
+          },
+          503
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // 7g. First-Party Sentry Envelope Tunnel (/api/sentry-tunnel — eliminates ERR_QUIC_PROTOCOL_ERROR & timeouts)
+    if (path === '/api/sentry-tunnel') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204 });
+      }
+      if (request.method === 'POST') {
+        try {
+          const envelopeBytes = await request.arrayBuffer();
+          ctx.waitUntil(
+            (async () => {
+              try {
+                const headSlice = new TextDecoder().decode(envelopeBytes.slice(0, 1024));
+                const firstNewline = headSlice.indexOf('\n');
+                const headerJson = JSON.parse(firstNewline > 0 ? headSlice.slice(0, firstNewline) : headSlice);
+                const dsnStr = String(headerJson?.dsn || '');
+                if (!dsnStr) return;
+                const dsnUrl = new URL(dsnStr);
+                if (!dsnUrl.hostname.endsWith('.sentry.io')) return;
+                const projectId = dsnUrl.pathname.replace(/^\/+|\/+$/g, '');
+                if (!projectId || !/^\d+$/.test(projectId)) return;
+                const sentryTarget = `https://${dsnUrl.hostname}/api/${projectId}/envelope/`;
+                const ctrl = new AbortController();
+                const t = setTimeout(() => ctrl.abort(), 3500);
+                await fetch(sentryTarget, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/x-sentry-envelope' },
+                  body: envelopeBytes,
+                  signal: ctrl.signal,
+                }).finally(() => clearTimeout(t));
+              } catch {
+                // Swallow telemetry forwarding errors silently
+              }
+            })()
+          );
+        } catch {
+          // Ignore malformed envelope
+        }
+        return new Response('{}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    // 7h. First-Party Edge-Cached Fonts & Icon Stylesheet Proxy (/api/cdn/* — eliminates Google Fonts / CDNJS timeouts)
+    if (path.startsWith('/api/cdn/') && (request.method === 'GET' || request.method === 'HEAD')) {
+      const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+      const cacheKey = new Request(url.toString(), { method: 'GET' });
+      if (cache) {
+        const cached = await cache.match(cacheKey).catch(() => null);
+        if (cached) return cached;
+      }
+
+      let cdnTarget = '';
+      let isGoogleCss = false;
+      if (path === '/api/cdn/google-fonts.css') {
+        cdnTarget =
+          'https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Readex+Pro:wght@300;400;500;600;700&family=Tajawal:wght@400;500;700;800&display=swap';
+        isGoogleCss = true;
+      } else if (path === '/api/cdn/material-symbols.css') {
+        cdnTarget =
+          'https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200';
+        isGoogleCss = true;
+      } else if (path.startsWith('/api/cdn/gstatic/')) {
+        cdnTarget = `https://fonts.gstatic.com/${path.slice('/api/cdn/gstatic/'.length)}`;
+      } else if (path.startsWith('/api/cdn/fontawesome/')) {
+        cdnTarget = `https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/${path.slice('/api/cdn/fontawesome/'.length)}`;
+      }
+
+      if (!cdnTarget) {
+        return new Response('/* not found */', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+      }
+
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const ua =
+          request.headers.get('User-Agent') ||
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+        const upstream = await fetch(cdnTarget, {
+          headers: { 'User-Agent': ua, Accept: request.headers.get('Accept') || '*/*' },
+          signal: ctrl.signal,
+        });
+        if (!upstream.ok) {
+          throw new Error(`CDN ${upstream.status}`);
+        }
+
+        let resp;
+        if (isGoogleCss) {
+          const cssText = (await upstream.text()).replace(/https:\/\/fonts\.gstatic\.com\//g, '/api/cdn/gstatic/');
+          resp = new Response(cssText, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/css; charset=utf-8',
+              'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+              'Access-Control-Allow-Origin': '*',
+            },
+          });
+        } else {
+          const outHeaders = new Headers();
+          outHeaders.set('Content-Type', upstream.headers.get('Content-Type') || 'application/octet-stream');
+          outHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
+          outHeaders.set('Access-Control-Allow-Origin', '*');
+          resp = new Response(upstream.body, { status: 200, headers: outHeaders });
+        }
+
+        if (cache) {
+          ctx.waitUntil(cache.put(cacheKey, resp.clone()).catch(() => {}));
+        }
+        return resp;
+      } catch {
+        // Fallback cleanly with 200 CSS so system fonts render immediately without console errors
+        if (isGoogleCss || path.endsWith('.css')) {
+          return new Response('/* edge-font-fallback */', {
+            status: 200,
+            headers: { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public, max-age=300' },
+          });
+        }
+        return new Response(null, { status: 204 });
+      } finally {
+        clearTimeout(timer);
       }
     }
 

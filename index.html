@@ -65,21 +65,17 @@
     <link rel="alternate" hreflang="en-SA" href="https://kas-erp.com/?lang=en" />
     <link rel="alternate" hreflang="en" href="https://kas-erp.com/?lang=en" />
     <link rel="alternate" hreflang="x-default" href="https://kas-erp.com/" />
-    <!-- Google Fonts: Cairo, Readex Pro, Tajawal, Inter Variable & Display (non-blocking async load) -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Readex+Pro:wght@300;400;500;600;700&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-    <!-- Google Material Symbols Outlined CDN -->
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" media="print" onload="this.media='all'" />
-    <!-- FontAwesome Pro CDN -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'" />
+    <!-- First-Party Edge Proxied Fonts & Icon Stylesheets (prevents ERR_CONNECTION_TIMED_OUT on restricted networks) -->
+    <link href="/api/cdn/google-fonts.css" rel="stylesheet" media="print" onload="this.media='all'">
+    <link rel="stylesheet" href="/api/cdn/material-symbols.css" media="print" onload="this.media='all'" />
+    <link rel="stylesheet" href="/api/cdn/fontawesome/css/all.min.css" media="print" onload="this.media='all'" />
   </head>
   <body class="bg-body text-main antialiased selection:bg-[#141414] selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     <script>
       // Purge all legacy caches from previous deployments to prevent stale bundle mismatch
-      var CURRENT_SW_CACHE = 'khalid-erp-pwa-v26-khalid-analytics-only-zero-errors-20261130';
+      var CURRENT_SW_CACHE = 'khalid-erp-pwa-v28-edge-proxy-hr-complete-20261202';
       var isLocalDevHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
       if ('caches' in window) {
         caches.keys().then(function(keys) {
@@ -99,8 +95,8 @@
         } else {
           var triggerOneTimeReload = function() {
             try {
-              if (sessionStorage.getItem('alsulaim_sw_v10_reloaded') !== 'true') {
-                sessionStorage.setItem('alsulaim_sw_v10_reloaded', 'true');
+              if (sessionStorage.getItem('alsulaim_sw_v11_reloaded') !== 'true') {
+                sessionStorage.setItem('alsulaim_sw_v11_reloaded', 'true');
                 window.location.reload();
               }
             } catch (_) {}

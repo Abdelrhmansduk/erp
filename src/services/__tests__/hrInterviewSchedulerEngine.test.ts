@@ -292,4 +292,45 @@ describe('HR Interview Scheduler, Multi-Stage Qualification & Exact Arrival Noti
     expect(emailRes.ok).toBe(true);
     expect(emailRes.deliveredDirect).toBe(true);
   });
+
+  it('allows customizing Arabic and English sender company name in WhatsApp & Email invitations', async () => {
+    const config = {
+      ...createDefaultInterviewScheduleConfig('2026-12-20', false),
+      senderCompanyNameAr: 'شركة سافير للاستقدام والخدمات العمالية',
+      senderCompanyNameEn: 'Safir Recruitment & Labor Services Co.',
+    };
+    const preview = parsePastedTabularText(
+      'اسم المرشح\tرقم الجوال\tالبريد الإلكتروني\tالمسمى الوظيفي\nنورة الشهري\t0551122334\tnoura@example.com\tأخصائية موارد بشرية'
+    );
+    const [cand] = buildCandidatesFromSheetPreview(preview, config);
+
+    const wa = buildInterviewWhatsAppLink(cand, config, 'مجموعة خالد السليم القابضة');
+    expect(wa.messageText).toContain('شركة سافير للاستقدام والخدمات العمالية');
+    expect(wa.messageText).not.toContain('مجموعة خالد السليم القابضة');
+
+    let capturedEmailSubject = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/api/hr-email-send')) {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : {};
+        capturedEmailSubject = String(parsed.subject || '');
+        return new Response(
+          JSON.stringify({ ok: true, provider: 'resend', messageId: 'mail-custom-co' }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const emailRes = await dispatchCandidateEmailInvite({
+      candidate: cand,
+      config,
+      companyId: 'SAF',
+      companyNameAr: 'مجموعة خالد السليم القابضة',
+      openFallbackIfUnconfigured: false,
+    });
+    expect(emailRes.ok).toBe(true);
+    expect(capturedEmailSubject).toContain('شركة سافير للاستقدام والخدمات العمالية');
+    expect(capturedEmailSubject).toContain('Safir Recruitment & Labor Services Co.');
+  });
 });

@@ -402,6 +402,82 @@ const ttsPlugin = () => ({
         return;
       }
 
+      // Recruitment AI Voice (Unifonic) & WhatsApp Cloud Gateway (dev parity with /api/voice-agent/*)
+      if (req.url && req.url.startsWith('/api/voice-agent/')) {
+        try {
+          const parsedUrl = new URL(req.url, 'http://localhost:5180');
+          const rawBody =
+            req.method === 'POST'
+              ? await new Promise<string>((resolve, reject) => {
+                  let buf = '';
+                  req.on('data', (chunk: any) => {
+                    buf += chunk;
+                    if (buf.length > 256 * 1024) {
+                      reject(new Error('Payload too large'));
+                      req.destroy();
+                    }
+                  });
+                  req.on('end', () => resolve(buf));
+                })
+              : '';
+          let parsedBody: Record<string, unknown> = {};
+          if (rawBody) {
+            const ctype = String(req.headers['content-type'] || '').toLowerCase();
+            if (ctype.includes('application/x-www-form-urlencoded')) {
+              parsedBody = Object.fromEntries(new URLSearchParams(rawBody).entries());
+            } else {
+              parsedBody = JSON.parse(rawBody);
+            }
+          }
+          // @ts-ignore - pure ESM Node helper
+          const vgw = await import('./scripts/lib/recruitmentVoiceGateway.mjs');
+          const out = await vgw.handleRecruitmentVoiceGateway({
+            method: req.method || 'GET',
+            pathname: parsedUrl.pathname,
+            searchParams: parsedUrl.searchParams,
+            origin: `http://${req.headers.host || 'localhost:5180'}`,
+            rawBody,
+            body: parsedBody,
+            headers: req.headers || {},
+            supabaseUrl: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '',
+            serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '',
+            unifonicAppSid: process.env.UNIFONIC_APP_SID || '',
+            unifonicVoiceSecret: process.env.UNIFONIC_VOICE_SECRET || '',
+            callerIds: {
+              SAF: process.env.UNIFONIC_CALLER_ID_SAF || '',
+              TOP: process.env.UNIFONIC_CALLER_ID_TOP || '',
+              YAQ: process.env.UNIFONIC_CALLER_ID_YAQ || '',
+              DAR: process.env.UNIFONIC_CALLER_ID_DAR || '',
+            },
+            salesTransferNumbers: {
+              SAF: process.env.UNIFONIC_TRANSFER_SAF || '',
+              TOP: process.env.UNIFONIC_TRANSFER_TOP || '',
+              YAQ: process.env.UNIFONIC_TRANSFER_YAQ || '',
+              DAR: process.env.UNIFONIC_TRANSFER_DAR || '',
+            },
+            whatsappAccessToken: process.env.WHATSAPP_CLOUD_ACCESS_TOKEN || '',
+            whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+            whatsappVerifyToken: process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '',
+            whatsappAppSecret: process.env.WHATSAPP_APP_SECRET || '',
+          });
+          res.statusCode = out.status;
+          for (const [hk, hv] of Object.entries(out.headers || {})) {
+            res.setHeader(hk, String(hv));
+          }
+          if (out.rawBody !== undefined) {
+            res.end(out.rawBody);
+          } else {
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify(out.jsonBody || {}));
+          }
+        } catch (err: any) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Voice gateway error' }));
+        }
+        return;
+      }
+
       // KAS Supabase Session Bridge (dev parity with Cloudflare Edge /api/auth/supabase-session)
       if (req.url && req.url.startsWith('/api/auth/supabase-session') && req.method === 'POST') {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -518,6 +594,47 @@ const ttsPlugin = () => ({
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Auth gateway error' }));
           return;
         }
+      }
+
+      if (req.url && req.url.startsWith('/api/sentry-tunnel')) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end('{}');
+        return;
+      }
+
+      if (req.url && req.url.startsWith('/api/cdn/')) {
+        const p = req.url.split('?')[0];
+        let redirectTarget = '';
+        if (p === '/api/cdn/google-fonts.css') {
+          redirectTarget =
+            'https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Readex+Pro:wght@300;400;500;600;700&family=Tajawal:wght@400;500;700;800&display=swap';
+        } else if (p === '/api/cdn/material-symbols.css') {
+          redirectTarget =
+            'https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200';
+        } else if (p.startsWith('/api/cdn/gstatic/')) {
+          redirectTarget = `https://fonts.gstatic.com/${p.slice('/api/cdn/gstatic/'.length)}`;
+        } else if (p.startsWith('/api/cdn/fontawesome/')) {
+          redirectTarget = `https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/${p.slice('/api/cdn/fontawesome/'.length)}`;
+        }
+        if (redirectTarget) {
+          try {
+            const up = await fetch(redirectTarget);
+            if (up.ok) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', up.headers.get('Content-Type') || 'text/css; charset=utf-8');
+              const buf = Buffer.from(await up.arrayBuffer());
+              res.end(buf);
+              return;
+            }
+          } catch {
+            // Fall through to clean empty CSS below
+          }
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/css; charset=utf-8');
+        res.end('/* local-cdn-standby */');
+        return;
       }
 
       next();
