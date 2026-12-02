@@ -75,7 +75,7 @@
     <script type="module" src="/src/main.tsx"></script>
     <script>
       // Purge all legacy caches from previous deployments to prevent stale bundle mismatch
-      var CURRENT_SW_CACHE = 'khalid-erp-pwa-v29-hr-dedupe-fix-20261202';
+      var CURRENT_SW_CACHE = 'khalid-erp-pwa-v31-cv-eval-multisheet-i18n-20261202';
       var isLocalDevHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
       if ('caches' in window) {
         caches.keys().then(function(keys) {
@@ -95,8 +95,8 @@
         } else {
           var triggerOneTimeReload = function() {
             try {
-              if (sessionStorage.getItem('alsulaim_sw_v12_reloaded') !== 'true') {
-                sessionStorage.setItem('alsulaim_sw_v12_reloaded', 'true');
+              if (sessionStorage.getItem('alsulaim_sw_v14_reloaded') !== 'true') {
+                sessionStorage.setItem('alsulaim_sw_v14_reloaded', 'true');
                 window.location.reload();
               }
             } catch (_) {}

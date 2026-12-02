@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v29-hr-dedupe-fix-20261202';
+const CACHE_NAME = 'khalid-erp-pwa-v31-cv-eval-multisheet-i18n-20261202';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

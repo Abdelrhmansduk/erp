@@ -1,9 +1,12 @@
 import { TRANSLATIONS } from './languages';
 
 const ARABIC_CHAR_REGEX = /[\u0600-\u06FF]/;
+const CACHE_STORAGE_PREFIX = 'erp-live-i18n-v2-';
+const LEGACY_CACHE_PREFIX = 'erp-live-i18n-v1-';
 
 /**
  * High-frequency exact Arabic -> English ERP phrase dictionary for 0ms synchronous translation.
+ * Strictly full-phrase exact entries (no destructive partial Arabic substring replacements).
  */
 const AR_EXACT_EN: Record<string, string> = {
   // Common Statuses & Badges
@@ -21,7 +24,9 @@ const AR_EXACT_EN: Record<string, string> = {
   'قيد الإجراء': 'In Progress',
   'بانتظار الاعتماد': 'Awaiting Approval',
   'تحت التقييم': 'Under Evaluation',
+  'قيد التقييم': 'Pending Review',
   'مرفوض': 'Rejected',
+  'مستبعد': 'Rejected',
   'ملغي': 'Cancelled',
   'مسودة': 'Draft',
   'ساري': 'Valid',
@@ -41,6 +46,12 @@ const AR_EXACT_EN: Record<string, string> = {
   'غير محدد': 'Unspecified',
   'متصل': 'Connected',
   'وضع عدم الاتصال': 'Offline Mode',
+  'متأهل': 'Qualified',
+  'متأهل ✓': 'Qualified ✓',
+  'احتياط': 'Waitlist',
+  'مؤهل': 'Qualified',
+  'تأهيل': 'Qualify',
+  'تأهيل ✓': 'Qualify ✓',
 
   // Common Actions & Buttons
   'إلغاء': 'Cancel',
@@ -66,9 +77,21 @@ const AR_EXACT_EN: Record<string, string> = {
   'عرض الكل': 'View All',
   'تصفية': 'Filter',
   'مسح الفلاتر': 'Clear Filters',
+  'إعادة ضبط الفلاتر': 'Reset Filters',
   'مزامنة الآن': 'Sync Now',
   'تسجيل الخروج': 'Sign Out',
   'تسجيل الخروج من القسم': 'Sign Out of Department',
+  'تعميم للكل': 'Apply to All',
+  'نسخ النص': 'Copy Text',
+  'إرسال واتساب': 'Send WhatsApp',
+  'إرسال بريد': 'Send Email',
+  'إرسال للكل': 'Send All',
+  'تم': 'Done',
+  'ملوّن': 'Theme',
+  'ملون': 'Theme',
+  'تكبير الشاشة': 'Display Scale',
+  'المركز الإداري': 'Admin Center',
+  'قسم الموارد البشرية والرواتب': 'HR & Payroll Department',
 
   // Common Table Headers & Fields
   'الحالة': 'Status',
@@ -101,6 +124,102 @@ const AR_EXACT_EN: Record<string, string> = {
   'المسؤول': 'Assignee',
   'المكتب الخارجي': 'Foreign Agency',
   'مكتب خارجي': 'Foreign Agency',
+  'القسم / الإدارة': 'Department',
+  'جميع الحالات': 'All Statuses',
+  'جميع الإدارات': 'All Departments',
+  'جميع الموظفين': 'All Employees',
+  'شامل البدلات': 'Incl. Allowances',
+  'مطابق لمدد و GOSI': 'Mudad & GOSI Compliant',
+  'الأقسام الفرعية': 'Sub-Modules',
+
+  // HR Module Header, KPIs, Group Tabs & Sub-Tabs
+  'إدارة الموارد البشرية ومسيرات الرواتب (WPS)': 'Human Resources & Payroll Management (WPS)',
+  'إدارة الموارد البشرية ومسيرات الرواتب': 'Human Resources & Payroll Management',
+  'شؤون الموظفين، مسير الرواتب، حافظة التواقيع، حماية الأجور، وتقييم الأداء':
+    'Employee Affairs, Payroll Runs, Signatures Vault, Wage Protection & Performance',
+  'إدراج موظف جديد': 'Add New Employee',
+  'ما أضفته أنا': 'My Additions',
+  'إدارة المسميات': 'Job Titles',
+  'جدولة المعاينات وإشعار القدوم': 'Interview Scheduling & Arrival Alerts',
+  'بريد الموارد البشرية (HR@kas.sa)': 'HR Email (HR@kas.sa)',
+  'ملف حماية الأجور (.SIF)': 'WPS File (.SIF)',
+  'أدوات الموارد البشرية السريعة': 'Quick HR Tools',
+  'إجمالي الكادر الوظيفي': 'Total Workforce',
+  'إجمالي المسير الشهري': 'Total Monthly Payroll',
+  'الطلبات والإجراءات': 'Requests & Actions',
+  'التوثيق والامتثال (WPS)': 'Documentation & Compliance (WPS)',
+  'شؤون الموظفين والعقود': 'Employee Affairs & Contracts',
+  'الرواتب والمستحقات': 'Payroll & Entitlements',
+  'الطلبات والجزاءات': 'Requests & Sanctions',
+  'المواهب وتقييم 360° وإخلاء الطرف': 'Talent, 360° Reviews & Offboarding',
+  'الامتثال والتنبيهات ونطاقات': 'Compliance, Alerts & Nitaqat',
+  'سجل الموظفين': 'Employee Directory',
+  'رفع جدول المعاينات وتنسيق أوقات القدوم (واتس + بريد)':
+    'Interview Schedule Upload & Arrival Alerts (WhatsApp + Email)',
+  'شاشات العرض الموصولة بالشبكة (Live LAN)': 'Connected Display Screens (Live LAN)',
+  'شاشات العرض الموصولة بالشبكة (رادار البث الذكي)': 'Connected Display Screens (Smart Broadcast Radar)',
+  'أجهزة البصمة والشبكة (رادار أجهزة البصمة)': 'Biometric Devices & Network (ADMS Radar)',
+  'الترقيات والدرجات': 'Promotions & Grades',
+  'الهيكل التنظيمي ومقيم والخطابات': 'Org Chart, Muqeem & Letters',
+  'مراسلات وقوالب بريد الموارد البشرية — HR@kas.sa': 'HR Email Studio & Templates — HR@kas.sa',
+  'الترحيب بالموظف الجديد وشاشات العرض الذكية (TV)': 'New Employee Welcome & Smart Signage (TV)',
+  'الترحيب بالموظف الجديد وشاشات العرض الذكية': 'New Employee Welcome & Smart Signage',
+  'حافظة التواقيع': 'Signatures Vault',
+  'أسطول العمالة والتشغيل': 'Workforce & Operations Fleet',
+  'بحث موحد بالاسم، الكود، الهوية، أو المسمى...': 'Search by name, code, ID, or job title...',
+  'بحث بالاسم، الكود، الهوية، أو المسمى...': 'Search by name, code, ID, or job title...',
+  'البريد المؤسسي المباشر': 'Direct Corporate Email',
+  'بوابة الخدمة الذاتية للموظف والمدير (ESS)': 'Employee & Manager Self-Service (ESS)',
+  'بوابة الخدمة الذاتية للموظف والمدير': 'Employee & Manager Self-Service',
+
+  // HR Interview Scheduler Hub (Multi-Stage + Bilingual + Company Name)
+  'جدولة المعاينات وتأهيل المرشحين للمرحلة الثانية وما بعدها':
+    'Interview Scheduling & Multi-Stage Candidate Qualification',
+  'ارفع جدول المعاينة، ونسّق أوقات القدوم بناءً على إجمالي الزمن، ثم رشّح المتأهلين بنقرة واحدة إلى قسم المرحلة الثانية والثالثة وما بعدها مع إرسال المواعيد عبر الواتساب والبريد.':
+    'Upload the interview sheet, coordinate exact arrival times by total duration, promote qualified candidates to Stage 2, 3 & beyond in one click, and dispatch via WhatsApp & Email.',
+  'تنزيل قالب الجدول (.xlsx)': 'Download Sheet Template (.xlsx)',
+  'لصق مباشر من Excel': 'Direct Paste from Excel',
+  'إضافة مرشح يدوياً': 'Add Candidate Manually',
+  'رفع جدول المعاينة (Excel / CSV)': 'Upload Interview Sheet (Excel / CSV)',
+  'مراحل المعاينات وأقسام المتأهلين': 'Interview Stages & Qualified Sections',
+  'المرحلة الأولى: المعاينة والفرز الأولي': 'Stage 1: Initial Interview & Screening',
+  'المرحلة الثانية: المقابلة الفنية والعملية': 'Stage 2: Technical & Practical Interview',
+  'المرحلة الثالثة: المقابلة النهائية مع الإدارة': 'Stage 3: Final Management Interview',
+  'المرحلة الرابعة: المطابقة والعرض الوظيفي': 'Stage 4: Verification & Job Offer',
+  'المرحلة الخامسة: الاعتماد النهائي والمباشرة': 'Stage 5: Final Approval & Onboarding',
+  'مرشحو المرحلة الحالية': 'Current Stage Candidates',
+  'المتأهلون للمرحلة التالية': 'Qualified for Next Stage',
+  'إجمالي زمن المرحلة': 'Total Stage Duration',
+  'زمن المعاينة الواحدة': 'Single Interview Slot',
+  'إشعارات المرحلة المرسلة': 'Stage Notifications Sent',
+  'اسم الشركة في الرسالة المرسلة (واتساب + بريد إلكتروني)':
+    'Company Name in Sent Messages (WhatsApp + Email)',
+  'لغة رسائل الواتساب والبريد المرسلة': 'WhatsApp & Email Message Language',
+  'باللغتين (عربي + إنجليزي)': 'Bilingual (AR + EN)',
+  'باللغتين (عربي + EN)': 'Bilingual (AR + EN)',
+  'تلقائي حسب الجنسية': 'Auto by Nationality',
+  'عربي فقط': 'Arabic Only',
+  'تُرسل كل رسالة بالعربية والإنجليزية معاً لضمان الوضوح لكل الجنسيات':
+    'Every message is sent in both Arabic & English for all nationalities',
+  'تحديد تلقائي: الجنسيات العربية بالعربي، وغير العربية بالإنجليزية':
+    'Auto-detect: Arabic for Arab nationalities, English for non-Arab nationalities',
+  'إرسال جميع الرسائل باللغة العربية فقط': 'Send all messages in Arabic only',
+  'تاريخ المعاينة': 'Interview Date',
+  'وقت بدء الجلسة': 'Session Start Time',
+  'إجمالي زمن المعاينة (بالدقائق)': 'Total Duration (Minutes)',
+  'فاصل بين كل معاينة (دقائق)': 'Break Between Slots (Mins)',
+  'الحضور قبل الموعد (دقائق)': 'Early Arrival Lead (Mins)',
+  'مقر المعاينة الافتراضي للمرحلة': 'Default Stage Venue / Location',
+  'اللجنة المختصة بالمرحلة': 'Stage Interview Committee',
+  'زمن القدوم بالضبط': 'Exact Arrival Time',
+  'فترة المعاينة والمدة': 'Interview Slot & Duration',
+  'التقييم والتأهل للمرحلة التالية': 'Evaluation & Next-Stage Qualification',
+  'حالة الإبلاغ': 'Notification Status',
+  'إرسال الإشعار بالموعد': 'Send Appointment Notice',
+  'تأهيل جميع المعروضين': 'Qualify All Visible',
+  'بحث في مرشحي المرحلة...': 'Search stage candidates...',
+  'مساواة المدد تلقائياً': 'Equalize Durations Automatically',
+  'استعادة القالب القياسي للمرحلة': 'Restore Standard Stage Template',
 
   // Nationalities & Countries
   'الفلبين': 'Philippines',
@@ -115,6 +234,7 @@ const AR_EXACT_EN: Record<string, string> = {
   'باكستان': 'Pakistan',
   'نيبال': 'Nepal',
   'السعودية': 'Saudi Arabia',
+  'سعودي': 'Saudi',
 
   // Professions
   'عاملة منزلية': 'Domestic Worker',
@@ -173,6 +293,8 @@ const AR_EXACT_EN: Record<string, string> = {
   'رئيس مجلس الإدارة': 'Chairman of the Board',
   'فارس': 'Faris',
   'نُورة': 'Noura',
+  'فارس — مستشار': 'Faris — Advisor',
+  'أهلاً بك! أنا فارس، المستشار التنفيذي': 'Welcome! I am Faris, Executive Advisor',
 
   // Screen & Module Titles from SLUG_ARABIC_TITLES
   'الرئيسية (لوحة المؤشرات التنفيذية)': 'Home (Executive KPI Dashboard)',
@@ -224,7 +346,6 @@ const AR_EXACT_EN: Record<string, string> = {
   'حوالات المكاتب والوكالات الدولية': 'International Agency Remittances',
   'بوابة الشركاء والوكالات الخارجية': 'Foreign Partners & Agencies Portal',
   'استيراد دفعات السير الذاتية من الوكلاء': 'Batch CV Import from Foreign Agents',
-  'إدارة الموارد البشرية ومسيرات الرواتب': 'Human Resources & Payroll Management',
   'سجل الموظفين والملفات الوظيفية (HR)': 'Employee Directory & Personnel Files (HR)',
   'مسيرات الرواتب وحماية الأجور (WPS)': 'Payroll Runs & Wage Protection System (WPS)',
   'عقود قوى والتأمينات الاجتماعية (GOSI)': 'Qiwa Contracts & Social Insurance (GOSI)',
@@ -272,75 +393,76 @@ const REVERSE_AR_MAP: Record<string, string> = {};
 if (TRANSLATIONS.ar && TRANSLATIONS.en) {
   for (const [key, arVal] of Object.entries(TRANSLATIONS.ar)) {
     if (arVal && TRANSLATIONS.en[key]) {
-      AR_EXACT_EN[arVal.trim()] = TRANSLATIONS.en[key];
-      REVERSE_AR_MAP[arVal.trim()] = key;
+      const cleanAr = arVal.trim();
+      if (!AR_EXACT_EN[cleanAr]) {
+        AR_EXACT_EN[cleanAr] = TRANSLATIONS.en[key];
+      }
+      REVERSE_AR_MAP[cleanAr] = key;
     }
   }
 }
 
 /**
- * Phrase/word token replacements for compound Arabic UI strings (used for instant 0ms preview before async batch resolves).
+ * Structured dynamic pattern rules for English UI counters & parameterized badges.
+ * Produces 100% pure English with zero mixed Arabic/English corruption.
  */
-const AR_SUBPHRASE_EN: Array<[string, string]> = [
-  ['مجموعة خالد السليم', 'Khalid Al-Sulaim Group'],
-  ['شركة السليم للاستقدام', 'Al-Sulaim Recruitment Co.'],
-  ['شركة دار الرواد', 'Dar Al-Ruwad Co.'],
-  ['شركة كاس', 'KAS Tenders Co.'],
-  ['شركة رواد التميز', 'Ruwad Al-Tamayuz Co.'],
-  ['مركز الإيواء', 'Shelter Center'],
-  ['عقود الاستقدام', 'Recruitment Contracts'],
-  ['عقود التأجير', 'Rental Contracts'],
-  ['السير الذاتية', 'Candidate CVs'],
-  ['الموارد البشرية', 'Human Resources'],
-  ['الإدارة المالية', 'Financial Management'],
-  ['ضريبة القيمة المضافة', 'VAT'],
-  ['الفاتورة الإلكترونية', 'E-Invoicing'],
-  ['حماية الأجور', 'Wage Protection'],
-  ['نقل الكفالة', 'Sponsorship Transfer'],
-  ['نقل الخدمات', 'Sponsorship Transfer'],
-  ['الفرع الرئيسي', 'Main Branch'],
-  ['فرع الرياض', 'Riyadh Branch'],
-  ['فرع جدة', 'Jeddah Branch'],
-  ['فرع الدمام', 'Dammam Branch'],
-  ['فرع خميس مشيط', 'Khamis Mushait Branch'],
-  ['إجمالي', 'Total'],
-  ['سجل', 'Register'],
-  ['إدارة', 'Management'],
-  ['مركز', 'Center'],
-  ['لوحة', 'Dashboard'],
-  ['تقرير', 'Report'],
-  ['تقارير', 'Reports'],
-  ['فاتورة', 'Invoice'],
-  ['فواتير', 'Invoices'],
-  ['عقد', 'Contract'],
-  ['عقود', 'Contracts'],
-  ['طلب', 'Order'],
-  ['طلبات', 'Orders'],
-  ['عميل', 'Client'],
-  ['عملاء', 'Clients'],
-  ['موظف', 'Employee'],
-  ['موظفين', 'Employees'],
-  ['عاملة', 'Worker'],
-  ['عاملات', 'Workers'],
-  ['سند قبض', 'Receipt Voucher'],
-  ['سند صرف', 'Payment Voucher'],
-  ['قيد يومية', 'Journal Entry'],
-  ['نشط', 'Active'],
-  ['معتمد', 'Approved'],
-  ['معلق', 'Pending'],
-  ['مكتمل', 'Completed'],
-  ['بنجاح', 'Successfully'],
+const AR_PATTERN_EN: Array<{ regex: RegExp; replace: (...args: string[]) => string }> = [
+  { regex: /^(\d+)\s+مرحلة\s+نشطة$/, replace: (_m, n) => `${n} Active Stage${n === '1' ? '' : 's'}` },
+  { regex: /^(\d+)\s+نشط$/, replace: (_m, n) => `${n} Active` },
+  { regex: /^(\d+)\s+مرشح(?:\s*•\s*(\d+)\s+متأهل)?$/, replace: (_m, c, q) => (q ? `${c} Candidates • ${q} Qualified` : `${c} Candidates`) },
+  { regex: /^(\d+)\s+متأهل$/, replace: (_m, n) => `${n} Qualified` },
+  { regex: /^المطابقون:\s*(\d+)\s+موظف$/, replace: (_m, n) => `Matched: ${n} Employees` },
+  { regex: /^تصدير الكشوفات\s*\((\d+)\s*صيغة\)$/, replace: (_m, n) => `Export Reports (${n} Formats)` },
+  { regex: /^إجازات\s*\((\d+)\)\s*•\s*سلف\s*\((\d+)\)$/, replace: (_m, l, a) => `Leaves (${l}) • Advances (${a})` },
+  { regex: /^واتس\s*(\d+)\s*•\s*بريد\s*(\d+)$/, replace: (_m, w, e) => `WhatsApp ${w} • Email ${e}` },
+  { regex: /^احتياط:\s*(\d+)$/, replace: (_m, n) => `Waitlist: ${n}` },
+  { regex: /^المرحلة\s*(\d+)$/, replace: (_m, n) => `Stage ${n}` },
+  { regex: /^من\s*(\d+)$/, replace: (_m, n) => `of ${n}` },
+  { regex: /^(\d+)\s*د$/, replace: (_m, n) => `${n}m` },
+  { regex: /^(\d+)\s*س\s*(?:(\d+)\s*د|كاملة)$/, replace: (_m, h, m) => (m ? `${h}h ${m}m` : `${h}h`) },
+  { regex: /^باسم:\s*(.+)$/, replace: (_m, name) => `Sender: ${name}` },
+  {
+    regex: /^\+\s*إنشاء قسم المتأهلين للمرحلة\s*(\d+)\s*\((\d+)\s*متأهل\)$/,
+    replace: (_m, st, q) => `+ Create Stage ${st} Qualified Section (${q} Qualified)`,
+  },
+  {
+    regex: /^ترحيل الـ\s*\((\d+)\)\s*المتأهلين إلى قسم المرحلة\s*(\d+)\s*←$/,
+    replace: (_m, q, st) => `Promote (${q}) Qualified to Stage ${st} →`,
+  },
+  {
+    regex: /^تصدير سجل جميع المراحل\s*\((\d+)\)\s*\(\.xlsx\)$/,
+    replace: (_m, n) => `Export All Stages Workbook (${n}) (.xlsx)`,
+  },
 ];
 
 // Memory cache per language: langCode -> Map<arabicText, translatedText>
 const memoryCache = new Map<string, Map<string, string>>();
+let legacyCacheCleared = false;
+
+function purgeLegacyPollutedCaches(): void {
+  if (legacyCacheCleared || typeof window === 'undefined' || !window.localStorage) return;
+  legacyCacheCleared = true;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(LEGACY_CACHE_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function getLangCache(langCode: string): Map<string, string> {
+  purgeLegacyPollutedCaches();
   let map = memoryCache.get(langCode);
   if (!map) {
     map = new Map<string, string>();
     try {
-      const raw = localStorage.getItem(`erp-live-i18n-v1-${langCode}`);
+      const raw = localStorage.getItem(`${CACHE_STORAGE_PREFIX}${langCode}`);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, string>;
         for (const [k, v] of Object.entries(parsed)) {
@@ -355,70 +477,62 @@ function getLangCache(langCode: string): Map<string, string> {
   return map;
 }
 
-function saveLangCache(langCode: string): void {
-  const map = memoryCache.get(langCode);
-  if (!map) return;
-  try {
-    const obj: Record<string, string> = {};
-    // Keep up to 3500 entries in localStorage
-    let count = 0;
-    for (const [k, v] of map.entries()) {
-      obj[k] = v;
-      count++;
-      if (count >= 3500) break;
-    }
-    localStorage.setItem(`erp-live-i18n-v1-${langCode}`, JSON.stringify(obj));
-  } catch {
-    // ignore quota errors
-  }
-}
-
-/**
- * Synchronous lookup:
- * 1. Checks memory/localStorage cache for `langCode`
- * 2. Checks TRANSLATIONS[langCode] via REVERSE_AR_MAP
- * 3. If `langCode === 'en'`, checks AR_EXACT_EN
- */
-export function lookupExactTranslation(arabicText: string, langCode: string): string | null {
-  const trimmed = arabicText.trim();
-  if (!trimmed) return null;
-
+function lookupCorePhrase(cleanPhrase: string, langCode: string): string | null {
   const cache = getLangCache(langCode);
-  const cached = cache.get(trimmed);
+  const cached = cache.get(cleanPhrase);
   if (cached) return cached;
 
-  const key = REVERSE_AR_MAP[trimmed];
+  const key = REVERSE_AR_MAP[cleanPhrase];
   if (key && TRANSLATIONS[langCode] && TRANSLATIONS[langCode][key]) {
     return TRANSLATIONS[langCode][key];
   }
 
-  if (langCode === 'en' && AR_EXACT_EN[trimmed]) {
-    return AR_EXACT_EN[trimmed];
+  if (langCode === 'en' && AR_EXACT_EN[cleanPhrase]) {
+    return AR_EXACT_EN[cleanPhrase];
   }
 
   return null;
 }
 
 /**
- * Fast fallback approximation when a multi-word string is waiting for async neural translation.
+ * Synchronous, zero-corruption lookup:
+ * 1. Exact phrase match in memory cache, TRANSLATIONS[langCode], or AR_EXACT_EN
+ * 2. Wrapper-aware exact match (preserves leading `+ `, `1. ` and trailing `:`, ` (12)`)
+ * 3. Structured dynamic pattern templates (for English counters & stage badges)
+ * Never performs partial substring word-chopping inside Arabic words!
  */
-function approximateSyncTranslation(arabicText: string, langCode: string): string | null {
-  const trimmed = arabicText.trim();
-  const exact = lookupExactTranslation(trimmed, langCode);
-  if (exact) {
-    return arabicText.replace(trimmed, exact);
-  }
+export function lookupExactTranslation(arabicText: string, langCode: string): string | null {
+  const trimmed = arabicText.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return null;
 
-  // If English (or LTR fallback), apply subphrase replacements if they cover parts of the text
-  let working = trimmed;
-  let changed = false;
-  for (const [arSub, enSub] of AR_SUBPHRASE_EN) {
-    if (working.includes(arSub)) {
-      working = working.split(arSub).join(enSub);
-      changed = true;
+  // 1. Direct exact hit
+  const direct = lookupCorePhrase(trimmed, langCode);
+  if (direct) return direct;
+
+  // 2. Wrapper-aware exact hit: prefix (`+ `, `1. `), core Arabic phrase, suffix (` (12)`, `:`)
+  const wrapperMatch = trimmed.match(/^(\+\s*|\d+\.\s*)?(.+?)(\s*\(\d+\)|\s*:)?$/);
+  if (wrapperMatch) {
+    const [, prefix = '', coreRaw = '', suffix = ''] = wrapperMatch;
+    const core = coreRaw.trim();
+    if (core && (prefix || suffix)) {
+      const coreHit = lookupCorePhrase(core, langCode);
+      if (coreHit) {
+        return `${prefix}${coreHit}${suffix}`;
+      }
     }
   }
-  return changed ? arabicText.replace(trimmed, working) : null;
+
+  // 3. Structured English dynamic pattern templates
+  if (langCode === 'en') {
+    for (const rule of AR_PATTERN_EN) {
+      const match = trimmed.match(rule.regex);
+      if (match) {
+        return rule.replace(...match);
+      }
+    }
+  }
+
+  return null;
 }
 
 interface ErpTextNode extends Text {
@@ -467,28 +581,21 @@ function processTextNode(node: ErpTextNode, langCode: string): void {
   }
 
   const trimmedOrig = origAr.trim();
-  const exact = lookupExactTranslation(trimmedOrig, langCode);
-  if (exact) {
-    const finalVal = origAr.replace(trimmedOrig, exact);
+  const translated = lookupExactTranslation(trimmedOrig, langCode);
+  if (translated) {
+    const finalVal = origAr.replace(trimmedOrig, translated);
     node.__erpLastTranslatedVal = finalVal;
     node.__erpLastLang = langCode;
     if (node.nodeValue !== finalVal) {
       node.nodeValue = finalVal;
     }
-    return;
-  }
-
-  // Apply fast synchronous subphrase approximation immediately if available
-  const approx = approximateSyncTranslation(origAr, langCode);
-  if (approx) {
-    node.__erpLastTranslatedVal = approx;
-    node.__erpLastLang = langCode;
-    if (node.nodeValue !== approx) {
-      node.nodeValue = approx;
-    }
   } else {
-    node.__erpLastTranslatedVal = currentVal;
+    // Keep clean original text intact — NEVER produce broken partial Arabic+English hybrids
+    node.__erpLastTranslatedVal = origAr;
     node.__erpLastLang = langCode;
+    if (node.nodeValue !== origAr) {
+      node.nodeValue = origAr;
+    }
   }
 }
 
@@ -522,17 +629,11 @@ function processElementAttributes(el: Element, langCode: string): void {
     const origAr = el.getAttribute(dataAttr);
     if (!origAr || !ARABIC_CHAR_REGEX.test(origAr)) continue;
 
-    const trimmedOrig = origAr.trim();
-    const exact = lookupExactTranslation(trimmedOrig, langCode);
-    if (exact) {
-      if (currentAttr !== exact) el.setAttribute(attr, exact);
-      el.setAttribute(langAttr, langCode);
-      continue;
-    }
-
-    const approx = approximateSyncTranslation(origAr, langCode);
-    if (approx && currentAttr !== approx) {
-      el.setAttribute(attr, approx);
+    const translated = lookupExactTranslation(origAr, langCode);
+    if (translated && currentAttr !== translated) {
+      el.setAttribute(attr, translated);
+    } else if (!translated && currentAttr !== origAr) {
+      el.setAttribute(attr, origAr);
     }
     el.setAttribute(langAttr, langCode);
   }

@@ -20,6 +20,7 @@ import { dispatchComposedHrEmailDirect } from './hrDirectEmailDispatchService';
 import { realErpDataStore } from './realErpDataStore';
 import { downloadThemedXlsxWorkbook } from './excelThemeEngine';
 import { cryptoRandomInt } from '../utils/securitySanitizers';
+import type { CandidateInterviewEvaluation } from './hrInterviewCvAndEvaluationEngine';
 
 export type CandidateChannelStatus = 'idle' | 'sending' | 'sent' | 'opened' | 'failed';
 
@@ -41,6 +42,18 @@ export interface HrInterviewCandidateRow {
   interviewer: string;
   /** Optional per-candidate company name override if sheet has multiple entities */
   companyNameOverride?: string;
+  /** Worksheet / source list name when importing multi-sheet or merged lists */
+  sourceSheetName?: string;
+  /** Matched or manually attached CV metadata (binary stored in IndexedDB) */
+  cvStorageId?: string;
+  cvFileName?: string;
+  cvMimeType?: string;
+  cvFileSize?: number;
+  cvMatchConfidence?: number;
+  cvMatchReasonAr?: string;
+  cvExtractedSummary?: string;
+  /** Structured per-question & competency evaluation scorecard */
+  evaluationCard?: CandidateInterviewEvaluation;
   notes: string;
   included: boolean;
   /** Qualification & evaluation state for multi-stage progression */
@@ -114,9 +127,16 @@ export type InterviewCanonicalField =
 
 export interface DetectedSheetPreview {
   fileName: string;
+  sheetName?: string;
   headers: string[];
   rawRows: Record<string, unknown>[];
   columnMapping: Record<InterviewCanonicalField, string>;
+}
+
+export interface DetectedWorkbookSheetPreview extends DetectedSheetPreview {
+  sheetName: string;
+  sheetIndex: number;
+  rowCount: number;
 }
 
 export interface ScheduleComputationSummary {
@@ -940,41 +960,12 @@ export function autoDetectInterviewColumns(
   return result;
 }
 
-export async function parseInterviewSpreadsheetFile(file: File): Promise<DetectedSheetPreview> {
-  const ext = (file.name.split('.').pop() || '').toLowerCase();
-
-  if (ext === 'json') {
-    const text = await file.text();
-    const parsed = JSON.parse(text);
-    const arr: Record<string, unknown>[] = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(parsed?.data)
-        ? parsed.data
-        : [];
-    const headers = arr.length > 0 ? Object.keys(arr[0]) : [];
-    return {
-      fileName: file.name,
-      headers,
-      rawRows: arr,
-      columnMapping: autoDetectInterviewColumns(headers),
-    };
-  }
-
-  const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) {
-    return {
-      fileName: file.name,
-      headers: [],
-      rawRows: [],
-      columnMapping: autoDetectInterviewColumns([]),
-    };
-  }
-
-  const sheet = workbook.Sheets[firstSheetName];
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
-
+function parseWorksheetMatrixToPreview(
+  fileName: string,
+  sheetName: string,
+  sheetIndex: number,
+  matrix: unknown[][]
+): DetectedWorkbookSheetPreview {
   let headerRowIdx = 0;
   for (let r = 0; r < Math.min(matrix.length, 10); r += 1) {
     const rowCells = Array.isArray(matrix[r]) ? matrix[r] : [];
@@ -1004,11 +995,84 @@ export async function parseInterviewSpreadsheetFile(file: File): Promise<Detecte
   }
 
   return {
-    fileName: file.name,
+    fileName,
+    sheetName,
+    sheetIndex,
+    rowCount: rawRows.length,
     headers,
     rawRows,
     columnMapping: autoDetectInterviewColumns(headers),
   };
+}
+
+/**
+ * Parses ALL worksheets inside an uploaded Excel (.xlsx/.xls), CSV, or JSON file
+ * so HR can import multiple sheets at once or pick specific sheets.
+ */
+export async function parseInterviewWorkbookAllSheets(
+  file: File
+): Promise<DetectedWorkbookSheetPreview[]> {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+
+  if (ext === 'json') {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const arr: Record<string, unknown>[] = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.data)
+        ? parsed.data
+        : [];
+    const headers = arr.length > 0 ? Object.keys(arr[0]) : [];
+    return [
+      {
+        fileName: file.name,
+        sheetName: file.name,
+        sheetIndex: 0,
+        rowCount: arr.length,
+        headers,
+        rawRows: arr,
+        columnMapping: autoDetectInterviewColumns(headers),
+      },
+    ];
+  }
+
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+  const results: DetectedWorkbookSheetPreview[] = [];
+
+  workbook.SheetNames.forEach((sheetName, idx) => {
+    const ws = workbook.Sheets[sheetName];
+    if (!ws) return;
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+    const parsedSheet = parseWorksheetMatrixToPreview(file.name, sheetName, idx, matrix);
+    if (parsedSheet.rowCount > 0) {
+      results.push(parsedSheet);
+    }
+  });
+
+  if (results.length === 0 && workbook.SheetNames[0]) {
+    const first = workbook.SheetNames[0];
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[first], {
+      header: 1,
+      defval: '',
+    });
+    results.push(parseWorksheetMatrixToPreview(file.name, first, 0, matrix));
+  }
+
+  return results;
+}
+
+export async function parseInterviewSpreadsheetFile(file: File): Promise<DetectedSheetPreview> {
+  const sheets = await parseInterviewWorkbookAllSheets(file);
+  if (sheets.length === 0) {
+    return {
+      fileName: file.name,
+      headers: [],
+      rawRows: [],
+      columnMapping: autoDetectInterviewColumns([]),
+    };
+  }
+  return sheets[0];
 }
 
 export function parsePastedTabularText(pastedText: string): DetectedSheetPreview {
@@ -1073,12 +1137,18 @@ export function parsePastedTabularText(pastedText: string): DetectedSheetPreview
 export function buildCandidatesFromSheetPreview(
   preview: DetectedSheetPreview,
   config: HrInterviewScheduleConfig,
-  customMapping?: Partial<Record<InterviewCanonicalField, string>>
+  customMapping?: Partial<Record<InterviewCanonicalField, string>>,
+  sourceLabelOverride?: string
 ): HrInterviewCandidateRow[] {
   const mapping: Record<InterviewCanonicalField, string> = {
     ...preview.columnMapping,
     ...(customMapping || {}),
   };
+  const effectiveSourceSheet =
+    sourceLabelOverride ||
+    (preview.sheetName && preview.sheetName !== preview.fileName
+      ? `${preview.fileName} (${preview.sheetName})`
+      : preview.fileName);
 
   const readField = (row: Record<string, unknown>, field: InterviewCanonicalField): string => {
     const col = mapping[field];
@@ -1121,6 +1191,7 @@ export function buildCandidatesFromSheetPreview(
       nationalId,
       location,
       interviewer,
+      sourceSheetName: effectiveSourceSheet,
       notes,
       included: true,
       qualificationStatus: 'pending',
@@ -1139,6 +1210,81 @@ export function buildCandidatesFromSheetPreview(
   });
 
   return scheduleInterviewsByTotalDuration(candidates, config).candidates;
+}
+
+/**
+ * Appends/merges an incoming list of candidates into an existing candidate list,
+ * optionally deduplicating by normalized WhatsApp phone or email and enriching missing fields.
+ */
+export function mergeCandidateListsDeduplicated(
+  existingRows: HrInterviewCandidateRow[],
+  incomingRows: HrInterviewCandidateRow[],
+  deduplicate = true
+): {
+  merged: HrInterviewCandidateRow[];
+  addedCount: number;
+  updatedDuplicatesCount: number;
+} {
+  if (!deduplicate) {
+    const mergedAll = [...existingRows, ...incomingRows].map((r, idx) => ({
+      ...r,
+      orderIndex: idx + 1,
+    }));
+    return {
+      merged: mergedAll,
+      addedCount: incomingRows.length,
+      updatedDuplicatesCount: 0,
+    };
+  }
+
+  const out = existingRows.map((r) => ({ ...r }));
+  let addedCount = 0;
+  let updatedDuplicatesCount = 0;
+
+  for (const inc of incomingRows) {
+    const incPhone = normalizePhoneForWhatsApp(inc.phone);
+    const incEmail = String(inc.email || '').trim().toLowerCase();
+    const incName = String(inc.candidateName || '').trim().toLowerCase();
+
+    const dupIdx = out.findIndex((ex) => {
+      const exPhone = normalizePhoneForWhatsApp(ex.phone);
+      if (incPhone && exPhone && incPhone === exPhone) return true;
+      const exEmail = String(ex.email || '').trim().toLowerCase();
+      if (incEmail && exEmail && incEmail.includes('@') && !incEmail.startsWith('email@') && incEmail === exEmail) {
+        return true;
+      }
+      if (!incPhone && !incEmail && incName && String(ex.candidateName || '').trim().toLowerCase() === incName) {
+        return true;
+      }
+      return false;
+    });
+
+    if (dupIdx >= 0) {
+      const existing = out[dupIdx];
+      out[dupIdx] = {
+        ...existing,
+        phone: existing.phone || inc.phone,
+        email: existing.email || inc.email,
+        nationality: existing.nationality || inc.nationality,
+        nationalId: existing.nationalId || inc.nationalId,
+        jobTitle:
+          existing.jobTitle === 'مرشح للمعاينة الوظيفية' && inc.jobTitle
+            ? inc.jobTitle
+            : existing.jobTitle,
+        notes: [existing.notes, inc.notes].filter(Boolean).join(' • '),
+      };
+      updatedDuplicatesCount += 1;
+    } else {
+      out.push({ ...inc, orderIndex: out.length + 1 });
+      addedCount += 1;
+    }
+  }
+
+  return {
+    merged: out.map((r, idx) => ({ ...r, orderIndex: idx + 1 })),
+    addedCount,
+    updatedDuplicatesCount,
+  };
 }
 
 // ─── Core Time Allocation Engine Based on Total Duration ─────────────────────

@@ -31,6 +31,14 @@ import {
   Edit3,
   Building2,
   Globe,
+  Undo2,
+  Redo2,
+  FileText,
+  FolderUp,
+  ClipboardCheck,
+  Filter,
+  GitMerge,
+  CheckSquare,
 } from 'lucide-react';
 import {
   type HrInterviewCandidateRow,
@@ -39,6 +47,7 @@ import {
   type InterviewQualificationStatus,
   type InterviewMessageLanguageMode,
   type DetectedSheetPreview,
+  type DetectedWorkbookSheetPreview,
   type InterviewCanonicalField,
   type StoredHrInterviewBatch,
   STAGE_NAME_PRESETS,
@@ -47,9 +56,10 @@ import {
   createInitialInterviewStage,
   normalizeStoredBatchToStages,
   createNextStageFromQualified,
-  parseInterviewSpreadsheetFile,
+  parseInterviewWorkbookAllSheets,
   parsePastedTabularText,
   buildCandidatesFromSheetPreview,
+  mergeCandidateListsDeduplicated,
   scheduleInterviewsByTotalDuration,
   buildInterviewWhatsAppLink,
   resolveCandidateMessageLanguage,
@@ -73,6 +83,21 @@ import {
   DEFAULT_QUALIFIED_STAGE_EMAIL_BODY_AR_TEMPLATE,
   DEFAULT_QUALIFIED_STAGE_EMAIL_BODY_EN_TEMPLATE,
 } from '../../services/hrInterviewSchedulerEngine';
+import {
+  type InterviewEvaluationTypeCode,
+  type InterviewEvaluationTemplate,
+  type MatchedCvUploadItem,
+  createDefaultEvaluationTemplates,
+  loadInterviewQuestionTemplates,
+  saveInterviewQuestionTemplate,
+  exportCandidateEvaluationsXlsx,
+} from '../../services/hrInterviewCvAndEvaluationEngine';
+import {
+  type MagicEyeActiveTab,
+  HrCandidateMagicEyeModal,
+  HrBulkCvMatcherModal,
+  HrQuestionBankDocumentModal,
+} from './HrCandidateMagicEyeAndEvaluationModal';
 import { realErpDataStore } from '../../services/realErpDataStore';
 import { useAppStore } from '../../stores/appStore';
 import { cryptoRandomInt } from '../../utils/securitySanitizers';
@@ -106,6 +131,18 @@ const TOTAL_DURATION_PRESETS = [
 ];
 
 type QualificationFilterMode = 'ALL' | 'qualified' | 'pending' | 'waitlist' | 'rejected';
+type DeliveryFilterMode = 'ALL' | 'SENT_ANY' | 'SENT_BOTH' | 'NOT_SENT' | 'FAILED';
+type CvFilterMode = 'ALL' | 'WITH_CV' | 'WITHOUT_CV';
+type EvaluationFilterMode = 'ALL' | 'EVALUATED' | 'NOT_EVALUATED';
+type SheetImportMode = 'append' | 'replace' | 'new_batch';
+
+interface ScheduleHistorySnapshot {
+  labelAr: string;
+  stages: HrInterviewStage[];
+  activeStageId: string;
+}
+
+const MAX_UNDO_HISTORY = 25;
 
 export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
   companyId,
@@ -127,15 +164,51 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
   const [showPasteModal, setShowPasteModal] = useState<boolean>(false);
   const [pasteRawText, setPasteRawText] = useState<string>('');
   const [showAddRowModal, setShowAddRowModal] = useState<boolean>(false);
-  const [previewCandidateId, setPreviewCandidateId] = useState<string | null>(null);
   const [showSequentialSenderModal, setShowSequentialSenderModal] = useState<boolean>(false);
+  const [sequentialTargetMode, setSequentialTargetMode] = useState<'all' | 'selected'>('all');
   const [sequentialCursor, setSequentialCursor] = useState<number>(0);
   const [isBulkEmailSending, setIsBulkEmailSending] = useState<boolean>(false);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
+
+  // Filters & Multi-Select State
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [qualificationFilter, setQualificationFilter] =
     useState<QualificationFilterMode>('ALL');
+  const [deliveryFilter, setDeliveryFilter] = useState<DeliveryFilterMode>('ALL');
+  const [cvFilter, setCvFilter] = useState<CvFilterMode>('ALL');
+  const [evalFilter, setEvalFilter] = useState<EvaluationFilterMode>('ALL');
+  const [sheetFilter, setSheetFilter] = useState<string>('ALL');
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(() => new Set());
+
+  // Multi-Batch Saved Lists, Import Mode & Multi-Sheet Picker State
   const [activeBatchId, setActiveBatchId] = useState<string>('');
+  const [savedBatches, setSavedBatches] = useState<StoredHrInterviewBatch[]>([]);
+  const [mergeSourceBatchId, setMergeSourceBatchId] = useState<string>('');
+  const [importMode, setImportMode] = useState<SheetImportMode>('append');
+  const [deduplicateOnAppend, setDeduplicateOnAppend] = useState<boolean>(true);
+  const [pendingWorkbookSheets, setPendingWorkbookSheets] = useState<
+    DetectedWorkbookSheetPreview[]
+  >([]);
+  const [selectedPendingSheetKeys, setSelectedPendingSheetKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+
+  // Undo / Redo Stack State
+  const [undoStack, setUndoStack] = useState<ScheduleHistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<ScheduleHistorySnapshot[]>([]);
+
+  // Magic Eye, Bulk CV Matcher & Question Bank Evaluation Modals
+  const [magicEyeState, setMagicEyeState] = useState<{
+    candidateId: string;
+    initialTab: MagicEyeActiveTab;
+  } | null>(null);
+  const [showBulkCvModal, setShowBulkCvModal] = useState<boolean>(false);
+  const [questionBankModalType, setQuestionBankModalType] =
+    useState<InterviewEvaluationTypeCode | null>(null);
+  const [evalTemplates, setEvalTemplates] = useState<InterviewEvaluationTemplate[]>(() =>
+    createDefaultEvaluationTemplates()
+  );
+
   const [editingStageTitleId, setEditingStageTitleId] = useState<string | null>(null);
   const [editingStageTitleDraft, setEditingStageTitleDraft] = useState<string>('');
   const hydratedCompanyRef = useRef<string>('');
@@ -187,35 +260,53 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
 
   const scheduledCandidates = scheduleSummary.candidates;
 
-  // Hydrate persisted schedule batch (and all stages) for active company
+  // Hydrate persisted schedule batches + evaluation question templates for active company
+  const reloadSavedBatchesList = useCallback(async (scopeKey: string) => {
+    const records = await realErpDataStore.getRecords<StoredHrInterviewBatch>(
+      'hr_interview_schedules',
+      [],
+      scopeKey
+    );
+    const sorted = Array.isArray(records)
+      ? [...records].sort((a, b) =>
+          String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+        )
+      : [];
+    setSavedBatches(sorted);
+    return sorted;
+  }, []);
+
   useEffect(() => {
     const scopeKey = companyId || 'SAF';
     if (hydratedCompanyRef.current === scopeKey) return;
     hydratedCompanyRef.current = scopeKey;
 
-    void realErpDataStore
-      .getRecords<StoredHrInterviewBatch>('hr_interview_schedules', [], scopeKey)
-      .then((records) => {
-        if (Array.isArray(records) && records.length > 0) {
-          const latest = [...records].sort((a, b) =>
-            String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
-          )[0];
-          if (latest) {
-            setActiveBatchId(latest.id);
-            const normalized = normalizeStoredBatchToStages(latest);
-            setStages(normalized.stages);
-            setActiveStageId(normalized.activeStageId);
-            return;
-          }
-        }
-        const freshStage = createInitialInterviewStage();
-        setStages([freshStage]);
-        setActiveStageId(freshStage.id);
-      });
-  }, [companyId]);
+    void loadInterviewQuestionTemplates(scopeKey).then((tpls) => {
+      setEvalTemplates(tpls);
+    });
+
+    void reloadSavedBatchesList(scopeKey).then((sorted) => {
+      if (sorted.length > 0) {
+        const latest = sorted[0];
+        setActiveBatchId(latest.id);
+        const normalized = normalizeStoredBatchToStages(latest);
+        setStages(normalized.stages);
+        setActiveStageId(normalized.activeStageId);
+        return;
+      }
+      const freshStage = createInitialInterviewStage();
+      setStages([freshStage]);
+      setActiveStageId(freshStage.id);
+    });
+  }, [companyId, reloadSavedBatchesList]);
 
   const persistStagesState = useCallback(
-    async (nextStages: HrInterviewStage[], nextActiveStageId?: string) => {
+    async (
+      nextStages: HrInterviewStage[],
+      nextActiveStageId?: string,
+      explicitBatchId?: string,
+      customBatchTitle?: string
+    ) => {
       const scopeKey = companyId || 'SAF';
       const nowIso = new Date().toISOString();
       const computedStages = nextStages.map((st) => ({
@@ -230,28 +321,33 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
             ? activeStageId
             : primaryStage.id;
 
-      const batchId = activeBatchId || `HR-INTV-BATCH-${scopeKey}`;
-      if (!activeBatchId) setActiveBatchId(batchId);
-
-      const payload: StoredHrInterviewBatch = {
-        id: batchId,
-        company_id: scopeKey,
-        title: `مسار معاينات ${primaryStage.config.interviewDate} (${computedStages.length} مراحل)`,
-        fileName: primaryStage.fileName || '',
-        config: primaryStage.config,
-        candidates: primaryStage.candidates,
-        stages: computedStages,
-        activeStageId: effectiveActiveId,
-        updated_at: nowIso,
-        created_at: nowIso,
-      };
+      const batchId = explicitBatchId || activeBatchId || `HR-INTV-BATCH-${scopeKey}`;
+      if (batchId !== activeBatchId) setActiveBatchId(batchId);
 
       const existing = await realErpDataStore.getRecords<StoredHrInterviewBatch>(
         'hr_interview_schedules',
         [],
         scopeKey
       );
-      if (existing.some((r) => r.id === batchId)) {
+      const prevRecord = existing.find((r) => r.id === batchId);
+
+      const payload: StoredHrInterviewBatch = {
+        id: batchId,
+        company_id: scopeKey,
+        title:
+          customBatchTitle ||
+          prevRecord?.title ||
+          `قائمة معاينات ${primaryStage.fileName || primaryStage.config.interviewDate} (${primaryStage.candidates.length} مرشح)`,
+        fileName: primaryStage.fileName || '',
+        config: primaryStage.config,
+        candidates: primaryStage.candidates,
+        stages: computedStages,
+        activeStageId: effectiveActiveId,
+        updated_at: nowIso,
+        created_at: prevRecord?.created_at || nowIso,
+      };
+
+      if (prevRecord) {
         await realErpDataStore.updateRecord<StoredHrInterviewBatch>(
           'hr_interview_schedules',
           batchId,
@@ -264,31 +360,138 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
           payload
         );
       }
+      await reloadSavedBatchesList(scopeKey);
     },
-    [companyId, activeBatchId, activeStageId]
+    [companyId, activeBatchId, activeStageId, reloadSavedBatchesList]
   );
 
+  // ─── Undo / Redo Snapshot Helpers ──────────────────────────────────────────
+
+  const recordUndoSnapshot = useCallback(
+    (labelAr: string, snapshotStages: HrInterviewStage[], snapshotStageId: string) => {
+      const clonedStages = JSON.parse(JSON.stringify(snapshotStages)) as HrInterviewStage[];
+      setUndoStack((prev) => [
+        ...prev.slice(-(MAX_UNDO_HISTORY - 1)),
+        { labelAr, stages: clonedStages, activeStageId: snapshotStageId },
+      ]);
+      setRedoStack([]);
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prevUndo) => {
+      if (prevUndo.length === 0) return prevUndo;
+      const lastSnap = prevUndo[prevUndo.length - 1];
+      const remainingUndo = prevUndo.slice(0, -1);
+
+      setStages((currentStages) => {
+        setRedoStack((prevRedo) => [
+          ...prevRedo.slice(-(MAX_UNDO_HISTORY - 1)),
+          {
+            labelAr: lastSnap.labelAr,
+            stages: JSON.parse(JSON.stringify(currentStages)) as HrInterviewStage[],
+            activeStageId: activeStage.id,
+          },
+        ]);
+        return lastSnap.stages;
+      });
+      setActiveStageId(lastSnap.activeStageId);
+      void persistStagesState(lastSnap.stages, lastSnap.activeStageId);
+      addNotification({
+        type: 'info',
+        title: 'تم التراجع عن آخر إجراء بنجاح',
+        message: `تمت استعادة الحالة السابقة قبل: (${lastSnap.labelAr}).`,
+      });
+      return remainingUndo;
+    });
+  }, [activeStage.id, persistStagesState, addNotification]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prevRedo) => {
+      if (prevRedo.length === 0) return prevRedo;
+      const nextSnap = prevRedo[prevRedo.length - 1];
+      const remainingRedo = prevRedo.slice(0, -1);
+
+      setStages((currentStages) => {
+        setUndoStack((prevUndo) => [
+          ...prevUndo.slice(-(MAX_UNDO_HISTORY - 1)),
+          {
+            labelAr: nextSnap.labelAr,
+            stages: JSON.parse(JSON.stringify(currentStages)) as HrInterviewStage[],
+            activeStageId: activeStage.id,
+          },
+        ]);
+        return nextSnap.stages;
+      });
+      setActiveStageId(nextSnap.activeStageId);
+      void persistStagesState(nextSnap.stages, nextSnap.activeStageId);
+      addNotification({
+        type: 'info',
+        title: 'تمت إعادة تطبيق الإجراء',
+        message: `تمت إعادة تطبيق: (${nextSnap.labelAr}).`,
+      });
+      return remainingRedo;
+    });
+  }, [activeStage.id, persistStagesState, addNotification]);
+
+  // Keyboard shortcut Ctrl+Z / Ctrl+Y when not typing in an input/textarea
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        if (redoStack.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undoStack.length, redoStack.length, handleUndo, handleRedo]);
+
   const mutateActiveStage = useCallback(
-    (updater: (current: HrInterviewStage) => HrInterviewStage) => {
+    (updater: (current: HrInterviewStage) => HrInterviewStage, actionLabelAr = 'تحديث القائمة') => {
       setStages((prev) => {
         const currentId =
           prev.some((s) => s.id === activeStageId) ? activeStageId : prev[0]?.id;
+        recordUndoSnapshot(actionLabelAr, prev, currentId);
         const next = prev.map((st) => (st.id === currentId ? updater(st) : st));
         void persistStagesState(next, currentId);
         return next;
       });
     },
-    [activeStageId, persistStagesState]
+    [activeStageId, persistStagesState, recordUndoSnapshot]
   );
 
   const updateConfigField = <K extends keyof HrInterviewScheduleConfig>(
     key: K,
     value: HrInterviewScheduleConfig[K]
   ) => {
-    mutateActiveStage((st) => ({
-      ...st,
-      config: { ...st.config, [key]: value },
-    }));
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        config: { ...st.config, [key]: value },
+      }),
+      'تعديل إعدادات وقت المرحلة'
+    );
   };
 
   const handleSessionEndTimeChange = (newEndTime24: string) => {
@@ -301,52 +504,235 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     updateConfigField('totalDurationMinutes', diff);
   };
 
-  // ─── File Upload & Parsing ─────────────────────────────────────────────────
+  // ─── Saved Lists Switching, Creating & Merging ─────────────────────────────
 
-  const processFileUpload = async (file: File) => {
-    try {
-      const preview = await parseInterviewSpreadsheetFile(file);
-      if (preview.rawRows.length === 0) {
+  const handleSwitchSavedBatch = (batchId: string) => {
+    const found = savedBatches.find((b) => b.id === batchId);
+    if (!found) return;
+    setActiveBatchId(found.id);
+    const normalized = normalizeStoredBatchToStages(found);
+    setStages(normalized.stages);
+    setActiveStageId(normalized.activeStageId);
+    setSelectedRowIds(new Set());
+    setSheetFilter('ALL');
+    setUndoStack([]);
+    setRedoStack([]);
+  };
+
+  const handleCreateNewSavedBatch = async (initialStage?: HrInterviewStage, customTitle?: string) => {
+    const scopeKey = companyId || 'SAF';
+    const newBatchId = `HR-INTV-BATCH-${scopeKey}-${Date.now()}`;
+    const stageToUse = initialStage || createInitialInterviewStage();
+    setActiveBatchId(newBatchId);
+    setStages([stageToUse]);
+    setActiveStageId(stageToUse.id);
+    setSelectedRowIds(new Set());
+    setSheetFilter('ALL');
+    setUndoStack([]);
+    setRedoStack([]);
+    await persistStagesState(
+      [stageToUse],
+      stageToUse.id,
+      newBatchId,
+      customTitle || `قائمة معاينات جديدة (${new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' })})`
+    );
+    addNotification({
+      type: 'success',
+      title: 'تم إنشاء قائمة معاينات مستقلة جديدة',
+      message: 'يمكنك الآن رفع شيتات خاصة بهذه القائمة أو دمجها مع أي قائمة أخرى متى شئت.',
+    });
+  };
+
+  const handleMergeSavedBatchIntoCurrent = () => {
+    if (!mergeSourceBatchId || mergeSourceBatchId === activeBatchId) return;
+    const sourceBatch = savedBatches.find((b) => b.id === mergeSourceBatchId);
+    if (!sourceBatch) return;
+    const sourceNormalized = normalizeStoredBatchToStages(sourceBatch);
+    const sourceRows = sourceNormalized.stages[0]?.candidates || sourceBatch.candidates || [];
+    if (sourceRows.length === 0) {
+      addNotification({
+        type: 'warning',
+        title: 'القائمة المختارة فارغة',
+        message: 'لا يوجد مرشحون في القائمة المختارة لدمجهم.',
+      });
+      return;
+    }
+
+    const taggedIncoming = sourceRows.map((r) => ({
+      ...r,
+      id: `INTV-MRG-${Date.now()}-${cryptoRandomInt(100, 999)}-${r.orderIndex}`,
+      sourceSheetName: r.sourceSheetName || sourceBatch.title || sourceBatch.fileName || 'قائمة مدمجة',
+    }));
+
+    const { merged, addedCount, updatedDuplicatesCount } = mergeCandidateListsDeduplicated(
+      rawCandidates,
+      taggedIncoming,
+      deduplicateOnAppend
+    );
+
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        fileName: st.fileName
+          ? `${st.fileName} + ${sourceBatch.fileName || sourceBatch.title}`
+          : sourceBatch.fileName || sourceBatch.title,
+        candidates: merged,
+      }),
+      `دمج قائمة (${sourceBatch.title})`
+    );
+    setMergeSourceBatchId('');
+
+    addNotification({
+      type: 'success',
+      title: 'تم دمج القائمة بنجاح مع القائمة الحالية',
+      message: `تمت إضافة ${addedCount} مرشح جديد${updatedDuplicatesCount > 0 ? ` وتحديث بيانات ${updatedDuplicatesCount} مرشح مكرر` : ''} وإعادة جدولة الأوقات.`,
+    });
+  };
+
+  // ─── Multi-Sheet & Multi-File Upload + Append/Replace/New-Batch ────────────
+
+  const commitImportedSheets = useCallback(
+    async (sheetsToImport: DetectedWorkbookSheetPreview[], modeOverride?: SheetImportMode) => {
+      if (sheetsToImport.length === 0) return;
+      const effectiveMode: SheetImportMode =
+        modeOverride || (rawCandidates.length === 0 && importMode === 'append' ? 'replace' : importMode);
+
+      const firstSheet = sheetsToImport[0];
+      setSheetPreview(firstSheet);
+      setCustomMapping(firstSheet.columnMapping);
+
+      const allImportedRows: HrInterviewCandidateRow[] = [];
+      for (const sh of sheetsToImport) {
+        const sheetLabel =
+          sh.sheetName && sh.sheetName !== sh.fileName
+            ? `${sh.fileName} — ${sh.sheetName}`
+            : sh.fileName;
+        const rows = buildCandidatesFromSheetPreview(sh, config, sh.columnMapping, sheetLabel);
+        allImportedRows.push(...rows);
+      }
+
+      if (allImportedRows.length === 0) {
         addNotification({
           type: 'warning',
-          title: 'الملف فارغ أو غير مدعوم',
-          message: 'لم يتم العثور على صفوف بيانات داخل الملف المرفوع. تأكد من وجود بيانات المرشحين.',
+          title: 'لا توجد صفوف مرشحين صالحة',
+          message: 'تأكد من احتواء الشيتات المختارة على أسماء المرشحين وبياناتهم.',
         });
         return;
       }
 
-      setSheetPreview(preview);
-      setCustomMapping(preview.columnMapping);
+      const sourceSummaryLabel =
+        sheetsToImport.length === 1
+          ? `${firstSheet.fileName}${firstSheet.sheetName && firstSheet.sheetName !== firstSheet.fileName ? ` (${firstSheet.sheetName})` : ''}`
+          : `${sheetsToImport.length} شيتات (${firstSheet.fileName})`;
 
-      const imported = buildCandidatesFromSheetPreview(preview, config, preview.columnMapping);
-      mutateActiveStage((st) => ({
-        ...st,
-        fileName: file.name,
-        candidates: imported,
-      }));
+      if (effectiveMode === 'new_batch') {
+        const freshStage = createInitialInterviewStage({
+          ...config,
+        });
+        freshStage.fileName = sourceSummaryLabel;
+        freshStage.candidates = scheduleInterviewsByTotalDuration(allImportedRows, freshStage.config).candidates;
+        await handleCreateNewSavedBatch(
+          freshStage,
+          `قائمة ${sourceSummaryLabel} (${allImportedRows.length} مرشح)`
+        );
+        return;
+      }
 
-      const recomputed = scheduleInterviewsByTotalDuration(imported, config);
-      addNotification({
-        type: 'success',
-        title: 'تم رفع جدول المعاينات وتنسيق الأوقات تلقائياً',
-        message: `تم استيراد ${imported.length} مرشح في (${activeStage.stageNameAr}) وتوزيعهم على إجمالي (${config.totalDurationMinutes} دقيقة) بمعدل ~${recomputed.averageSlotMinutes} دقيقة لكل معاينة.`,
-      });
+      if (effectiveMode === 'append' && rawCandidates.length > 0) {
+        const { merged, addedCount, updatedDuplicatesCount } = mergeCandidateListsDeduplicated(
+          rawCandidates,
+          allImportedRows,
+          deduplicateOnAppend
+        );
+        mutateActiveStage(
+          (st) => ({
+            ...st,
+            fileName: st.fileName ? `${st.fileName} + ${sourceSummaryLabel}` : sourceSummaryLabel,
+            candidates: merged,
+          }),
+          `إضافة ${sheetsToImport.length} شيت إلى القائمة`
+        );
+        addNotification({
+          type: 'success',
+          title: 'تم إلحاق الشيتات بالقائمة الحالية وتنسيق الأوقات',
+          message: `تم دمج ${addedCount} مرشح جديد من (${sheetsToImport.length} شيت)${updatedDuplicatesCount > 0 ? ` وتحديث ${updatedDuplicatesCount} مكرر` : ''} — الإجمالي الآن ${merged.length} مرشح.`,
+        });
+      } else {
+        mutateActiveStage(
+          (st) => ({
+            ...st,
+            fileName: sourceSummaryLabel,
+            candidates: allImportedRows,
+          }),
+          `استيراد ${sourceSummaryLabel}`
+        );
+        const recomputed = scheduleInterviewsByTotalDuration(allImportedRows, config);
+        addNotification({
+          type: 'success',
+          title: 'تم رفع الشيتات وتنسيق أوقات القدوم تلقائياً',
+          message: `تم استيراد ${allImportedRows.length} مرشح من (${sheetsToImport.length} شيت) بمعدل ~${recomputed.averageSlotMinutes} دقيقة لكل معاينة.`,
+        });
+      }
+    },
+    [
+      rawCandidates,
+      importMode,
+      config,
+      deduplicateOnAppend,
+      mutateActiveStage,
+      addNotification,
+    ]
+  );
+
+  const processMultipleFilesUpload = async (files: File[]) => {
+    if (!files || files.length === 0) return;
+    try {
+      const gatheredSheets: DetectedWorkbookSheetPreview[] = [];
+      for (const file of files) {
+        const fileSheets = await parseInterviewWorkbookAllSheets(file);
+        fileSheets.forEach((sh) => {
+          if (sh.rowCount > 0) {
+            gatheredSheets.push(sh);
+          }
+        });
+      }
+
+      if (gatheredSheets.length === 0) {
+        addNotification({
+          type: 'warning',
+          title: 'الملفات المرفوعة فارغة أو غير مدعومة',
+          message: 'لم يتم العثور على صفوف مرشحين داخل الشيتات المرفوعة.',
+        });
+        return;
+      }
+
+      // If multiple worksheets exist across the workbook(s), let HR pick all or specific sheets
+      if (gatheredSheets.length > 1) {
+        const allKeys = new Set(
+          gatheredSheets.map((sh, idx) => `${sh.fileName}::${sh.sheetName}::${idx}`)
+        );
+        setPendingWorkbookSheets(gatheredSheets);
+        setSelectedPendingSheetKeys(allKeys);
+        return;
+      }
+
+      await commitImportedSheets(gatheredSheets);
     } catch (err) {
       addNotification({
         type: 'error',
-        title: 'تعذر قراءة ملف الجدول',
+        title: 'تعذر قراءة ملفات الجدول',
         message:
           err instanceof Error
             ? err.message
-            : 'تأكد من أن الملف بصيغة Excel (.xlsx / .xls) أو CSV صالحة.',
+            : 'تأكد من أن الملفات بصيغة Excel (.xlsx / .xls) أو CSV صالحة.',
       });
     }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      void processFileUpload(file);
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length > 0) {
+      void processMultipleFilesUpload(files);
     }
     if (e.target) {
       e.target.value = '';
@@ -356,16 +742,16 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
   const handleDropFile = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDraggingFile(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      void processFileUpload(file);
+    const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (files.length > 0) {
+      void processMultipleFilesUpload(files);
     }
   };
 
   const handleApplyRemappedColumns = () => {
     if (!sheetPreview) return;
     const rebuilt = buildCandidatesFromSheetPreview(sheetPreview, config, customMapping);
-    mutateActiveStage((st) => ({ ...st, candidates: rebuilt }));
+    mutateActiveStage((st) => ({ ...st, candidates: rebuilt }), 'تحديث ربط أعمدة الجدول');
     setShowColumnMapper(false);
     addNotification({
       type: 'success',
@@ -385,20 +771,36 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
       });
       return;
     }
-    const imported = buildCandidatesFromSheetPreview(preview, config, preview.columnMapping);
+    const imported = buildCandidatesFromSheetPreview(
+      preview,
+      config,
+      preview.columnMapping,
+      'لصق مباشر من Excel'
+    );
     setSheetPreview(preview);
     setCustomMapping(preview.columnMapping);
-    mutateActiveStage((st) => ({
-      ...st,
-      fileName: st.fileName || 'جدول_ملصق_مباشر',
-      candidates: [...st.candidates, ...imported],
-    }));
+
+    const shouldReplace = importMode === 'replace' || rawCandidates.length === 0;
+    const nextCandidates = shouldReplace
+      ? imported
+      : mergeCandidateListsDeduplicated(rawCandidates, imported, deduplicateOnAppend).merged;
+
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        fileName: st.fileName || 'جدول_ملصق_مباشر',
+        candidates: nextCandidates,
+      }),
+      shouldReplace ? 'لصق جدول مرشحين' : 'إلحاق صفوف ملصقة بالقائمة'
+    );
     setPasteRawText('');
     setShowPasteModal(false);
     addNotification({
       type: 'success',
-      title: 'تم إدراج الصفوف الملصقة وتنسيق مواعيدهم',
-      message: `تمت إضافة ${imported.length} مرشح إلى (${activeStage.stageNameAr}) وتوزيع الزمن عليهم.`,
+      title: shouldReplace
+        ? 'تم استيراد الصفوف الملصقة وتنسيق مواعيدهم'
+        : 'تم إلحاق الصفوف الملصقة بالقائمة الحالية',
+      message: `تمت معالجة ${imported.length} مرشح في (${activeStage.stageNameAr}) وتوزيع الزمن عليهم.`,
     });
   };
 
@@ -419,6 +821,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
       location: manualLocation.trim() || config.defaultLocation,
       interviewer: config.defaultInterviewer,
       notes: manualNotes.trim(),
+      sourceSheetName: 'إضافة يدوية',
       included: true,
       qualificationStatus: 'pending',
       slotDurationMinutes: 15,
@@ -433,10 +836,13 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
       emailStatus: 'idle',
     };
 
-    mutateActiveStage((st) => ({
-      ...st,
-      candidates: [...st.candidates, newCandidate],
-    }));
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: [...st.candidates, newCandidate],
+      }),
+      `إضافة المرشح (${newCandidate.candidateName})`
+    );
 
     setManualName('');
     setManualPhone('');
@@ -510,6 +916,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
       return;
     }
 
+    recordUndoSnapshot('إنشاء مرحلة المتأهلين التالية', stages, activeStage.id);
     const nextStageNumber = stages.length + 1;
     const { newStage, updatedSourceStage, promotedCount } = createNextStageFromQualified(
       activeStage,
@@ -537,6 +944,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     setStages(nextStages);
     setActiveStageId(newStage.id);
     setQualificationFilter('ALL');
+    setSelectedRowIds(new Set());
     setShowPromoteStageModal(false);
     void persistStagesState(nextStages, newStage.id);
 
@@ -549,6 +957,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
 
   const handleDeleteStage = (stageIdToRemove: string) => {
     if (stages.length <= 1) return;
+    recordUndoSnapshot('حذف مرحلة من المسار', stages, activeStage.id);
     const remaining = stages
       .filter((s) => s.id !== stageIdToRemove)
       .map((s, idx) => ({ ...s, stageNumber: idx + 1 }));
@@ -562,7 +971,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     addNotification({
       type: 'info',
       title: 'تم حذف المرحلة من المسار',
-      message: 'تم تحديث تسلسل مراحل المعاينة بنجاح.',
+      message: 'تم تحديث تسلسل مراحل المعاينة بنجاح (يمكنك التراجع بزر تراجع).',
     });
   };
 
@@ -570,42 +979,26 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     const clean = editingStageTitleDraft.trim();
     setEditingStageTitleId(null);
     if (!clean) return;
+    recordUndoSnapshot('تعديل مسمى المرحلة', stages, activeStage.id);
     const next = stages.map((s) => (s.id === stageId ? { ...s, stageNameAr: clean } : s));
     setStages(next);
     void persistStagesState(next, activeStageId);
   };
 
-  const handleBulkQualifyVisible = (status: InterviewQualificationStatus) => {
-    const targetIds = new Set(
-      visibleCandidates.filter((c) => c.included !== false).map((c) => c.id)
+  // ─── Candidate Row Mutations, Selection & Delivery Status Controls ─────────
+
+  const updateCandidateRow = (
+    id: string,
+    patch: Partial<HrInterviewCandidateRow>,
+    actionLabelAr = 'تعديل بيانات مرشح'
+  ) => {
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: st.candidates.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+      }),
+      actionLabelAr
     );
-    if (targetIds.size === 0) return;
-    mutateActiveStage((st) => ({
-      ...st,
-      candidates: st.candidates.map((c) =>
-        targetIds.has(c.id) ? { ...c, qualificationStatus: status } : c
-      ),
-    }));
-    addNotification({
-      type: 'success',
-      title:
-        status === 'qualified'
-          ? 'تم تأهيل المرشحين المعروضين'
-          : 'تمت إعادة ضبط حالة التقييم',
-      message:
-        status === 'qualified'
-          ? `تم وضع علامة (متأهل ✓) على ${targetIds.size} مرشح — اضغط على زر إنشاء قسم المتأهلين للمرحلة التالية.`
-          : `تم تحديث حالة ${targetIds.size} مرشح.`,
-    });
-  };
-
-  // ─── Candidate Row Mutations ───────────────────────────────────────────────
-
-  const updateCandidateRow = (id: string, patch: Partial<HrInterviewCandidateRow>) => {
-    mutateActiveStage((st) => ({
-      ...st,
-      candidates: st.candidates.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-    }));
   };
 
   const moveCandidateRow = (index: number, direction: -1 | 1) => {
@@ -614,25 +1007,56 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     const copy = [...rawCandidates];
     const [moved] = copy.splice(index, 1);
     copy.splice(targetIdx, 0, moved);
-    mutateActiveStage((st) => ({ ...st, candidates: copy }));
+    mutateActiveStage((st) => ({ ...st, candidates: copy }), 'تغيير ترتيب موعد مرشح');
   };
 
   const removeCandidateRow = (id: string) => {
-    mutateActiveStage((st) => ({
-      ...st,
-      candidates: st.candidates.filter((r) => r.id !== id),
-    }));
+    const target = rawCandidates.find((r) => r.id === id);
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: st.candidates.filter((r) => r.id !== id),
+      }),
+      `حذف المرشح (${target?.candidateName || ''})`
+    );
+    setSelectedRowIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const copy = new Set(prev);
+      copy.delete(id);
+      return copy;
+    });
+  };
+
+  const handleRemoveSelectedCandidates = () => {
+    if (selectedRowIds.size === 0) return;
+    const count = selectedRowIds.size;
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: st.candidates.filter((r) => !selectedRowIds.has(r.id)),
+      }),
+      `حذف ${count} مرشح محدد`
+    );
+    setSelectedRowIds(new Set());
+    addNotification({
+      type: 'info',
+      title: 'تم حذف المرشحين المحددين',
+      message: `تمت إزالة ${count} مرشح وإعادة احتساب أوقات المعاينة تلقائياً (متاح التراجع).`,
+    });
   };
 
   const applyDefaultVenueToAll = () => {
-    mutateActiveStage((st) => ({
-      ...st,
-      candidates: st.candidates.map((r) => ({
-        ...r,
-        location: st.config.defaultLocation,
-        interviewer: st.config.defaultInterviewer,
-      })),
-    }));
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: st.candidates.map((r) => ({
+          ...r,
+          location: st.config.defaultLocation,
+          interviewer: st.config.defaultInterviewer,
+        })),
+      }),
+      'تعميم المقر واللجنة للكل'
+    );
     addNotification({
       type: 'success',
       title: 'تم تعميم مقر المعاينة واللجنة',
@@ -641,10 +1065,13 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
   };
 
   const clearCustomDurations = () => {
-    mutateActiveStage((st) => ({
-      ...st,
-      candidates: st.candidates.map((r) => ({ ...r, customDurationMinutes: undefined })),
-    }));
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: st.candidates.map((r) => ({ ...r, customDurationMinutes: undefined })),
+      }),
+      'مساواة مدد المعاينات'
+    );
     addNotification({
       type: 'info',
       title: 'تمت مساواة مدد المعاينات تلقائياً',
@@ -652,10 +1079,113 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     });
   };
 
+  // Mark "Sent to All" or "Sent to Selected" or Reset Sent Status
+  const handleMarkDeliveryStatus = (
+    scope: 'all' | 'selected',
+    targetStatus: 'sent' | 'idle'
+  ) => {
+    const nowTime = new Date().toLocaleTimeString('ar-SA', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const targetSet =
+      scope === 'selected'
+        ? selectedRowIds
+        : new Set(scheduledCandidates.filter((c) => c.included !== false).map((c) => c.id));
+
+    if (targetSet.size === 0) {
+      addNotification({
+        type: 'warning',
+        title: 'لا يوجد مرشحون محددون',
+        message: 'حدد مرشحاً واحداً على الأقل من الجدول أو استخدم زر الكل.',
+      });
+      return;
+    }
+
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: st.candidates.map((c) =>
+          targetSet.has(c.id)
+            ? {
+                ...c,
+                whatsappStatus: targetStatus,
+                emailStatus: targetStatus,
+                whatsappSentAt: targetStatus === 'sent' ? nowTime : undefined,
+                emailSentAt: targetStatus === 'sent' ? nowTime : undefined,
+              }
+            : c
+        ),
+      }),
+      targetStatus === 'sent'
+        ? `تحديد تم الإرسال (${targetSet.size} مرشح)`
+        : `إعادة ضبط حالة الإرسال (${targetSet.size} مرشح)`
+    );
+
+    addNotification({
+      type: 'success',
+      title:
+        targetStatus === 'sent'
+          ? scope === 'all'
+            ? 'تم اعتماد حالة (تم الإرسال للكل ✓)'
+            : `تم اعتماد حالة (تم الإرسال لـ ${targetSet.size} مرشح محدد ✓)`
+          : 'تمت إعادة ضبط حالة الإرسال إلى بانتظار الإرسال',
+      message:
+        targetStatus === 'sent'
+          ? 'يمكنك فلترة من تم الإرسال لهم أو من لم يُرسل لهم بعد عبر شريط الفلاتر.'
+          : 'يمكنك التراجع عن هذا الإجراء في أي لحظة عبر زر (تراجع).',
+    });
+  };
+
+  // Bind Matched CVs to Candidates
+  const handleConfirmBulkCvBindings = (
+    bindings: Array<{ candidateId: string; cvItem: MatchedCvUploadItem }>
+  ) => {
+    if (bindings.length === 0) return;
+    const byCandId = new Map(bindings.map((b) => [b.candidateId, b.cvItem]));
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: st.candidates.map((c) => {
+          const matched = byCandId.get(c.id);
+          if (!matched) return c;
+          return {
+            ...c,
+            cvStorageId: matched.cvStorageId,
+            cvFileName: matched.fileName,
+            cvMimeType: matched.mimeType,
+            cvFileSize: matched.fileSize,
+            cvMatchConfidence: matched.confidence,
+            cvMatchReasonAr: matched.matchReasonAr,
+            cvExtractedSummary: matched.extractedSummary,
+          };
+        }),
+      }),
+      `ربط ${bindings.length} سيرة ذاتية بالمرشحين`
+    );
+    setShowBulkCvModal(false);
+    addNotification({
+      type: 'success',
+      title: 'تمت مطابقة وربط السير الذاتية (CVs) بالمرشحين',
+      message: `تم ربط ${bindings.length} سيرة ذاتية بنجاح — اضغط على زر (CV) أو (العين السحرية) أمام أي مرشح لمعاينتها وتقييمه.`,
+    });
+  };
+
+  const handleSaveEvaluationTemplate = async (updated: InterviewEvaluationTemplate) => {
+    await saveInterviewQuestionTemplate(companyId || 'SAF', updated);
+    const refreshed = await loadInterviewQuestionTemplates(companyId || 'SAF');
+    setEvalTemplates(refreshed);
+    addNotification({
+      type: 'success',
+      title: 'تم حفظ قالب الأسئلة والتقييم بنجاح',
+      message: `تم تحديث (${updated.titleAr}) بـ ${updated.questions.length} سؤال لاعتماده في تقييم المرشحين.`,
+    });
+  };
+
   // ─── Single & Dual Channel Notification Dispatchers ────────────────────────
 
   const handleSendWhatsAppSingle = async (candidate: HrInterviewCandidateRow) => {
-    updateCandidateRow(candidate.id, { whatsappStatus: 'sending' });
+    updateCandidateRow(candidate.id, { whatsappStatus: 'sending' }, 'إرسال واتساب لمرشح');
     const res = await dispatchCandidateWhatsAppInvite({
       candidate,
       config,
@@ -671,17 +1201,21 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         hour: '2-digit',
         minute: '2-digit',
       });
-      updateCandidateRow(candidate.id, {
-        whatsappStatus: res.mode === 'cloud_api' ? 'sent' : 'opened',
-        whatsappSentAt: nowTime,
-      });
+      updateCandidateRow(
+        candidate.id,
+        {
+          whatsappStatus: res.mode === 'cloud_api' ? 'sent' : 'opened',
+          whatsappSentAt: nowTime,
+        },
+        'تأكيد إرسال واتساب'
+      );
       addNotification({
         type: 'success',
         title: 'تم إرسال رسالة الواتساب بزمن القدوم الدقيق',
         message: `[${activeStage.stageNameAr}] أُرسل إشعار القدوم إلى (${candidate.candidateName}) الساعة (${candidate.exactArrivalTimeAr}).`,
       });
     } else {
-      updateCandidateRow(candidate.id, { whatsappStatus: 'failed' });
+      updateCandidateRow(candidate.id, { whatsappStatus: 'failed' }, 'فشل إرسال واتساب');
       addNotification({
         type: 'warning',
         title: 'تعذر إرسال رسالة الواتساب',
@@ -694,7 +1228,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     candidate: HrInterviewCandidateRow,
     openFallback = true
   ) => {
-    updateCandidateRow(candidate.id, { emailStatus: 'sending' });
+    updateCandidateRow(candidate.id, { emailStatus: 'sending' }, 'إرسال بريد لمرشح');
     const res = await dispatchCandidateEmailInvite({
       candidate,
       config,
@@ -710,11 +1244,15 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         hour: '2-digit',
         minute: '2-digit',
       });
-      updateCandidateRow(candidate.id, {
-        emailStatus: res.deliveredDirect ? 'sent' : 'opened',
-        emailSentAt: nowTime,
-        emailReferenceNo: res.referenceNo,
-      });
+      updateCandidateRow(
+        candidate.id,
+        {
+          emailStatus: res.deliveredDirect ? 'sent' : 'opened',
+          emailSentAt: nowTime,
+          emailReferenceNo: res.referenceNo,
+        },
+        'تأكيد إرسال البريد'
+      );
       addNotification({
         type: 'success',
         title: res.deliveredDirect
@@ -724,7 +1262,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
       });
       return true;
     } else {
-      updateCandidateRow(candidate.id, { emailStatus: 'failed' });
+      updateCandidateRow(candidate.id, { emailStatus: 'failed' }, 'فشل إرسال البريد');
       addNotification({
         type: 'warning',
         title: 'تعذر إرسال البريد الإلكتروني',
@@ -741,18 +1279,23 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     ]);
   };
 
-  const handleBulkSendAllEmails = async () => {
-    const eligible = scheduledCandidates.filter(
-      (c) =>
-        c.included !== false &&
-        c.email &&
-        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email.trim())
+  const handleBulkSendEmails = async (scope: 'all' | 'selected' = 'all') => {
+    const basePool =
+      scope === 'selected'
+        ? scheduledCandidates.filter((c) => selectedRowIds.has(c.id) && c.included !== false)
+        : scheduledCandidates.filter((c) => c.included !== false);
+
+    const eligible = basePool.filter(
+      (c) => c.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email.trim())
     );
     if (eligible.length === 0) {
       addNotification({
         type: 'warning',
         title: 'لا توجد عناوين بريد إلكتروني صالحة',
-        message: 'يرجى التأكد من وجود بريد إلكتروني صالح للمرشحين المشمولين في هذه المرحلة.',
+        message:
+          scope === 'selected'
+            ? 'المرشحون المحددون لا يملكون عناوين بريد إلكتروني صالحة.'
+            : 'يرجى التأكد من وجود بريد إلكتروني صالح للمرشحين المشمولين في هذه المرحلة.',
       });
       return;
     }
@@ -769,7 +1312,10 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
       if (sentCount > 0) {
         addNotification({
           type: 'success',
-          title: `اكتمل إرسال البريد لمرشحي (${activeStage.stageNameAr})`,
+          title:
+            scope === 'selected'
+              ? `اكتمل إرسال البريد للمحددين (${sentCount})`
+              : `اكتمل إرسال البريد لمرشحي (${activeStage.stageNameAr})`,
           message: `تم إرسال إشعار زمن القدوم الدقيق إلى ${sentCount} من أصل ${eligible.length} مرشح.`,
         });
       } else {
@@ -777,7 +1323,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
           type: 'info',
           title: 'استخدم المُرسل التتابعي عند عدم تفعيل بوابة SMTP الصامتة',
           message:
-            'بوابة البريد الصامتة غير مفعلة حالياً؛ يمكنك الضغط على زر (إرسال جماعي متتابع) لإرسال البريد والواتساب لكل مرشح بنقرة واحدة.',
+            'بوابة البريد الصامتة غير مفعلة حالياً؛ يمكنك الضغط على زر (إرسال متتابع) لإرسال البريد والواتساب لكل مرشح بنقرة واحدة.',
         });
       }
     } finally {
@@ -785,12 +1331,22 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     }
   };
 
-  // ─── Derived Lists & Stats ─────────────────────────────────────────────────
+  // ─── Derived Lists, Multi-Facet Filters & Stats ────────────────────────────
 
   const includedCandidates = useMemo(
     () => scheduledCandidates.filter((c) => c.included !== false),
     [scheduledCandidates]
   );
+
+  const distinctSourceSheets = useMemo(() => {
+    const set = new Set<string>();
+    scheduledCandidates.forEach((c) => {
+      if (c.sourceSheetName && c.sourceSheetName.trim()) {
+        set.add(c.sourceSheetName.trim());
+      }
+    });
+    return Array.from(set);
+  }, [scheduledCandidates]);
 
   const visibleCandidates = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -799,6 +1355,33 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         const qStat = c.qualificationStatus || 'pending';
         if (qStat !== qualificationFilter) return false;
       }
+
+      if (deliveryFilter !== 'ALL') {
+        const waDone = c.whatsappStatus === 'sent' || c.whatsappStatus === 'opened';
+        const emDone = c.emailStatus === 'sent' || c.emailStatus === 'opened';
+        const anyFailed = c.whatsappStatus === 'failed' || c.emailStatus === 'failed';
+        if (deliveryFilter === 'SENT_ANY' && !waDone && !emDone) return false;
+        if (deliveryFilter === 'SENT_BOTH' && !(waDone && emDone)) return false;
+        if (deliveryFilter === 'NOT_SENT' && (waDone || emDone)) return false;
+        if (deliveryFilter === 'FAILED' && !anyFailed) return false;
+      }
+
+      if (cvFilter !== 'ALL') {
+        const hasCv = Boolean(c.cvStorageId || c.cvFileName);
+        if (cvFilter === 'WITH_CV' && !hasCv) return false;
+        if (cvFilter === 'WITHOUT_CV' && hasCv) return false;
+      }
+
+      if (evalFilter !== 'ALL') {
+        const isEvaluated = Boolean(c.evaluationCard || c.evaluationScore !== undefined);
+        if (evalFilter === 'EVALUATED' && !isEvaluated) return false;
+        if (evalFilter === 'NOT_EVALUATED' && isEvaluated) return false;
+      }
+
+      if (sheetFilter !== 'ALL') {
+        if ((c.sourceSheetName || '') !== sheetFilter) return false;
+      }
+
       if (!q) return true;
       return (
         c.candidateName.toLowerCase().includes(q) ||
@@ -806,15 +1389,107 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         c.email.toLowerCase().includes(q) ||
         c.jobTitle.toLowerCase().includes(q) ||
         c.department.toLowerCase().includes(q) ||
+        (c.nationality || '').toLowerCase().includes(q) ||
+        (c.sourceSheetName || '').toLowerCase().includes(q) ||
         c.exactArrivalTimeAr.includes(q)
       );
     });
-  }, [scheduledCandidates, searchFilter, qualificationFilter]);
+  }, [
+    scheduledCandidates,
+    searchFilter,
+    qualificationFilter,
+    deliveryFilter,
+    cvFilter,
+    evalFilter,
+    sheetFilter,
+  ]);
 
-  const previewTarget = useMemo(
-    () => scheduledCandidates.find((c) => c.id === previewCandidateId) || null,
-    [scheduledCandidates, previewCandidateId]
+  const handleBulkQualifyTarget = (
+    status: InterviewQualificationStatus,
+    scope: 'visible' | 'selected' = 'visible'
+  ) => {
+    const targetIds =
+      scope === 'selected' && selectedRowIds.size > 0
+        ? selectedRowIds
+        : new Set(visibleCandidates.filter((c) => c.included !== false).map((c) => c.id));
+    if (targetIds.size === 0) return;
+    mutateActiveStage(
+      (st) => ({
+        ...st,
+        candidates: st.candidates.map((c) =>
+          targetIds.has(c.id) ? { ...c, qualificationStatus: status } : c
+        ),
+      }),
+      `تحديث حالة التأهل لـ (${targetIds.size} مرشح)`
+    );
+    addNotification({
+      type: 'success',
+      title:
+        status === 'qualified'
+          ? 'تم تأهيل المرشحين بنجاح'
+          : 'تم تحديث حالة التقييم للمرشحين',
+      message:
+        status === 'qualified'
+          ? `تم وضع علامة (متأهل ✓) على ${targetIds.size} مرشح — اضغط على زر إنشاء قسم المتأهلين للمرحلة التالية.`
+          : `تم تحديث حالة ${targetIds.size} مرشح.`,
+    });
+  };
+
+  const selectedCandidatesList = useMemo(
+    () => scheduledCandidates.filter((c) => selectedRowIds.has(c.id) && c.included !== false),
+    [scheduledCandidates, selectedRowIds]
   );
+
+  const sequentialQueueCandidates = useMemo(
+    () =>
+      sequentialTargetMode === 'selected' && selectedCandidatesList.length > 0
+        ? selectedCandidatesList
+        : includedCandidates,
+    [sequentialTargetMode, selectedCandidatesList, includedCandidates]
+  );
+
+  const allVisibleSelected = useMemo(
+    () =>
+      visibleCandidates.length > 0 &&
+      visibleCandidates.every((c) => selectedRowIds.has(c.id)),
+    [visibleCandidates, selectedRowIds]
+  );
+
+  const toggleSelectAllVisible = () => {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        visibleCandidates.forEach((c) => next.delete(c.id));
+      } else {
+        visibleCandidates.forEach((c) => next.add(c.id));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const magicEyeCandidate = useMemo(
+    () =>
+      magicEyeState
+        ? scheduledCandidates.find((c) => c.id === magicEyeState.candidateId) || null
+        : null,
+    [scheduledCandidates, magicEyeState]
+  );
+
+  const cvAttachedCount = scheduledCandidates.filter(
+    (c) => Boolean(c.cvStorageId || c.cvFileName)
+  ).length;
+  const evaluatedCandidatesCount = scheduledCandidates.filter(
+    (c) => Boolean(c.evaluationCard)
+  ).length;
 
   const whatsappSentCount = includedCandidates.filter(
     (c) => c.whatsappStatus === 'sent' || c.whatsappStatus === 'opened'
@@ -860,19 +1535,67 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
               </span>
             </div>
             <p className="text-xs text-[#707070] m-0 mt-1">
-              ارفع جدول المعاينة، ونسّق أوقات القدوم بناءً على إجمالي الزمن، ثم رشّح المتأهلين بنقرة واحدة إلى قسم المرحلة الثانية والثالثة وما بعدها مع إرسال المواعيد عبر الواتساب والبريد.
+              يدعم رفع أكثر من ملف وشيت ودمج القوائم، ومطابقة السير الذاتية (CVs) بالأسماء والجوال، واستخراج أسئلة المعاينة من المستندات لتقييم كل مرشح.
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {/* Undo / Redo Action History */}
+          <button
+            type="button"
+            disabled={undoStack.length === 0}
+            onClick={handleUndo}
+            title={
+              undoStack.length > 0
+                ? `تراجع عن: ${undoStack[undoStack.length - 1].labelAr} (Ctrl+Z)`
+                : 'لا توجد إجراءات سابقة للتراجع'
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold transition-colors cursor-pointer disabled:opacity-40"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>تراجع{undoStack.length > 0 ? ` (${undoStack.length})` : ''}</span>
+          </button>
+
+          {redoStack.length > 0 && (
+            <button
+              type="button"
+              onClick={handleRedo}
+              title={`إعادة: ${redoStack[redoStack.length - 1].labelAr} (Ctrl+Y)`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span>إعادة</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowBulkCvModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] text-xs font-bold transition-colors cursor-pointer"
+          >
+            <FolderUp className="w-3.5 h-3.5" />
+            <span>
+              رفع ومطابقة السير (CVs){cvAttachedCount > 0 ? ` (${cvAttachedCount})` : ''}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQuestionBankModalType('GENERAL_HR')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] text-xs font-bold transition-colors cursor-pointer"
+          >
+            <ClipboardCheck className="w-3.5 h-3.5" />
+            <span>مستند أسئلة التقييم</span>
+          </button>
+
           <button
             type="button"
             onClick={() => downloadInterviewUploadTemplateXlsx(companyId)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold transition-colors cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>تنزيل قالب الجدول (.xlsx)</span>
+            <span>قالب الجدول (.xlsx)</span>
           </button>
 
           <button
@@ -881,7 +1604,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold transition-colors cursor-pointer"
           >
             <ClipboardPaste className="w-3.5 h-3.5" />
-            <span>لصق مباشر من Excel</span>
+            <span>لصق من Excel</span>
           </button>
 
           <button
@@ -890,7 +1613,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>+ إضافة مرشح يدوياً</span>
+            <span>+ مرشح يدوياً</span>
           </button>
 
           <button
@@ -899,11 +1622,12 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-xs font-bold transition-colors cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>رفع جدول المعاينة (Excel / CSV)</span>
+            <span>رفع شيت / عدة شيتات (Excel / CSV)</span>
           </button>
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept=".xlsx,.xls,.csv,.tsv,.json"
             onChange={handleFileChange}
             className="hidden"
@@ -911,8 +1635,72 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         </div>
       </div>
 
-      {/* 2. Multi-Stage Pipeline Stepper & Qualified Promotion Bar */}
+      {/* 2. Multi-Stage Pipeline Stepper + Saved Lists Switcher & List Merger */}
       <div className="bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-4 space-y-3">
+        {/* Saved Lists & Merge Existing List Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#e0e0e0] text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-bold text-[#707070]">القوائم المحفوظة:</span>
+            <select
+              aria-label="اختيار القائمة النشطة"
+              value={activeBatchId}
+              onChange={(e) => handleSwitchSavedBatch(e.target.value)}
+              className="h-8 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] px-3 font-bold text-[#141414] focus:outline-none focus:border-[#141414]"
+            >
+              {savedBatches.length === 0 ? (
+                <option value={activeBatchId}>القائمة الحالية النشطة</option>
+              ) : (
+                savedBatches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title || b.fileName || b.id}
+                  </option>
+                ))
+              )}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => void handleCreateNewSavedBatch()}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              <span>+ قائمة مستقلة جديدة</span>
+            </button>
+          </div>
+
+          {savedBatches.filter((b) => b.id !== activeBatchId).length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <GitMerge className="w-3.5 h-3.5 text-[#141414]" />
+              <span className="text-[11px] font-bold text-[#707070]">
+                إضافة قائمة محفوظة إلى القائمة الحالية:
+              </span>
+              <select
+                aria-label="اختيار قائمة لدمجها مع القائمة الحالية"
+                value={mergeSourceBatchId}
+                onChange={(e) => setMergeSourceBatchId(e.target.value)}
+                className="h-8 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] px-3 text-[11px] font-bold text-[#141414]"
+              >
+                <option value="">— اختر القائمة المراد إضافتها —</option>
+                {savedBatches
+                  .filter((b) => b.id !== activeBatchId)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.title || b.fileName || b.id}
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                disabled={!mergeSourceBatchId}
+                onClick={handleMergeSavedBatchIntoCurrent}
+                className="px-3 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-bold cursor-pointer disabled:opacity-40"
+              >
+                دمج مع القائمة الحالية
+              </button>
+            </div>
+          )}
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#141414] pl-2">
@@ -954,6 +1742,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                         onClick={() => {
                           setActiveStageId(st.id);
                           setQualificationFilter('ALL');
+                          setSelectedRowIds(new Set());
                         }}
                         className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold transition-all cursor-pointer border ${
                           isCurrent
@@ -1044,7 +1833,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
               {scheduleSummary.includedCount}
             </span>
             <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] text-[#141414] text-[10px] font-bold">
-              المرحلة {activeStage.stageNumber}
+              CV: {cvAttachedCount} • تقييم: {evaluatedCandidatesCount}
             </span>
           </div>
         </div>
@@ -1111,17 +1900,17 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         </div>
       </div>
 
-      {/* 4. Drag-and-Drop Upload Zone + Stage Time Allocation Control Panel */}
+      {/* 4. Drag-and-Drop Multi-Sheet Upload Zone + Stage Time Allocation Control Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Upload / Stage Source Card (4 cols) */}
-        <div className="lg:col-span-4 bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-5 flex flex-col justify-between space-y-4">
+        <div className="lg:col-span-4 bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-5 flex flex-col justify-between space-y-3.5">
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-1.5">
               <h3 className="text-sm font-bold text-[#141414] m-0 flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4" />
                 <span>
                   {activeStage.stageNumber === 1
-                    ? '1. رفع جدول معلومات المعاينة'
+                    ? '1. رفع شيت أو عدة شيتات ودمج القوائم'
                     : `مصدر مرشحي (${activeStage.stageNameAr})`}
                 </span>
               </h3>
@@ -1136,10 +1925,51 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
               )}
             </div>
             <p className="text-[11px] text-[#707070] m-0">
-              {activeStage.stageNumber === 1
-                ? 'ارفع ملف Excel (.xlsx, .xls) أو CSV للمعاينة الأولية، أو الصق الصفوف مباشرة للتنسيق التلقائي.'
-                : 'تم توليد هذا القسم من المرشحين المتأهلين — يمكنك أيضاً إلحاق ملف إضافي أو إضافة مرشحين يدوياً لهذه المرحلة.'}
+              ارفع ملفاً واحداً أو عدة ملفات (وعدة شيتات داخل ملف Excel الواحد)، واختر إضافتها للقائمة الحالية أو استبدالها.
             </p>
+          </div>
+
+          {/* Import Mode Selector: Append to Existing List / Replace / New Batch */}
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-bold text-[#141414]">
+              وضع استيراد الشيتات الجديدة:
+            </span>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  { id: 'append', label: '+ إضافة للقائمة الحالية' },
+                  { id: 'replace', label: 'استبدال القائمة' },
+                  { id: 'new_batch', label: 'كقائمة مستقلة' },
+                ] as Array<{ id: SheetImportMode; label: string }>
+              ).map((m) => {
+                const isSelected = importMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setImportMode(m.id)}
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                        : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+            {importMode === 'append' && (
+              <label className="inline-flex items-center gap-1.5 text-[10px] text-[#707070] cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={deduplicateOnAppend}
+                  onChange={(e) => setDeduplicateOnAppend(e.target.checked)}
+                  className="accent-[#141414] w-3.5 h-3.5"
+                />
+                <span>منع تكرار المرشحين تلقائياً عند تطابق رقم الجوال أو البريد</span>
+              </label>
+            )}
           </div>
 
           <div
@@ -1150,22 +1980,22 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
             onDragLeave={() => setIsDraggingFile(false)}
             onDrop={handleDropFile}
             onClick={() => fileInputRef.current?.click()}
-            className={`rounded-[20px] border-2 border-dashed p-5 text-center transition-colors cursor-pointer ${
+            className={`rounded-[20px] border-2 border-dashed p-4 text-center transition-colors cursor-pointer ${
               isDraggingFile
                 ? 'border-[#141414] bg-[#f3f3f3]'
                 : 'border-[#e0e0e0] bg-[#f3f3f3]/60 hover:border-[#141414]'
             }`}
           >
-            <div className="w-10 h-10 rounded-full bg-[#ffffff] border border-[#e0e0e0] flex items-center justify-center mx-auto mb-2.5">
+            <div className="w-9 h-9 rounded-full bg-[#ffffff] border border-[#e0e0e0] flex items-center justify-center mx-auto mb-2">
               <Upload className="w-4 h-4 text-[#141414]" />
             </div>
             <div className="text-xs font-bold text-[#141414]">
-              اسحب وأفلت جدول المعاينات هنا أو اضغط لاختيار ملف
+              اسحب وأفلت ملفاً أو عدة ملفات وشيتات هنا
             </div>
             <div className="text-[11px] text-[#707070] mt-1">
               {uploadedFileName
                 ? `المصدر النشط: ${uploadedFileName} (${scheduledCandidates.length} مرشح)`
-                : 'صيغ مدعومة: .xlsx • .xls • .csv • .json'}
+                : 'يدعم استيراد عدة شيتات (.xlsx • .xls • .csv • .json)'}
             </div>
           </div>
 
@@ -1183,8 +2013,12 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  mutateActiveStage((st) => ({ ...st, fileName: '', candidates: [] }));
+                  mutateActiveStage(
+                    (st) => ({ ...st, fileName: '', candidates: [] }),
+                    'تفريغ مرشحي المرحلة'
+                  );
                   setSheetPreview(null);
+                  setSelectedRowIds(new Set());
                 }}
                 className="inline-flex items-center gap-1 text-[11px] font-bold text-[#707070] hover:text-[#141414] cursor-pointer"
               >
@@ -1676,13 +2510,14 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         </div>
       )}
 
-      {/* 5. Coordinated Schedule, Qualification Controls & Instant WhatsApp + Email Dispatch */}
+      {/* 5. Coordinated Schedule, Multi-Select, Comprehensive Filters, CVs & Evaluation */}
       <div className="bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] overflow-hidden">
         <div className="p-4 border-b border-[#e0e0e0] space-y-3">
+          {/* Primary Toolbar: Title, Search, Templates, Exports & Bulk Dispatch */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-sm font-bold text-[#141414] m-0">
-                جدول ({activeStage.stageNameAr}) وتأهيل المرشحين وإرسال المواعيد ({includedCandidates.length} مرشح)
+                جدول ({activeStage.stageNameAr}) وتأهيل المرشحين وإرسال المواعيد ({visibleCandidates.length} من {includedCandidates.length} مرشح)
               </h3>
               {rawCandidates.some((c) => (c.customDurationMinutes || 0) > 0) && (
                 <button
@@ -1699,10 +2534,10 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <input
                 type="text"
-                placeholder="بحث في مرشحي المرحلة..."
+                placeholder="بحث بالاسم، الجوال، الشيت، الوظيفة..."
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
-                className="h-8 w-44 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] px-3 text-xs text-[#141414] placeholder-[#707070] focus:outline-none focus:border-[#141414]"
+                className="h-8 w-52 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] px-3 text-xs text-[#141414] placeholder-[#707070] focus:outline-none focus:border-[#141414]"
               />
 
               <button
@@ -1737,39 +2572,167 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                     <span>تصدير المرحلة (.xlsx)</span>
                   </button>
 
+                  {evaluatedCandidatesCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const evals = scheduledCandidates
+                          .map((c) => c.evaluationCard)
+                          .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev));
+                        if (evals.length > 0) {
+                          exportCandidateEvaluationsXlsx(evals, activeStage.stageNameAr, companyId);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] text-xs font-bold cursor-pointer"
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" />
+                      <span>تصدير التقييمات ({evaluatedCandidatesCount}) (.xlsx)</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     disabled={isBulkEmailSending}
-                    onClick={() => void handleBulkSendAllEmails()}
+                    onClick={() =>
+                      void handleBulkSendEmails(
+                        selectedRowIds.size > 0 ? 'selected' : 'all'
+                      )
+                    }
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
                     <Mail className="w-3.5 h-3.5" />
                     <span>
-                      {isBulkEmailSending ? 'جاري إرسال البريد...' : 'إرسال البريد للجميع'}
+                      {isBulkEmailSending
+                        ? 'جاري إرسال البريد...'
+                        : selectedRowIds.size > 0
+                          ? `إرسال البريد للمحددين (${selectedRowIds.size})`
+                          : 'إرسال البريد للكل'}
                     </span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
+                      setSequentialTargetMode(selectedRowIds.size > 0 ? 'selected' : 'all');
                       setSequentialCursor(0);
                       setShowSequentialSenderModal(true);
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-xs font-bold cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>إرسال جماعي متتابع (واتس + بريد)</span>
+                    <span>
+                      {selectedRowIds.size > 0
+                        ? `إرسال متتابع للمحددين (${selectedRowIds.size})`
+                        : 'إرسال للكل متتابع (واتس + بريد)'}
+                    </span>
                   </button>
                 </>
               )}
             </div>
           </div>
 
-          {/* Qualification Filter & Fast Stage Promotion Strip */}
-          {includedCandidates.length > 0 && (
+          {/* Selection, "تم الإرسال للكل / للمحددين" & Bulk Actions Strip */}
+          {scheduledCandidates.length > 0 && (
+            <div className="pt-2.5 border-t border-[#e0e0e0] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={toggleSelectAllVisible}
+                  className={`inline-flex items-center gap-1 px-3 py-1 rounded-full font-bold border cursor-pointer ${
+                    allVisibleSelected
+                      ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                      : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
+                  }`}
+                >
+                  <CheckSquare className="w-3 h-3" />
+                  <span>
+                    {allVisibleSelected
+                      ? `إلغاء تحديد المعروضين (${visibleCandidates.length})`
+                      : `تحديد المعروضين (${visibleCandidates.length})`}
+                  </span>
+                </button>
+
+                {selectedRowIds.size > 0 && (
+                  <>
+                    <span className="px-2.5 py-1 rounded-full bg-[#141414] text-[#ffffff] font-bold">
+                      تم اختيار {selectedRowIds.size} مرشح
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleMarkDeliveryStatus('selected', 'sent')}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] font-bold cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>تم الإرسال للمحددين ✓</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkQualifyTarget('qualified', 'selected')}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] font-bold cursor-pointer"
+                    >
+                      <UserCheck className="w-3 h-3" />
+                      <span>تأهيل المحددين</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRemoveSelectedCandidates}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#707070] hover:text-[#141414] font-bold cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>حذف المحددين</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRowIds(new Set())}
+                      className="px-2.5 py-1 rounded-full text-[#707070] hover:text-[#141414] font-bold cursor-pointer"
+                    >
+                      مسح التحديد
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* 1-Click Mark "Sent to All" & Reset Sent Status */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => handleMarkDeliveryStatus('all', 'sent')}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] font-bold cursor-pointer"
+                  title="وضع علامة (تم الإرسال) للواتساب والبريد على جميع مرشحي هذه المرحلة دفعة واحدة"
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  <span>تم الإرسال للكل ✓</span>
+                </button>
+
+                {(whatsappSentCount > 0 || emailSentCount > 0) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleMarkDeliveryStatus(
+                        selectedRowIds.size > 0 ? 'selected' : 'all',
+                        'idle'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#707070] hover:text-[#141414] font-bold cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>
+                      {selectedRowIds.size > 0 ? 'إعادة ضبط إرسال المحددين' : 'إعادة ضبط حالة الإرسال'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Multi-Facet Filter Bar: Qualification + Delivery + CV + Evaluation + Source Sheet */}
+          {scheduledCandidates.length > 0 && (
             <div className="pt-2.5 border-t border-[#e0e0e0] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[11px] font-bold text-[#707070] pl-1">فرز حالة التأهل:</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#707070] pl-1">
+                  <Filter className="w-3 h-3" />
+                  <span>فلترة:</span>
+                </span>
                 {(
                   [
                     { id: 'ALL', label: `الكل (${includedCandidates.length})` },
@@ -1785,7 +2748,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                       key={pill.id}
                       type="button"
                       onClick={() => setQualificationFilter(pill.id)}
-                      className={`px-3 py-1 rounded-full text-[11px] font-bold transition-colors cursor-pointer border ${
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors cursor-pointer border ${
                         active
                           ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
                           : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
@@ -1795,12 +2758,87 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                     </button>
                   );
                 })}
+
+                <select
+                  aria-label="فلترة حسب حالة الإرسال"
+                  value={deliveryFilter}
+                  onChange={(e) => setDeliveryFilter(e.target.value as DeliveryFilterMode)}
+                  className="h-7 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] px-2.5 text-[11px] font-bold text-[#141414]"
+                >
+                  <option value="ALL">حالة الإرسال: الكل</option>
+                  <option value="SENT_ANY">تم الإرسال (واتس أو بريد)</option>
+                  <option value="SENT_BOTH">مكتمل القناتين (واتس + بريد)</option>
+                  <option value="NOT_SENT">لم يُرسل بعد</option>
+                  <option value="FAILED">فشل الإرسال</option>
+                </select>
+
+                <select
+                  aria-label="فلترة حسب السيرة الذاتية"
+                  value={cvFilter}
+                  onChange={(e) => setCvFilter(e.target.value as CvFilterMode)}
+                  className="h-7 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] px-2.5 text-[11px] font-bold text-[#141414]"
+                >
+                  <option value="ALL">السيرة الذاتية: الكل</option>
+                  <option value="WITH_CV">مرفق له CV ({cvAttachedCount})</option>
+                  <option value="WITHOUT_CV">
+                    بدون CV ({scheduledCandidates.length - cvAttachedCount})
+                  </option>
+                </select>
+
+                <select
+                  aria-label="فلترة حسب ملف التقييم"
+                  value={evalFilter}
+                  onChange={(e) => setEvalFilter(e.target.value as EvaluationFilterMode)}
+                  className="h-7 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] px-2.5 text-[11px] font-bold text-[#141414]"
+                >
+                  <option value="ALL">التقييم: الكل</option>
+                  <option value="EVALUATED">تم تقييمه ({evaluatedCandidatesCount})</option>
+                  <option value="NOT_EVALUATED">بانتظار التقييم</option>
+                </select>
+
+                {distinctSourceSheets.length > 1 && (
+                  <select
+                    aria-label="فلترة حسب الشيت المصدر"
+                    value={sheetFilter}
+                    onChange={(e) => setSheetFilter(e.target.value)}
+                    className="h-7 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] px-2.5 text-[11px] font-bold text-[#141414]"
+                  >
+                    <option value="ALL">كل الشيتات ({distinctSourceSheets.length})</option>
+                    {distinctSourceSheets.map((sh) => (
+                      <option key={sh} value={sh}>
+                        {sh}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {(qualificationFilter !== 'ALL' ||
+                  deliveryFilter !== 'ALL' ||
+                  cvFilter !== 'ALL' ||
+                  evalFilter !== 'ALL' ||
+                  sheetFilter !== 'ALL' ||
+                  searchFilter.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQualificationFilter('ALL');
+                      setDeliveryFilter('ALL');
+                      setCvFilter('ALL');
+                      setEvalFilter('ALL');
+                      setSheetFilter('ALL');
+                      setSearchFilter('');
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[10px] font-bold cursor-pointer"
+                  >
+                    إلغاء الفلاتر
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => handleBulkQualifyVisible('qualified')}
+                  onClick={() => handleBulkQualifyTarget('qualified', 'visible')}
                   className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold cursor-pointer"
                 >
                   <Check className="w-3 h-3" />
@@ -1834,7 +2872,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
               لا يوجد مرشحون في ({activeStage.stageNameAr}) حالياً
             </div>
             <p className="text-xs text-[#707070] max-w-md mx-auto">
-              ارفع ملف Excel أو CSV يحتوي على بيانات المرشحين، أو الصقها مباشرة، ثم بعد المعاينة حدد المتأهلين لإنشاء قسم المرحلة الثانية وما بعدها بنقرة واحدة.
+              ارفع ملف Excel واحد أو عدة ملفات وشيتات، أو الصق البيانات مباشرة، واربط السير الذاتية وملف أسئلة المعاينة لتقييم المرشحين.
             </p>
             <div className="flex items-center justify-center gap-2 pt-2 flex-wrap">
               <button
@@ -1843,7 +2881,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>رفع جدول المعاينات الآن</span>
+                <span>رفع شيت أو عدة شيتات الآن</span>
               </button>
               <button
                 type="button"
@@ -1868,44 +2906,81 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
             <table className="w-full text-right text-xs text-[#141414]">
               <thead className="bg-[#f3f3f3] text-[#707070] font-bold border-b border-[#e0e0e0]">
                 <tr>
-                  <th className="p-3 text-center w-20">الترتيب</th>
+                  <th className="p-3 text-center w-24">
+                    <div className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        onChange={toggleSelectAllVisible}
+                        title="تحديد / إلغاء تحديد جميع المرشحين المعروضين"
+                        aria-label="تحديد جميع المرشحين المعروضين"
+                        className="accent-[#141414] w-3.5 h-3.5 cursor-pointer"
+                      />
+                      <span>الترتيب</span>
+                    </div>
+                  </th>
                   <th className="p-3">بيانات المرشح والوظيفة</th>
                   <th className="p-3">الجوال (واتساب) والبريد</th>
                   <th className="p-3">زمن القدوم بالضبط</th>
                   <th className="p-3">فترة المعاينة والمدة</th>
-                  <th className="p-3 text-center">التقييم والتأهل للمرحلة التالية</th>
+                  <th className="p-3 text-center">ملف التقييم والتأهل</th>
                   <th className="p-3 text-center">حالة الإبلاغ</th>
-                  <th className="p-3 text-center">إرسال الإشعار بالموعد</th>
+                  <th className="p-3 text-center">الإرسال • الـ CV • العين السحرية</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#e0e0e0]">
                 {visibleCandidates.map((cand) => {
                   const realIdx = rawCandidates.findIndex((r) => r.id === cand.id);
                   const isExcluded = cand.included === false;
+                  const isRowSelected = selectedRowIds.has(cand.id);
                   const qStatus = cand.qualificationStatus || 'pending';
+                  const hasCv = Boolean(cand.cvStorageId || cand.cvFileName);
+                  const hasEvalCard = Boolean(cand.evaluationCard);
 
                   return (
                     <tr
                       key={cand.id}
                       className={`transition-colors ${
-                        isExcluded ? 'opacity-50 bg-[#f3f3f3]/40' : 'hover:bg-[#f3f3f3]/50'
+                        isExcluded
+                          ? 'opacity-50 bg-[#f3f3f3]/40'
+                          : isRowSelected
+                            ? 'bg-[#f3f3f3]'
+                            : 'hover:bg-[#f3f3f3]/50'
                       }`}
                     >
-                      {/* Order + Reorder Controls */}
+                      {/* Selection Checkbox + Order + Reorder + Time Inclusion */}
                       <td className="p-3 text-center">
                         <div className="flex items-center justify-center gap-1">
                           <input
                             type="checkbox"
-                            checked={!isExcluded}
-                            onChange={(e) =>
-                              updateCandidateRow(cand.id, { included: e.target.checked })
-                            }
-                            title="تضمين في حساب وتوزيع أوقات المعاينة"
+                            checked={isRowSelected}
+                            onChange={() => toggleSelectRow(cand.id)}
+                            title="تحديد هذا المرشح للإرسال أو الإجراء الجماعي"
+                            aria-label={`تحديد المرشح ${cand.candidateName}`}
                             className="accent-[#141414] w-3.5 h-3.5 cursor-pointer"
                           />
-                          <span className="font-mono font-bold text-[#141414] w-5 text-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCandidateRow(
+                                cand.id,
+                                { included: isExcluded },
+                                isExcluded ? 'إعادة تضمين مرشح بالوقت' : 'استبعاد مؤقت لمرشح من الوقت'
+                              )
+                            }
+                            title={
+                              isExcluded
+                                ? 'اضغط لإعادة تضمينه في حساب الأوقات'
+                                : 'مشمول في توزيع الأوقات (اضغط للاستبعاد المؤقت)'
+                            }
+                            className={`font-mono font-bold w-6 h-6 rounded-full text-[11px] flex items-center justify-center cursor-pointer border ${
+                              isExcluded
+                                ? 'bg-[#ffffff] text-[#707070] border-[#e0e0e0]'
+                                : 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                            }`}
+                          >
                             {isExcluded ? '—' : cand.orderIndex}
-                          </span>
+                          </button>
                           <div className="flex flex-col">
                             <button
                               type="button"
@@ -1929,8 +3004,8 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                         </div>
                       </td>
 
-                      {/* Candidate Name, Job & Venue */}
-                      <td className="p-3 min-w-[185px]">
+                      {/* Candidate Name, Job, Venue, Nationality & Sheet Source */}
+                      <td className="p-3 min-w-[195px]">
                         <input
                           type="text"
                           value={cand.candidateName}
@@ -1961,7 +3036,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                             className="w-full bg-transparent text-[10px] text-[#707070] border-b border-transparent focus:border-[#141414] focus:outline-none"
                           />
                         </div>
-                        <div className="flex items-center gap-1.5 mt-1">
+                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                           <Globe className="w-2.5 h-2.5 text-[#707070] shrink-0" />
                           <input
                             type="text"
@@ -1978,11 +3053,19 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                               resolveCandidateMessageLanguage(cand, config)
                             )}
                           </span>
+                          {distinctSourceSheets.length > 1 && cand.sourceSheetName && (
+                            <span
+                              className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[#707070] text-[9px] font-semibold truncate max-w-[130px]"
+                              title={`الشيت المصدر: ${cand.sourceSheetName}`}
+                            >
+                              {cand.sourceSheetName}
+                            </span>
+                          )}
                         </div>
                       </td>
 
                       {/* Phone & Email */}
-                      <td className="p-3 min-w-[190px] space-y-1">
+                      <td className="p-3 min-w-[185px] space-y-1">
                         <input
                           type="tel"
                           dir="ltr"
@@ -2052,7 +3135,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                         )}
                       </td>
 
-                      {/* Qualification & Next-Stage Promotion Cell */}
+                      {/* Evaluation Scorecard Button + Qualification Pills */}
                       <td className="p-3 text-center whitespace-nowrap">
                         <div className="flex flex-col items-center gap-1.5">
                           <div className="inline-flex items-center gap-1 bg-[#f3f3f3] p-0.5 rounded-full border border-[#e0e0e0]">
@@ -2112,11 +3195,34 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                           </div>
 
                           <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMagicEyeState({
+                                  candidateId: cand.id,
+                                  initialTab: 'evaluation',
+                                })
+                              }
+                              title="فتح ملف تقييم المقابلة والأسئلة لهذا المرشح"
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer transition-colors ${
+                                hasEvalCard
+                                  ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                                  : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
+                              }`}
+                            >
+                              <ClipboardCheck className="w-3 h-3" />
+                              <span>
+                                {hasEvalCard
+                                  ? `التقييم ${cand.evaluationCard?.overallScorePercent ?? cand.evaluationScore ?? 0}% ✓`
+                                  : 'ملف التقييم'}
+                              </span>
+                            </button>
+
                             <input
                               type="number"
                               min={0}
                               max={100}
-                              placeholder="الدرجة %"
+                              placeholder="%"
                               value={cand.evaluationScore ?? ''}
                               onChange={(e) => {
                                 const raw = e.target.value;
@@ -2128,25 +3234,44 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                                 });
                               }}
                               aria-label={`درجة تقييم ${cand.candidateName}`}
-                              className="w-16 h-6 rounded-full bg-[#f0f0f0] px-2 text-center font-mono text-[10px] font-bold text-[#141414] focus:outline-none focus:ring-1 focus:ring-[#141414]"
+                              className="w-12 h-6 rounded-full bg-[#f0f0f0] px-1.5 text-center font-mono text-[10px] font-bold text-[#141414] focus:outline-none focus:ring-1 focus:ring-[#141414]"
                             />
-                            {cand.promotedToStageId && (
-                              <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#141414] text-[9px] font-bold text-[#141414]">
-                                رُحّل للمرحلة التالية
-                              </span>
-                            )}
                           </div>
+
+                          {cand.promotedToStageId && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#141414] text-[9px] font-bold text-[#141414]">
+                              رُحّل للمرحلة التالية
+                            </span>
+                          )}
                         </div>
                       </td>
 
-                      {/* Delivery Status Badges */}
+                      {/* Clickable Delivery Status Badges (1-Click Toggle Sent/Idle) */}
                       <td className="p-3 text-center whitespace-nowrap">
                         <div className="flex flex-col items-center gap-1">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const isSent =
+                                cand.whatsappStatus === 'sent' || cand.whatsappStatus === 'opened';
+                              const nowTime = new Date().toLocaleTimeString('ar-SA', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              });
+                              updateCandidateRow(
+                                cand.id,
+                                {
+                                  whatsappStatus: isSent ? 'idle' : 'sent',
+                                  whatsappSentAt: isSent ? undefined : nowTime,
+                                },
+                                'تبديل حالة إرسال الواتساب يدوياً'
+                              );
+                            }}
+                            title="اضغط لتبديل حالة إرسال الواتساب يدوياً (تم الإرسال / بانتظار الإرسال)"
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
                               cand.whatsappStatus === 'sent' || cand.whatsappStatus === 'opened'
                                 ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
-                                : 'bg-[#f3f3f3] text-[#707070] border-[#e0e0e0]'
+                                : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#707070] border-[#e0e0e0]'
                             }`}
                           >
                             {cand.whatsappStatus === 'sent' || cand.whatsappStatus === 'opened' ? (
@@ -2155,16 +3280,34 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                             <span>
                               واتس:{' '}
                               {cand.whatsappStatus === 'sent' || cand.whatsappStatus === 'opened'
-                                ? `أُرسل ${cand.whatsappSentAt || ''}`
+                                ? `تم ${cand.whatsappSentAt || ''}`
                                 : 'بانتظار الإرسال'}
                             </span>
-                          </span>
+                          </button>
 
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const isSent =
+                                cand.emailStatus === 'sent' || cand.emailStatus === 'opened';
+                              const nowTime = new Date().toLocaleTimeString('ar-SA', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              });
+                              updateCandidateRow(
+                                cand.id,
+                                {
+                                  emailStatus: isSent ? 'idle' : 'sent',
+                                  emailSentAt: isSent ? undefined : nowTime,
+                                },
+                                'تبديل حالة إرسال البريد يدوياً'
+                              );
+                            }}
+                            title="اضغط لتبديل حالة إرسال البريد يدوياً (تم الإرسال / بانتظار الإرسال)"
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
                               cand.emailStatus === 'sent' || cand.emailStatus === 'opened'
                                 ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
-                                : 'bg-[#f3f3f3] text-[#707070] border-[#e0e0e0]'
+                                : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#707070] border-[#e0e0e0]'
                             }`}
                           >
                             {cand.emailStatus === 'sent' || cand.emailStatus === 'opened' ? (
@@ -2173,14 +3316,14 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                             <span>
                               بريد:{' '}
                               {cand.emailStatus === 'sent' || cand.emailStatus === 'opened'
-                                ? `أُرسل ${cand.emailSentAt || ''}`
+                                ? `تم ${cand.emailSentAt || ''}`
                                 : 'بانتظار الإرسال'}
                             </span>
-                          </span>
+                          </button>
                         </div>
                       </td>
 
-                      {/* Dispatch Actions */}
+                      {/* Dispatch Actions + Direct CV Preview Button + Magic Eye */}
                       <td className="p-3 text-center whitespace-nowrap">
                         <div className="flex items-center justify-center gap-1.5">
                           <button
@@ -2188,7 +3331,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                             disabled={isExcluded}
                             onClick={() => void handleSendBothChannelsSingle(cand)}
                             title="إرسال رسالة الواتساب والبريد الإلكتروني معاً بزمن القدوم بالضبط"
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-[11px] font-bold cursor-pointer disabled:opacity-40"
                           >
                             <Send className="w-3 h-3" />
                             <span>واتس + بريد</span>
@@ -2199,7 +3342,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                             disabled={isExcluded}
                             onClick={() => void handleSendWhatsAppSingle(cand)}
                             title="إرسال رسالة عبر الواتساب بزمن القدوم بالضبط"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold cursor-pointer disabled:opacity-40"
                           >
                             <MessageSquare className="w-3 h-3" />
                             <span>واتس</span>
@@ -2210,17 +3353,47 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                             disabled={isExcluded}
                             onClick={() => void handleSendEmailSingle(cand, true)}
                             title="إرسال بريد إلكتروني رسمي بزمن القدوم بالضبط"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold cursor-pointer disabled:opacity-40"
                           >
                             <Mail className="w-3 h-3" />
                             <span>بريد</span>
                           </button>
 
+                          {/* Direct CV Preview / Upload Button */}
                           <button
                             type="button"
-                            onClick={() => setPreviewCandidateId(cand.id)}
-                            title="معاينة نص الرسالة الدقيق قبل الإرسال"
-                            className="w-7 h-7 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] flex items-center justify-center text-[#141414] cursor-pointer"
+                            onClick={() =>
+                              setMagicEyeState({
+                                candidateId: cand.id,
+                                initialTab: 'cv',
+                              })
+                            }
+                            title={
+                              hasCv
+                                ? `معاينة السيرة الذاتية المرفقة: ${cand.cvFileName || 'CV'}`
+                                : 'معاينة أو إرفاق السيرة الذاتية (CV) للمرشح'
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold border cursor-pointer transition-colors ${
+                              hasCv
+                                ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                                : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
+                            }`}
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span>{hasCv ? 'CV ✓' : '+ CV'}</span>
+                          </button>
+
+                          {/* Magic Eye Button (CV + Split View + Evaluation + Message Preview) */}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMagicEyeState({
+                                candidateId: cand.id,
+                                initialTab: hasCv ? 'cv' : 'evaluation',
+                              })
+                            }
+                            title="العين السحرية: معاينة الـ CV + ملف التقييم والأسئلة + العرض المنقسم + نص الرسالة"
+                            className="w-7 h-7 rounded-full bg-[#f3f3f3] hover:bg-[#141414] hover:text-[#ffffff] border border-[#141414] flex items-center justify-center text-[#141414] transition-colors cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
@@ -2682,26 +3855,26 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         </div>
       )}
 
-      {/* Modal: Exact Message Preview for Candidate */}
-      {previewTarget && (
+      {/* Modal: Multi-Sheet / Multi-Workbook Picker (رفع أكثر من شيت في آن واحد) */}
+      {pendingWorkbookSheets.length > 0 && (
         <div
-          className="fixed inset-0 bg-[#141414]/60 backdrop-blur-sm z-[2300] flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#141414]/60 backdrop-blur-sm z-[2350] flex items-center justify-center p-4"
           data-erp-modal-overlay="true"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setPreviewCandidateId(null);
+            if (e.target === e.currentTarget) setPendingWorkbookSheets([]);
           }}
         >
-          <div className="w-full max-w-xl bg-[#ffffff] rounded-[24px] border border-[#e0e0e0] overflow-hidden">
+          <div className="w-full max-w-2xl bg-[#ffffff] rounded-[24px] border border-[#e0e0e0] overflow-hidden">
             <div className="p-4 bg-[#141414] text-[#ffffff] flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Eye className="w-4 h-4" />
+                <FileSpreadsheet className="w-4 h-4" />
                 <h3 className="text-sm font-bold m-0">
-                  معاينة رسالة ({activeStage.stageNameAr}) — {previewTarget.candidateName}
+                  تم اكتشاف ({pendingWorkbookSheets.length}) شيتات — اختر الشيتات وطريقة الاستيراد
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setPreviewCandidateId(null)}
+                onClick={() => setPendingWorkbookSheets([])}
                 className="w-7 h-7 rounded-full bg-[#262626] flex items-center justify-center text-[#ffffff] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -2709,96 +3882,173 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
             </div>
 
             <div className="p-5 space-y-4 text-xs">
-              <div className="p-3.5 rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[#707070] block">زمن القدوم للمعاينة بالضبط:</span>
-                  <strong className="text-sm text-[#141414]">{previewTarget.exactArrivalTimeAr}</strong>
-                </div>
-                <div>
-                  <span className="text-[#707070] block">فترة المعاينة المجدولة:</span>
-                  <strong className="text-[#141414]">
-                    {previewTarget.startTimeAr} ← {previewTarget.endTimeAr} (
-                    {previewTarget.slotDurationMinutes} د)
-                  </strong>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-[#141414]">طريقة دمج الشيتات المختارة:</span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(
+                    [
+                      { id: 'append', label: '+ إضافة للقائمة الحالية' },
+                      { id: 'replace', label: 'استبدال القائمة الحالية' },
+                      { id: 'new_batch', label: 'كقائمة مستقلة جديدة' },
+                    ] as Array<{ id: SheetImportMode; label: string }>
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setImportMode(m.id)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${
+                        importMode === m.id
+                          ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                          : 'bg-[#f3f3f3] text-[#141414] border-[#e0e0e0]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-bold text-[#141414]">نص رسالة الواتساب والبريد المعتمد:</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const txt = buildInterviewWhatsAppLink(
-                        previewTarget,
-                        config,
-                        companyName,
-                        currentStageMeta
-                      ).messageText;
-                      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                        void navigator.clipboard.writeText(txt);
-                      }
-                      addNotification({
-                        type: 'success',
-                        title: 'تم نسخ نص إشعار القدوم',
-                        message: `تم نسخ رسالة (${previewTarget.candidateName}) إلى الحافظة.`,
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] font-bold cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3" />
-                    <span>نسخ النص</span>
-                  </button>
-                </div>
-                <pre className="whitespace-pre-wrap font-sans bg-[#f3f3f3] border border-[#e0e0e0] rounded-[16px] p-4 text-xs leading-relaxed text-[#141414] max-h-80 overflow-y-auto m-0">
-                  {buildInterviewWhatsAppLink(
-                    previewTarget,
-                    config,
-                    companyName,
-                    currentStageMeta
-                  ).messageText}
-                </pre>
+              <div className="space-y-2 max-h-64 overflow-y-auto border border-[#e0e0e0] rounded-[18px] p-3 bg-[#f3f3f3]/50">
+                {pendingWorkbookSheets.map((sh, idx) => {
+                  const key = `${sh.fileName}::${sh.sheetName}::${idx}`;
+                  const checked = selectedPendingSheetKeys.has(key);
+                  return (
+                    <label
+                      key={key}
+                      className="flex items-center justify-between gap-3 p-2.5 rounded-[14px] bg-[#ffffff] border border-[#e0e0e0] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setSelectedPendingSheetKeys((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(key)) next.delete(key);
+                              else next.add(key);
+                              return next;
+                            });
+                          }}
+                          className="accent-[#141414] w-4 h-4"
+                        />
+                        <div>
+                          <div className="font-bold text-[#141414]">
+                            شيت: {sh.sheetName}{' '}
+                            <span className="text-[#707070] font-normal">({sh.fileName})</span>
+                          </div>
+                          <div className="text-[10px] text-[#707070]">
+                            الأعمدة المكتشفة: {sh.headers.slice(0, 5).join(' • ')}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-[#141414] text-[#ffffff] font-mono text-[10px] font-bold">
+                        {sh.rowCount} مرشح
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
 
-              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#e0e0e0]">
-                <button
-                  type="button"
-                  onClick={() => void handleSendWhatsAppSingle(previewTarget)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] font-bold cursor-pointer"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  <span>إرسال واتساب</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSendEmailSingle(previewTarget, true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] font-bold cursor-pointer"
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                  <span>إرسال بريد</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#e0e0e0]">
                 <button
                   type="button"
                   onClick={() => {
-                    void handleSendBothChannelsSingle(previewTarget);
-                    setPreviewCandidateId(null);
+                    if (selectedPendingSheetKeys.size === pendingWorkbookSheets.length) {
+                      setSelectedPendingSheetKeys(new Set());
+                    } else {
+                      setSelectedPendingSheetKeys(
+                        new Set(
+                          pendingWorkbookSheets.map(
+                            (sh, idx) => `${sh.fileName}::${sh.sheetName}::${idx}`
+                          )
+                        )
+                      );
+                    }
                   }}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#141414] text-[#ffffff] font-bold cursor-pointer"
+                  className="px-3 py-1.5 rounded-full bg-[#f3f3f3] text-[#141414] font-bold cursor-pointer"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>إرسال واتس + بريد معاً</span>
+                  {selectedPendingSheetKeys.size === pendingWorkbookSheets.length
+                    ? 'إلغاء تحديد الكل'
+                    : 'تحديد جميع الشيتات'}
                 </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingWorkbookSheets([])}
+                    className="px-4 py-2 rounded-full bg-[#f3f3f3] text-[#141414] font-bold cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedPendingSheetKeys.size === 0}
+                    onClick={async () => {
+                      const chosen = pendingWorkbookSheets.filter((sh, idx) =>
+                        selectedPendingSheetKeys.has(`${sh.fileName}::${sh.sheetName}::${idx}`)
+                      );
+                      setPendingWorkbookSheets([]);
+                      await commitImportedSheets(chosen);
+                    }}
+                    className="px-5 py-2 rounded-full bg-[#141414] text-[#ffffff] font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    استيراد ({selectedPendingSheetKeys.size}) شيت وتنسيق الأوقات
+                  </button>
+                </div>
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Modal: Sequential Multi-Channel Campaign Dispatcher (WhatsApp + Email Queue) */}
-      {showSequentialSenderModal && includedCandidates.length > 0 && (() => {
-        const safeIdx = Math.min(sequentialCursor, includedCandidates.length - 1);
-        const activeCand = includedCandidates[safeIdx];
-        const doneBothCount = includedCandidates.filter(
+      {/* Modal: Magic Eye Unified Modal (CV Native Viewer + Split View + Evaluation Scorecard + Invite Message) */}
+      {magicEyeCandidate && magicEyeState && (
+        <HrCandidateMagicEyeModal
+          candidate={magicEyeCandidate}
+          config={config}
+          companyName={companyName}
+          stageNameAr={activeStage.stageNameAr}
+          stageNumber={activeStage.stageNumber}
+          initialTab={magicEyeState.initialTab}
+          templates={evalTemplates}
+          onClose={() => setMagicEyeState(null)}
+          onUpdateCandidate={(id, patch) =>
+            updateCandidateRow(id, patch, 'تحديث السيرة الذاتية أو بطاقة تقييم المرشح')
+          }
+          onOpenQuestionBankModal={(typeCode) => {
+            setQuestionBankModalType(typeCode || 'GENERAL_HR');
+          }}
+          onSendWhatsApp={(cand) => void handleSendWhatsAppSingle(cand)}
+          onSendEmail={(cand) => void handleSendEmailSingle(cand, true)}
+          onSendBoth={(cand) => void handleSendBothChannelsSingle(cand)}
+          onNotify={(n) => addNotification(n)}
+        />
+      )}
+
+      {/* Modal: Bulk CV Upload & Smart Candidate Matcher */}
+      {showBulkCvModal && (
+        <HrBulkCvMatcherModal
+          candidates={scheduledCandidates}
+          onClose={() => setShowBulkCvModal(false)}
+          onConfirmBindings={handleConfirmBulkCvBindings}
+        />
+      )}
+
+      {/* Modal: Question Bank & Document Question Extractor Studio */}
+      {questionBankModalType && (
+        <HrQuestionBankDocumentModal
+          initialTypeCode={questionBankModalType}
+          templates={evalTemplates}
+          onClose={() => setQuestionBankModalType(null)}
+          onSaveTemplate={(updated) => void handleSaveEvaluationTemplate(updated)}
+        />
+      )}
+
+      {/* Modal: Sequential Multi-Channel Campaign Dispatcher (All or Selected Candidates) */}
+      {showSequentialSenderModal && sequentialQueueCandidates.length > 0 && (() => {
+        const safeIdx = Math.min(sequentialCursor, sequentialQueueCandidates.length - 1);
+        const activeCand = sequentialQueueCandidates[safeIdx];
+        const doneBothCount = sequentialQueueCandidates.filter(
           (c) =>
             (c.whatsappStatus === 'sent' || c.whatsappStatus === 'opened') &&
             (c.emailStatus === 'sent' || c.emailStatus === 'opened')
@@ -2817,7 +4067,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                 <div className="flex items-center gap-2">
                   <Send className="w-4 h-4" />
                   <h3 className="text-sm font-bold m-0">
-                    المُرسل الجماعي المتتابع — {activeStage.stageNameAr}
+                    المُرسل الجماعي المتتابع ({sequentialTargetMode === 'selected' ? 'المرشحون المحددون' : 'الكل'}) — {activeStage.stageNameAr}
                   </h3>
                 </div>
                 <button
@@ -2832,10 +4082,10 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
               <div className="p-5 space-y-4 text-xs">
                 <div className="flex items-center justify-between bg-[#f3f3f3] border border-[#e0e0e0] rounded-[16px] p-3">
                   <span className="font-bold text-[#141414]">
-                    المرشح الحالي: {safeIdx + 1} من {includedCandidates.length}
+                    المرشح الحالي: {safeIdx + 1} من {sequentialQueueCandidates.length}
                   </span>
                   <span className="px-3 py-1 rounded-full bg-[#141414] text-[#ffffff] font-bold">
-                    مكتمل القناتين: {doneBothCount} / {includedCandidates.length}
+                    مكتمل القناتين: {doneBothCount} / {sequentialQueueCandidates.length}
                   </span>
                 </div>
 
@@ -2878,10 +4128,10 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                         </button>
                         <button
                           type="button"
-                          disabled={safeIdx >= includedCandidates.length - 1}
+                          disabled={safeIdx >= sequentialQueueCandidates.length - 1}
                           onClick={() =>
                             setSequentialCursor((c) =>
-                              Math.min(includedCandidates.length - 1, c + 1)
+                              Math.min(sequentialQueueCandidates.length - 1, c + 1)
                             )
                           }
                           className="px-3 py-1.5 rounded-full bg-[#f3f3f3] text-[#141414] font-bold disabled:opacity-40 cursor-pointer"
@@ -2895,7 +4145,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                           type="button"
                           onClick={async () => {
                             await handleSendWhatsAppSingle(activeCand);
-                            if (safeIdx < includedCandidates.length - 1) {
+                            if (safeIdx < sequentialQueueCandidates.length - 1) {
                               setSequentialCursor(safeIdx + 1);
                             }
                           }}
@@ -2909,7 +4159,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                           type="button"
                           onClick={async () => {
                             await handleSendBothChannelsSingle(activeCand);
-                            if (safeIdx < includedCandidates.length - 1) {
+                            if (safeIdx < sequentialQueueCandidates.length - 1) {
                               setSequentialCursor(safeIdx + 1);
                             }
                           }}
@@ -2917,7 +4167,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>
-                            {safeIdx < includedCandidates.length - 1
+                            {safeIdx < sequentialQueueCandidates.length - 1
                               ? 'إرسال (واتس + بريد) والانتقال للتالي'
                               : 'إرسال (واتس + بريد) وإنهاء الدفعة'}
                           </span>
