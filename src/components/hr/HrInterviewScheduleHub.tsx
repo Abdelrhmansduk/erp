@@ -30,12 +30,14 @@ import {
   Layers,
   Edit3,
   Building2,
+  Globe,
 } from 'lucide-react';
 import {
   type HrInterviewCandidateRow,
   type HrInterviewScheduleConfig,
   type HrInterviewStage,
   type InterviewQualificationStatus,
+  type InterviewMessageLanguageMode,
   type DetectedSheetPreview,
   type InterviewCanonicalField,
   type StoredHrInterviewBatch,
@@ -49,9 +51,11 @@ import {
   parsePastedTabularText,
   buildCandidatesFromSheetPreview,
   scheduleInterviewsByTotalDuration,
+  buildInterviewWhatsAppLink,
+  resolveCandidateMessageLanguage,
+  getCandidateLanguageBadgeLabelAr,
   dispatchCandidateWhatsAppInvite,
   dispatchCandidateEmailInvite,
-  interpolateInterviewTemplate,
   downloadInterviewUploadTemplateXlsx,
   exportScheduledInterviewsXlsx,
   exportAllStagesWorkbookXlsx,
@@ -59,11 +63,15 @@ import {
   formatMinutesToTime24,
   formatDateWithArabicDay,
   DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE,
+  DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE_EN,
   DEFAULT_EMAIL_SUBJECT_TEMPLATE,
   DEFAULT_EMAIL_BODY_AR_TEMPLATE,
+  DEFAULT_EMAIL_BODY_EN_TEMPLATE,
   DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE,
+  DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE_EN,
   DEFAULT_QUALIFIED_STAGE_EMAIL_SUBJECT_TEMPLATE,
   DEFAULT_QUALIFIED_STAGE_EMAIL_BODY_AR_TEMPLATE,
+  DEFAULT_QUALIFIED_STAGE_EMAIL_BODY_EN_TEMPLATE,
 } from '../../services/hrInterviewSchedulerEngine';
 import { realErpDataStore } from '../../services/realErpDataStore';
 import { useAppStore } from '../../stores/appStore';
@@ -80,6 +88,7 @@ const CANONICAL_FIELD_LABELS: Array<{ key: InterviewCanonicalField; label: strin
   { key: 'email', label: 'البريد الإلكتروني *' },
   { key: 'jobTitle', label: 'المسمى الوظيفي / المعاينة' },
   { key: 'department', label: 'القسم / الإدارة' },
+  { key: 'nationality', label: 'الجنسية (لتحديد لغة الرسالة)' },
   { key: 'nationalId', label: 'رقم الهوية / الإقامة' },
   { key: 'location', label: 'مقر المعاينة' },
   { key: 'interviewer', label: 'لجنة المعاينة' },
@@ -141,6 +150,8 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
   const [nextStageLeadMinsDraft, setNextStageLeadMinsDraft] = useState<number>(0);
   const [nextStageCompanyArDraft, setNextStageCompanyArDraft] = useState<string>('');
   const [nextStageCompanyEnDraft, setNextStageCompanyEnDraft] = useState<string>('');
+  const [nextStageLanguageModeDraft, setNextStageLanguageModeDraft] =
+    useState<InterviewMessageLanguageMode>('bilingual');
   const [nextStageLocationDraft, setNextStageLocationDraft] = useState<string>('');
   const [nextStageInterviewerDraft, setNextStageInterviewerDraft] = useState<string>(
     'اللجنة الفنية والإدارة التنفيذية'
@@ -153,6 +164,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
   const [manualEmail, setManualEmail] = useState('');
   const [manualJobTitle, setManualJobTitle] = useState('');
   const [manualDepartment, setManualDepartment] = useState('الموارد البشرية');
+  const [manualNationality, setManualNationality] = useState('سعودي');
   const [manualNationalId, setManualNationalId] = useState('');
   const [manualLocation, setManualLocation] = useState('');
   const [manualNotes, setManualNotes] = useState('');
@@ -402,6 +414,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
       email: manualEmail.trim(),
       jobTitle: manualJobTitle.trim() || 'مرشح للمعاينة الوظيفية',
       department: manualDepartment.trim() || 'الموارد البشرية',
+      nationality: manualNationality.trim(),
       nationalId: manualNationalId.trim(),
       location: manualLocation.trim() || config.defaultLocation,
       interviewer: config.defaultInterviewer,
@@ -468,6 +481,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
     setNextStageLeadMinsDraft(config.arrivalLeadMinutes);
     setNextStageCompanyArDraft(config.senderCompanyNameAr?.trim() || companyName);
     setNextStageCompanyEnDraft(config.senderCompanyNameEn?.trim() || '');
+    setNextStageLanguageModeDraft(config.messageLanguageMode || 'bilingual');
     setNextStageLocationDraft(config.defaultLocation);
     setNextStageInterviewerDraft(
       nextNum === 2
@@ -509,6 +523,7 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
         arrivalLeadMinutes: nextStageLeadMinsDraft,
         senderCompanyNameAr: nextStageCompanyArDraft.trim() || companyName,
         senderCompanyNameEn: nextStageCompanyEnDraft.trim(),
+        messageLanguageMode: nextStageLanguageModeDraft,
         defaultLocation: nextStageLocationDraft,
         defaultInterviewer: nextStageInterviewerDraft,
         includeWaitlist: includeWaitlistInPromote,
@@ -1426,9 +1441,54 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                   className="w-full h-10 rounded-[16px] bg-[#f0f0f0] px-3.5 text-left font-semibold text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
                 />
                 <span className="block text-[10px] text-[#707070] mt-1">
-                  الاسم الإنجليزي الاختياري للقسم الإنجليزي في البريد الرسمي ({'{company_en}'})
+                  الاسم الإنجليزي للقسم الإنجليزي في رسائل الواتساب والبريد ({'{company_en}'})
                 </span>
               </div>
+            </div>
+          </div>
+
+          {/* Message Language Strategy Selector: Bilingual (AR+EN) / Auto by Nationality / AR / EN */}
+          <div className="pt-3 border-t border-[#e0e0e0] space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-bold text-[#141414] flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5" />
+                <span>لغة رسائل الواتساب والبريد المرسلة:</span>
+              </label>
+              <span className="text-[10px] text-[#707070]">
+                {(config.messageLanguageMode || 'bilingual') === 'bilingual'
+                  ? 'تُرسل كل رسالة بالعربية والإنجليزية معاً لضمان الوضوح لكل الجنسيات'
+                  : config.messageLanguageMode === 'by_nationality'
+                    ? 'تحديد تلقائي: الجنسيات العربية بالعربي، وغير العربية بالإنجليزية'
+                    : config.messageLanguageMode === 'ar'
+                      ? 'إرسال جميع الرسائل باللغة العربية فقط'
+                      : 'Send all WhatsApp & Email notifications in English only'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: 'bilingual', label: 'باللغتين (عربي + إنجليزي)' },
+                  { id: 'by_nationality', label: 'تلقائي حسب الجنسية' },
+                  { id: 'ar', label: 'عربي فقط' },
+                  { id: 'en', label: 'English Only' },
+                ] as Array<{ id: InterviewMessageLanguageMode; label: string }>
+              ).map((opt) => {
+                const active = (config.messageLanguageMode || 'bilingual') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateConfigField('messageLanguageMode', opt.id)}
+                    className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold transition-colors cursor-pointer border ${
+                      active
+                        ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                        : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1531,12 +1591,18 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                       whatsappTemplate: isQualStage
                         ? DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE
                         : DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE,
+                      whatsappTemplateEn: isQualStage
+                        ? DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE_EN
+                        : DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE_EN,
                       emailSubjectTemplate: isQualStage
                         ? DEFAULT_QUALIFIED_STAGE_EMAIL_SUBJECT_TEMPLATE
                         : DEFAULT_EMAIL_SUBJECT_TEMPLATE,
                       emailBodyArTemplate: isQualStage
                         ? DEFAULT_QUALIFIED_STAGE_EMAIL_BODY_AR_TEMPLATE
                         : DEFAULT_EMAIL_BODY_AR_TEMPLATE,
+                      emailBodyEnTemplate: isQualStage
+                        ? DEFAULT_QUALIFIED_STAGE_EMAIL_BODY_EN_TEMPLATE
+                        : DEFAULT_EMAIL_BODY_EN_TEMPLATE,
                     },
                   }));
                 }}
@@ -1558,18 +1624,33 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
             <div className="space-y-2">
               <label className="block font-bold text-[#141414]">
-                قالب رسالة الواتساب لهذه المرحلة (يتضمن {'{stage_name}'} وزمن القدوم {'{arrival_time}'})
+                قالب رسالة الواتساب — العربي ({'{company}'} / {'{arrival_time}'})
               </label>
               <textarea
-                rows={7}
+                rows={6}
                 value={config.whatsappTemplate}
                 onChange={(e) => updateConfigField('whatsappTemplate', e.target.value)}
                 className="w-full rounded-[16px] bg-[#f0f0f0] p-3 text-xs leading-relaxed text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
               />
+              <label className="block font-bold text-[#141414] pt-1">
+                WhatsApp Template — English ({'{company_en}'} / {'{arrival_time_en}'})
+              </label>
+              <textarea
+                rows={6}
+                dir="ltr"
+                value={
+                  config.whatsappTemplateEn ??
+                  (activeStage.stageNumber > 1
+                    ? DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE_EN
+                    : DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE_EN)
+                }
+                onChange={(e) => updateConfigField('whatsappTemplateEn', e.target.value)}
+                className="w-full rounded-[16px] bg-[#f0f0f0] p-3 text-xs text-left leading-relaxed text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
+              />
             </div>
 
             <div className="space-y-2">
-              <label className="block font-bold text-[#141414]">عنوان ونص البريد الإلكتروني الرسمي</label>
+              <label className="block font-bold text-[#141414]">عنوان ونص البريد الإلكتروني الرسمي (عربي)</label>
               <input
                 type="text"
                 value={config.emailSubjectTemplate}
@@ -1581,6 +1662,14 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                 value={config.emailBodyArTemplate}
                 onChange={(e) => updateConfigField('emailBodyArTemplate', e.target.value)}
                 className="w-full rounded-[16px] bg-[#f0f0f0] p-3 text-xs leading-relaxed text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
+              />
+              <label className="block font-bold text-[#141414] pt-1">Official Email Body — English</label>
+              <textarea
+                rows={5}
+                dir="ltr"
+                value={config.emailBodyEnTemplate}
+                onChange={(e) => updateConfigField('emailBodyEnTemplate', e.target.value)}
+                className="w-full rounded-[16px] bg-[#f0f0f0] p-3 text-xs text-left leading-relaxed text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
               />
             </div>
           </div>
@@ -1871,6 +1960,24 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                             aria-label={`مقر معاينة ${cand.candidateName}`}
                             className="w-full bg-transparent text-[10px] text-[#707070] border-b border-transparent focus:border-[#141414] focus:outline-none"
                           />
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-1">
+                          <Globe className="w-2.5 h-2.5 text-[#707070] shrink-0" />
+                          <input
+                            type="text"
+                            value={cand.nationality || ''}
+                            placeholder="الجنسية..."
+                            onChange={(e) =>
+                              updateCandidateRow(cand.id, { nationality: e.target.value })
+                            }
+                            aria-label={`جنسية ${cand.candidateName}`}
+                            className="w-24 bg-[#f3f3f3] rounded-full px-2 py-0.5 text-[10px] font-semibold text-[#141414] focus:outline-none focus:ring-1 focus:ring-[#141414]"
+                          />
+                          <span className="px-2 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[9px] font-bold shrink-0">
+                            {getCandidateLanguageBadgeLabelAr(
+                              resolveCandidateMessageLanguage(cand, config)
+                            )}
+                          </span>
                         </div>
                       </td>
 
@@ -2289,6 +2396,33 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                 </div>
               </div>
 
+              <div className="space-y-1.5">
+                <label className="block font-bold text-[#141414]">لغة رسائل المرحلة الجديدة</label>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(
+                    [
+                      { id: 'bilingual', label: 'باللغتين (عربي + EN)' },
+                      { id: 'by_nationality', label: 'تلقائي حسب الجنسية' },
+                      { id: 'ar', label: 'عربي فقط' },
+                      { id: 'en', label: 'English Only' },
+                    ] as Array<{ id: InterviewMessageLanguageMode; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setNextStageLanguageModeDraft(opt.id)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${
+                        nextStageLanguageModeDraft === opt.id
+                          ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                          : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold mb-1">مقر انعقاد المرحلة الجديدة</label>
@@ -2485,6 +2619,16 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                   />
                 </div>
                 <div>
+                  <label className="block font-bold mb-1">الجنسية (لتحديد لغة الرسالة)</label>
+                  <input
+                    type="text"
+                    value={manualNationality}
+                    onChange={(e) => setManualNationality(e.target.value)}
+                    placeholder="مثال: سعودي / مصري / الفلبين / الهند"
+                    className="w-full h-10 rounded-[14px] bg-[#f0f0f0] px-3 text-[#141414]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
                   <label className="block font-bold mb-1">رقم الهوية / الإقامة (اختياري)</label>
                   <input
                     type="text"
@@ -2585,14 +2729,12 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const txt = interpolateInterviewTemplate(
-                        config.whatsappTemplate,
+                      const txt = buildInterviewWhatsAppLink(
                         previewTarget,
                         config,
                         companyName,
-                        'Khalid Al-Sulaim Group',
                         currentStageMeta
-                      );
+                      ).messageText;
                       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
                         void navigator.clipboard.writeText(txt);
                       }
@@ -2608,15 +2750,13 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                     <span>نسخ النص</span>
                   </button>
                 </div>
-                <pre className="whitespace-pre-wrap font-sans bg-[#f3f3f3] border border-[#e0e0e0] rounded-[16px] p-4 text-xs leading-relaxed text-[#141414] m-0">
-                  {interpolateInterviewTemplate(
-                    config.whatsappTemplate,
+                <pre className="whitespace-pre-wrap font-sans bg-[#f3f3f3] border border-[#e0e0e0] rounded-[16px] p-4 text-xs leading-relaxed text-[#141414] max-h-80 overflow-y-auto m-0">
+                  {buildInterviewWhatsAppLink(
                     previewTarget,
                     config,
                     companyName,
-                    'Khalid Al-Sulaim Group',
                     currentStageMeta
-                  )}
+                  ).messageText}
                 </pre>
               </div>
 
@@ -2718,14 +2858,12 @@ export const HrInterviewScheduleHub: React.FC<HrInterviewScheduleHubProps> = ({
                     </div>
 
                     <pre className="whitespace-pre-wrap font-sans bg-[#f3f3f3] rounded-[14px] p-3 text-[11px] leading-relaxed text-[#141414] max-h-40 overflow-y-auto m-0">
-                      {interpolateInterviewTemplate(
-                        config.whatsappTemplate,
+                      {buildInterviewWhatsAppLink(
                         activeCand,
                         config,
                         companyName,
-                        'Khalid Al-Sulaim Group',
                         currentStageMeta
-                      )}
+                      ).messageText}
                     </pre>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#e0e0e0]">

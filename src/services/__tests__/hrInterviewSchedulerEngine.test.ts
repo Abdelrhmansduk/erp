@@ -333,4 +333,38 @@ describe('HR Interview Scheduler, Multi-Stage Qualification & Exact Arrival Noti
     expect(capturedEmailSubject).toContain('شركة سافير للاستقدام والخدمات العمالية');
     expect(capturedEmailSubject).toContain('Safir Recruitment & Labor Services Co.');
   });
+
+  it('supports bilingual (AR+EN) messages by default and auto-switches language by candidate nationality', () => {
+    const pasted = parsePastedTabularText(
+      [
+        'اسم المرشح\tرقم الجوال\tالبريد الإلكتروني\tالجنسية\tالمسمى الوظيفي',
+        'سعد القحطاني\t0551001122\tsaad@example.com\tسعودي\tمحاسب',
+        'Maria Santos\t0502233445\tmaria@example.com\tالفلبين\tOperations Coordinator',
+      ].join('\n')
+    );
+
+    const bilingualConfig = createDefaultInterviewScheduleConfig('2026-12-22', false);
+    const candidates = buildCandidatesFromSheetPreview(pasted, bilingualConfig);
+    expect(candidates[0].nationality).toBe('سعودي');
+    expect(candidates[1].nationality).toBe('الفلبين');
+
+    // 1. Default Bilingual mode -> contains both Arabic and English sections
+    const biWa = buildInterviewWhatsAppLink(candidates[1], bilingualConfig, 'مجموعة خالد السليم');
+    expect(biWa.effectiveLanguage).toBe('bilingual');
+    expect(biWa.messageText).toContain('زمن القدوم للمعاينة بالضبط');
+    expect(biWa.messageText).toContain('Exact Arrival Time');
+
+    // 2. Auto by nationality -> Saudi gets Arabic only, Filipino gets English only
+    const byNatConfig = { ...bilingualConfig, messageLanguageMode: 'by_nationality' as const };
+    const saudiWa = buildInterviewWhatsAppLink(candidates[0], byNatConfig, 'مجموعة خالد السليم');
+    const filipinoWa = buildInterviewWhatsAppLink(candidates[1], byNatConfig, 'مجموعة خالد السليم');
+
+    expect(saudiWa.effectiveLanguage).toBe('ar');
+    expect(saudiWa.messageText).toContain('السلام عليكم');
+    expect(saudiWa.messageText).not.toContain('Exact Arrival Time');
+
+    expect(filipinoWa.effectiveLanguage).toBe('en');
+    expect(filipinoWa.messageText).toContain('Exact Arrival Time');
+    expect(filipinoWa.messageText).not.toContain('السلام عليكم');
+  });
 });

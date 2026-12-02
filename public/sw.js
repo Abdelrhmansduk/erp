@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v28-edge-proxy-hr-complete-20261202';
+const CACHE_NAME = 'khalid-erp-pwa-v29-hr-dedupe-fix-20261202';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -74,20 +74,6 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
-
-  // Shield against third-party RUM beacon timeouts on restricted ISP networks
-  if (url.hostname === 'static.cloudflareinsights.com') {
-    event.respondWith(
-      new Response('/* edge-rum-standby */', {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'public, max-age=86400',
-        },
-      })
-    );
-    return;
-  }
 
   if (
     url.hostname === 'localhost' ||

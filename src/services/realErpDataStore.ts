@@ -7,7 +7,7 @@
  *
  * Ensures all additions, modifications, and deletions survive page reloads and browser restarts.
  */
-import { supabase, isDummySupabase } from './supabaseClient';
+import { supabase, isDummySupabase, isSupabaseCircuitOpen } from './supabaseClient';
 import { journalEngine } from './accounting/journalEngine';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
 import { erpIndexedStorage } from './storage/erpIndexedStorage';
@@ -15,6 +15,20 @@ import { erpIndexedStorage } from './storage/erpIndexedStorage';
 const STORAGE_PREFIX = 'ALSULAIM_ERP_DB_V1_';
 const DATA_MODE_KEY = 'ALSULAIM_ERP_DATA_MODE';
 const EXPLICIT_PURGE_KEY = 'ALSULAIM_ERP_EXPLICIT_PURGE';
+const REMOTE_READ_CACHE_TTL_MS = 5_000;
+
+const inFlightRemoteReads = new Map<string, Promise<any[] | null>>();
+const recentRemoteReads = new Map<string, { ts: number; rows: any[] | null }>();
+
+function invalidateRemoteTableCache(entityKey: string): void {
+  const tableName = resolveSupabaseTableName(entityKey);
+  const prefixes = [`${tableName}:`, `${entityKey}:`];
+  for (const key of Array.from(recentRemoteReads.keys())) {
+    if (prefixes.some((p) => key.startsWith(p))) {
+      recentRemoteReads.delete(key);
+    }
+  }
+}
 
 export type ErpDataMode = 'production_real' | 'demo_preview';
 
@@ -433,37 +447,62 @@ export const realErpDataStore = {
     const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
     const supabaseTable = resolveSupabaseTableName(entityKey);
 
-    if (!isDummySupabase && !isTestOrDemo && entityKey !== 'employee_executed_ops') {
-      try {
-        const uuidScopedTables = new Set([
-          'iam_roles',
-          'iam_delegations',
-          'iam_departments',
-          'iam_access_reviews',
-          'iam_audit_logs',
-          'iam_branches',
-          'iam_access_requests',
-          'kas_boq_items',
-          'kas_tenders',
-        ]);
-        const isUuid = (val: string) =>
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+    if (!isDummySupabase && !isSupabaseCircuitOpen() && !isTestOrDemo && entityKey !== 'employee_executed_ops') {
+      const cacheKey = `${supabaseTable}:${activeCompany || 'all'}`;
+      const cached = recentRemoteReads.get(cacheKey);
+      if (cached && Date.now() - cached.ts < REMOTE_READ_CACHE_TTL_MS) {
+        if (Array.isArray(cached.rows) && cached.rows.length > 0) {
+          return mergeRemoteWithPendingLocal(entityKey, cached.rows as T[]);
+        }
+      } else {
+        try {
+          let pending = inFlightRemoteReads.get(cacheKey);
+          if (!pending) {
+            const uuidScopedTables = new Set([
+              'iam_roles',
+              'iam_delegations',
+              'iam_departments',
+              'iam_access_reviews',
+              'iam_audit_logs',
+              'iam_branches',
+              'iam_access_requests',
+              'kas_boq_items',
+              'kas_tenders',
+            ]);
+            const isUuid = (val: string) =>
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
-        let query = supabase.from(supabaseTable).select('*').order('created_at', { ascending: false });
-        if (activeCompany && activeCompany !== 'all') {
-          if (!uuidScopedTables.has(supabaseTable) || isUuid(activeCompany)) {
-            query = query.eq('company_id', activeCompany);
+            pending = (async () => {
+              let query = supabase.from(supabaseTable).select('*').order('created_at', { ascending: false });
+              if (activeCompany && activeCompany !== 'all') {
+                if (!uuidScopedTables.has(supabaseTable) || isUuid(activeCompany)) {
+                  query = query.eq('company_id', activeCompany);
+                }
+              }
+              const { data, error } = await query;
+              if (!error && Array.isArray(data)) {
+                recentRemoteReads.set(cacheKey, { ts: Date.now(), rows: data });
+                return data;
+              }
+              // Briefly cache failure/empty result for 3s to prevent storm loops on 429/404 tables
+              recentRemoteReads.set(cacheKey, { ts: Date.now() - 2_000, rows: null });
+              return null;
+            })().finally(() => {
+              inFlightRemoteReads.delete(cacheKey);
+            });
+            inFlightRemoteReads.set(cacheKey, pending);
           }
+
+          const remoteData = await pending;
+          if (Array.isArray(remoteData) && remoteData.length > 0) {
+            const merged = mergeRemoteWithPendingLocal(entityKey, remoteData as unknown as T[]);
+            saveLocalStore(entityKey, merged);
+            syncEmployeeMirrorStore(entityKey, merged);
+            return merged;
+          }
+        } catch (e) {
+          console.warn(`Supabase connection notice for ${entityKey}:`, e);
         }
-        const { data, error } = await query;
-        if (!error && Array.isArray(data) && data.length > 0) {
-          const merged = mergeRemoteWithPendingLocal(entityKey, data as unknown as T[]);
-          saveLocalStore(entityKey, merged);
-          syncEmployeeMirrorStore(entityKey, merged);
-          return merged;
-        }
-      } catch (e) {
-        console.warn(`Supabase connection notice for ${entityKey}:`, e);
       }
     }
 
@@ -510,6 +549,7 @@ export const realErpDataStore = {
           } as T);
 
     // 1. Local Storage Persistence
+    invalidateRemoteTableCache(entityKey);
     const current = getLocalStore<T>(entityKey, initialSeed);
     const updated = [scopedRecord, ...current.filter((item) => item.id !== scopedRecord.id)];
     saveLocalStore(entityKey, updated);
@@ -577,6 +617,7 @@ export const realErpDataStore = {
     patch: Partial<T>,
     initialSeed: T[] = []
   ): Promise<T[]> {
+    invalidateRemoteTableCache(entityKey);
     const current = getLocalStore<T>(entityKey, initialSeed);
     const updated = current.map((item) => (item.id === id ? { ...item, ...patch } : item));
     saveLocalStore(entityKey, updated);
@@ -609,6 +650,7 @@ export const realErpDataStore = {
     id: string | number,
     initialSeed: T[] = []
   ): Promise<T[]> {
+    invalidateRemoteTableCache(entityKey);
     const current = getLocalStore<T>(entityKey, initialSeed);
     const updated = current.filter((item) => item.id !== id);
     saveLocalStore(entityKey, updated);
@@ -634,6 +676,7 @@ export const realErpDataStore = {
     entityKey: string,
     data: T[]
   ): Promise<T[]> {
+    invalidateRemoteTableCache(entityKey);
     saveLocalStore(entityKey, data);
     return data;
   },

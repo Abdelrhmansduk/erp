@@ -11,6 +11,7 @@ export const queryClient = new QueryClient({
         if (
           error?.status === 401 ||
           error?.status === 403 ||
+          error?.status === 429 ||
           error?.status === 503 ||
           error?.code === 'PGRST301' ||
           error?.code === 'SUPABASE_STANDBY' ||

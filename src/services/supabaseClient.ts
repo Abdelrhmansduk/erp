@@ -126,6 +126,12 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
 
   try {
     const res = await fetch(input, { ...init, signal: controller.signal });
+    if (res.status === 429) {
+      const retryAfterSec = Number.parseInt(res.headers.get('Retry-After') || '12', 10);
+      const backoffMs = Math.min(30_000, Math.max(8_000, (Number.isFinite(retryAfterSec) ? retryAfterSec : 12) * 1000));
+      remoteCircuitOpenUntilMs = Date.now() + backoffMs;
+      return res;
+    }
     consecutiveRemoteTimeouts = 0;
     return res;
   } catch (err) {

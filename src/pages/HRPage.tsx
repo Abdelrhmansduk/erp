@@ -302,6 +302,7 @@ export type PayrollLifecycleStage =
   | 'LOCKED';
 
 const DEFAULT_MOCK_EMPLOYEES: EmployeeRecord[] = [];
+const EMPTY_RAW_EMPLOYEES: EmployeeRecord[] = [];
 
 const DEFAULT_MOCK_PROMOTIONS: PromotionRecord[] = [];
 
@@ -448,7 +449,11 @@ export const HRPage: React.FC = () => {
   const currentHrUser = authService.getCurrentUser();
   const { isHrefBlocked } = useModuleVisibility();
   const effectiveCompanyCode = activeCompanyId && activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
-  const { data: rawEmployees = [] } = useEmployees();
+  const { data: rawEmployees = EMPTY_RAW_EMPLOYEES } = useEmployees();
+  const rawEmployeesRef = useRef<EmployeeRecord[]>(EMPTY_RAW_EMPLOYEES);
+  rawEmployeesRef.current = Array.isArray(rawEmployees) ? (rawEmployees as EmployeeRecord[]) : EMPTY_RAW_EMPLOYEES;
+  const hrReloadInFlightRef = useRef<boolean>(false);
+  const hrReloadDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { createItem, updateItem, deleteItem } = useTableMutation('employees');
   const { addNotification, setActiveTab: setStoreActiveTab } = useAppStore();
 
@@ -525,53 +530,87 @@ export const HRPage: React.FC = () => {
   }, [handleQuickHrScreenScan]);
 
   const reloadHrData = useCallback(() => {
+    if (hrReloadInFlightRef.current) return;
+    hrReloadInFlightRef.current = true;
     const companyScope = activeCompanyId && activeCompanyId !== 'all' ? activeCompanyId : undefined;
-    void sanitizeHrDemoDataPreservingUserAdditions().then(() => {
-      void realErpDataStore
-        .getRecords<EmployeeRecord>('hr_employees', [], companyScope)
-        .then((hrRows) => {
-          const mergedMap = new Map<string, EmployeeRecord>();
-          for (const emp of rawEmployees as EmployeeRecord[]) {
-            if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
-              mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+    void sanitizeHrDemoDataPreservingUserAdditions()
+      .then(() =>
+        Promise.all([
+          realErpDataStore.getRecords<EmployeeRecord>('hr_employees', [], companyScope).then((hrRows) => {
+            const mergedMap = new Map<string, EmployeeRecord>();
+            for (const emp of rawEmployeesRef.current) {
+              if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
+                mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+              }
             }
-          }
-          for (const emp of Array.isArray(hrRows) ? hrRows : []) {
-            if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
-              mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+            for (const emp of Array.isArray(hrRows) ? hrRows : []) {
+              if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
+                mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+              }
             }
-          }
-          setEmployeesList(Array.from(mergedMap.values()));
-        });
-      realErpDataStore.getRecords<PromotionRecord>('hr_promotions', [], companyScope).then((d) => setPromotions(d));
-      realErpDataStore.getRecords<VacationRequest>('hr_leave_requests', [], companyScope).then((d) => setVacations(d));
-      realErpDataStore.getRecords<AdvanceRequest>('hr_advances', [], companyScope).then((d) => setAdvances(d));
-      realErpDataStore.getRecords<SanctionItem>('hr_sanctions', [], companyScope).then((d) => setSanctions(d));
-      realErpDataStore.getRecords<PermissionRequest>('hr_permissions', [], companyScope).then((d) => setPermissions(d));
-      realErpDataStore.getRecords<RewardRequest>('hr_rewards', [], companyScope).then((d) => setRewards(d));
-      realErpDataStore.getRecords<MaidHrFleetRecord>('hr_maids_fleet', [], companyScope).then((d) => setMaidsFleet(d));
-      realErpDataStore.getRecords<any>('attendances', [], companyScope).then((d) => setAttendancesList(Array.isArray(d) ? d : []));
-      realErpDataStore.getRecords<any>('custodies', [], companyScope).then((d) => setCustodiesList(Array.isArray(d) ? d : []));
-      realErpDataStore.getRecords<any>('payroll_runs', [], companyScope).then((d) => setPostedPayrollRuns(Array.isArray(d) ? d : []));
-      realErpDataStore.getRecords<any>('hr_attendance_payroll_sync', [], companyScope).then((d) => setSyncedAttendanceMap(Array.isArray(d) ? d : []));
-      realErpDataStore
-        .getRecords<EwaWithdrawalRecordStored>('hr_ewa_withdrawals', [], effectiveCompanyCode)
-        .then((d) => setEwaWithdrawals(Array.isArray(d) ? d : []));
-      realErpDataStore
-        .getRecords<DisciplinaryRecordStored>('hr_disciplinary_records', [], effectiveCompanyCode)
-        .then((d) => setDisciplinaryRecords(Array.isArray(d) ? d : []));
-      realErpDataStore
-        .getRecords<SaudiPublicHoliday>('hr_public_holidays', DEFAULT_SAUDI_PUBLIC_HOLIDAYS, effectiveCompanyCode)
-        .then((d) => {
-          setPublicHolidays(Array.isArray(d) && d.length > 0 ? d : DEFAULT_SAUDI_PUBLIC_HOLIDAYS);
-        });
+            setEmployeesList(Array.from(mergedMap.values()));
+          }),
+          realErpDataStore.getRecords<PromotionRecord>('hr_promotions', [], companyScope).then((d) => setPromotions(d)),
+          realErpDataStore.getRecords<VacationRequest>('hr_leave_requests', [], companyScope).then((d) => setVacations(d)),
+          realErpDataStore.getRecords<AdvanceRequest>('hr_advances', [], companyScope).then((d) => setAdvances(d)),
+          realErpDataStore.getRecords<SanctionItem>('hr_sanctions', [], companyScope).then((d) => setSanctions(d)),
+          realErpDataStore.getRecords<PermissionRequest>('hr_permissions', [], companyScope).then((d) => setPermissions(d)),
+          realErpDataStore.getRecords<RewardRequest>('hr_rewards', [], companyScope).then((d) => setRewards(d)),
+          realErpDataStore.getRecords<MaidHrFleetRecord>('hr_maids_fleet', [], companyScope).then((d) => setMaidsFleet(d)),
+          realErpDataStore.getRecords<any>('attendances', [], companyScope).then((d) => setAttendancesList(Array.isArray(d) ? d : [])),
+          realErpDataStore.getRecords<any>('custodies', [], companyScope).then((d) => setCustodiesList(Array.isArray(d) ? d : [])),
+          realErpDataStore.getRecords<any>('payroll_runs', [], companyScope).then((d) => setPostedPayrollRuns(Array.isArray(d) ? d : [])),
+          realErpDataStore.getRecords<any>('hr_attendance_payroll_sync', [], companyScope).then((d) => setSyncedAttendanceMap(Array.isArray(d) ? d : [])),
+          realErpDataStore
+            .getRecords<EwaWithdrawalRecordStored>('hr_ewa_withdrawals', [], effectiveCompanyCode)
+            .then((d) => setEwaWithdrawals(Array.isArray(d) ? d : [])),
+          realErpDataStore
+            .getRecords<DisciplinaryRecordStored>('hr_disciplinary_records', [], effectiveCompanyCode)
+            .then((d) => setDisciplinaryRecords(Array.isArray(d) ? d : [])),
+          realErpDataStore
+            .getRecords<SaudiPublicHoliday>('hr_public_holidays', DEFAULT_SAUDI_PUBLIC_HOLIDAYS, effectiveCompanyCode)
+            .then((d) => {
+              setPublicHolidays(Array.isArray(d) && d.length > 0 ? d : DEFAULT_SAUDI_PUBLIC_HOLIDAYS);
+            }),
+        ])
+      )
+      .finally(() => {
+        hrReloadInFlightRef.current = false;
+      });
+  }, [activeCompanyId, effectiveCompanyCode]);
+
+  // Merge newly arrived React Query employee rows into state without re-fetching all 15 HR tables
+  useEffect(() => {
+    if (!Array.isArray(rawEmployees) || rawEmployees.length === 0) return;
+    setEmployeesList((prev) => {
+      const mergedMap = new Map<string, EmployeeRecord>();
+      for (const emp of rawEmployees as EmployeeRecord[]) {
+        if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
+          mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+        }
+      }
+      for (const emp of prev) {
+        if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
+          mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+        }
+      }
+      return Array.from(mergedMap.values());
     });
-  }, [rawEmployees, activeCompanyId, effectiveCompanyCode]);
+  }, [rawEmployees]);
 
   useEffect(() => {
     reloadHrData();
-    window.addEventListener('erp-data-updated', reloadHrData);
-    return () => window.removeEventListener('erp-data-updated', reloadHrData);
+    const handleDebouncedUpdate = () => {
+      if (hrReloadDebounceRef.current) clearTimeout(hrReloadDebounceRef.current);
+      hrReloadDebounceRef.current = setTimeout(() => {
+        reloadHrData();
+      }, 300);
+    };
+    window.addEventListener('erp-data-updated', handleDebouncedUpdate);
+    return () => {
+      if (hrReloadDebounceRef.current) clearTimeout(hrReloadDebounceRef.current);
+      window.removeEventListener('erp-data-updated', handleDebouncedUpdate);
+    };
   }, [reloadHrData]);
 
   const storeActiveTab = useAppStore((state) => state.activeTab);

@@ -25,6 +25,8 @@ export type CandidateChannelStatus = 'idle' | 'sending' | 'sent' | 'opened' | 'f
 
 export type InterviewQualificationStatus = 'pending' | 'qualified' | 'waitlist' | 'rejected';
 
+export type InterviewMessageLanguageMode = 'bilingual' | 'by_nationality' | 'ar' | 'en';
+
 export interface HrInterviewCandidateRow {
   id: string;
   orderIndex: number;
@@ -33,6 +35,7 @@ export interface HrInterviewCandidateRow {
   email: string;
   jobTitle: string;
   department: string;
+  nationality?: string;
   nationalId: string;
   location: string;
   interviewer: string;
@@ -74,9 +77,12 @@ export interface HrInterviewScheduleConfig {
   senderCompanyNameAr?: string;
   /** Editable company name (English) injected into outgoing bilingual Email messages */
   senderCompanyNameEn?: string;
+  /** Outgoing message language strategy: bilingual (AR+EN), auto by nationality, Arabic only, or English only */
+  messageLanguageMode?: InterviewMessageLanguageMode;
   defaultLocation: string;
   defaultInterviewer: string;
   whatsappTemplate: string;
+  whatsappTemplateEn?: string;
   emailSubjectTemplate: string;
   emailBodyArTemplate: string;
   emailBodyEnTemplate: string;
@@ -99,6 +105,7 @@ export type InterviewCanonicalField =
   | 'email'
   | 'jobTitle'
   | 'department'
+  | 'nationality'
   | 'nationalId'
   | 'location'
   | 'interviewer'
@@ -153,6 +160,7 @@ export interface CreateNextStageOptions {
   arrivalLeadMinutes?: number;
   senderCompanyNameAr?: string;
   senderCompanyNameEn?: string;
+  messageLanguageMode?: InterviewMessageLanguageMode;
   defaultLocation?: string;
   defaultInterviewer?: string;
   /** Optional explicit candidate IDs to promote; defaults to all included candidates with qualificationStatus === 'qualified' */
@@ -301,6 +309,36 @@ export const DEFAULT_QUALIFIED_STAGE_EMAIL_BODY_EN_TEMPLATE = [
   'Please arrive strictly at your exact scheduled arrival time ({arrival_time_en}). We wish you continued success.',
 ].join('\n');
 
+export const DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE_EN = [
+  'Hello {name},',
+  'Greetings from the Human Resources Department at *{company_en}*.',
+  '',
+  'Your interview appointment (*Stage {stage_number}*) for the position of ({job_title}) has been scheduled with the following exact details:',
+  '• *Interview Date:* {date}',
+  '• *Exact Arrival Time:* *{arrival_time_en}*',
+  '• *Interview Slot:* {start_time_en} – {end_time_en} ({duration} mins)',
+  '• *Location:* {location}',
+  '• *Committee:* {interviewer}',
+  '',
+  'Please arrive strictly at your *exact arrival time ({arrival_time_en})* and bring your original ID / Iqama and updated CV.',
+  'Reply to this message to confirm attendance.',
+].join('\n');
+
+export const DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE_EN = [
+  'Congratulations {name}!',
+  'The Human Resources Department at *{company_en}* is pleased to inform you that you have *qualified for Stage {stage_number}* for the position of ({job_title}).',
+  '',
+  'Your next-stage interview details are:',
+  '• *Stage:* Stage {stage_number}',
+  '• *Date:* {date}',
+  '• *Exact Arrival Time:* *{arrival_time_en}*',
+  '• *Interview Slot:* {start_time_en} – {end_time_en} ({duration} mins)',
+  '• *Location:* {location}',
+  '• *Committee:* {interviewer}',
+  '',
+  'Please arrive strictly at your *exact arrival time ({arrival_time_en})*. We wish you continued success.',
+].join('\n');
+
 export function createDefaultInterviewScheduleConfig(
   todayIso?: string,
   isQualifiedNextStage = false
@@ -319,6 +357,7 @@ export function createDefaultInterviewScheduleConfig(
     totalDurationMinutes: isQualifiedNextStage ? 90 : 120,
     bufferMinutesBetween: 0,
     arrivalLeadMinutes: 0,
+    messageLanguageMode: 'bilingual',
     defaultLocation: 'المقر الرئيسي لمجموعة خالد السليم — الرياض (قاعة الموارد البشرية)',
     defaultInterviewer: isQualifiedNextStage
       ? 'اللجنة الفنية والإدارة التنفيذية'
@@ -326,6 +365,9 @@ export function createDefaultInterviewScheduleConfig(
     whatsappTemplate: isQualifiedNextStage
       ? DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE
       : DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE,
+    whatsappTemplateEn: isQualifiedNextStage
+      ? DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE_EN
+      : DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE_EN,
     emailSubjectTemplate: isQualifiedNextStage
       ? DEFAULT_QUALIFIED_STAGE_EMAIL_SUBJECT_TEMPLATE
       : DEFAULT_EMAIL_SUBJECT_TEMPLATE,
@@ -459,6 +501,10 @@ export function createNextStageFromQualified(
       options.senderCompanyNameEn !== undefined
         ? options.senderCompanyNameEn
         : sourceStage.config.senderCompanyNameEn,
+    messageLanguageMode:
+      options.messageLanguageMode !== undefined
+        ? options.messageLanguageMode
+        : sourceStage.config.messageLanguageMode || 'bilingual',
     defaultLocation:
       options.defaultLocation?.trim() || sourceStage.config.defaultLocation,
     defaultInterviewer:
@@ -722,6 +768,17 @@ const FIELD_HEADER_SYNONYMS: Record<InterviewCanonicalField, string[]> = {
     'division',
     'section',
   ],
+  nationality: [
+    'الجنسية',
+    'جنسية',
+    'جنسيه',
+    'الدولة',
+    'البلد',
+    'nationality',
+    'country',
+    'citizenship',
+    'nat',
+  ],
   nationalId: [
     'رقم الهوية',
     'الهوية',
@@ -816,6 +873,7 @@ export function autoDetectInterviewColumns(
     email: '',
     jobTitle: '',
     department: '',
+    nationality: '',
     nationalId: '',
     location: '',
     interviewer: '',
@@ -835,6 +893,7 @@ export function autoDetectInterviewColumns(
     'email',
     'jobTitle',
     'department',
+    'nationality',
     'nationalId',
     'location',
     'interviewer',
@@ -1037,6 +1096,7 @@ export function buildCandidatesFromSheetPreview(
     const email = readField(row, 'email');
     const jobTitle = readField(row, 'jobTitle') || 'مرشح للمعاينة الوظيفية';
     const department = readField(row, 'department') || 'الموارد البشرية';
+    const nationality = readField(row, 'nationality');
     const nationalId = normalizeDigitsToAscii(readField(row, 'nationalId'));
     const location = readField(row, 'location') || config.defaultLocation;
     const interviewer = readField(row, 'interviewer') || config.defaultInterviewer;
@@ -1057,6 +1117,7 @@ export function buildCandidatesFromSheetPreview(
       email,
       jobTitle,
       department,
+      nationality,
       nationalId,
       location,
       interviewer,
@@ -1321,27 +1382,117 @@ export function interpolateInterviewTemplate(
   });
 }
 
+// ─── Language & Nationality Resolution (Bilingual / By Nationality / AR / EN) ─
+
+const ARAB_NATIONALITY_KEYWORDS = [
+  'سعودي', 'سعوديه', 'السعودي', 'السعوديه', 'saudi', 'ksa',
+  'مصري', 'مصريه', 'مصر', 'egypt', 'egyptian',
+  'سوداني', 'سودانيه', 'السودان', 'سودان', 'sudan', 'sudanese',
+  'اردني', 'اردنيه', 'الاردن', 'اردن', 'jordan', 'jordanian',
+  'يمني', 'يمنيه', 'اليمن', 'يمن', 'yemen', 'yemeni',
+  'سوري', 'سوريه', 'سوريا', 'syria', 'syrian',
+  'لبناني', 'لبنانيه', 'لبنان', 'lebanon', 'lebanese',
+  'فلسطيني', 'فلسطينيه', 'فلسطين', 'palestine', 'palestinian',
+  'كويتي', 'كويتيه', 'الكويت', 'kuwait', 'kuwaiti',
+  'اماراتي', 'اماراتيه', 'الامارات', 'emirati', 'uae',
+  'بحريني', 'بحرينيه', 'البحرين', 'bahrain', 'bahraini',
+  'قطري', 'قطريه', 'قطر', 'qatar', 'qatari',
+  'عماني', 'عمانيه', 'عمان', 'oman', 'omani',
+  'عراقي', 'عراقيه', 'العراق', 'عراق', 'iraq', 'iraqi',
+  'مغربي', 'مغربيه', 'المغرب', 'morocco', 'moroccan',
+  'تونسي', 'تونسيه', 'تونس', 'tunisia', 'tunisian',
+  'جزائري', 'جزائريه', 'الجزائر', 'algeria', 'algerian',
+  'ليبي', 'ليبيه', 'ليبيا', 'libya', 'libyan',
+  'موريتاني', 'موريتانيا', 'mauritania',
+  'صومالي', 'الصومال', 'somalia',
+  'جيبوتي', 'djibouti',
+  'عربي', 'عربيه', 'arab',
+];
+
+export function isArabicNationality(nationality?: string, candidateName?: string): boolean {
+  const normNat = normalizeHeaderToken(nationality || '');
+  if (normNat) {
+    return ARAB_NATIONALITY_KEYWORDS.some((kw) => normNat.includes(kw));
+  }
+  const cleanName = String(candidateName || '').trim();
+  if (cleanName && /[\u0600-\u06FF]/.test(cleanName)) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveCandidateMessageLanguage(
+  candidate: Pick<HrInterviewCandidateRow, 'nationality' | 'candidateName'> | null | undefined,
+  config: Pick<HrInterviewScheduleConfig, 'messageLanguageMode'>
+): 'bilingual' | 'ar' | 'en' {
+  const mode = config.messageLanguageMode || 'bilingual';
+  if (mode === 'ar') return 'ar';
+  if (mode === 'en') return 'en';
+  if (mode === 'by_nationality') {
+    const hasNat = Boolean(candidate?.nationality && candidate.nationality.trim());
+    if (hasNat) {
+      return isArabicNationality(candidate?.nationality, candidate?.candidateName) ? 'ar' : 'en';
+    }
+    const cleanName = String(candidate?.candidateName || '').trim();
+    if (cleanName && /[\u0600-\u06FF]/.test(cleanName)) return 'ar';
+    if (cleanName && /[A-Za-z]/.test(cleanName)) return 'en';
+    return 'bilingual';
+  }
+  return 'bilingual';
+}
+
+export function getCandidateLanguageBadgeLabelAr(lang: 'bilingual' | 'ar' | 'en'): string {
+  if (lang === 'ar') return 'عربي';
+  if (lang === 'en') return 'English';
+  return 'عربي + EN';
+}
+
 export function buildInterviewWhatsAppLink(
   candidate: HrInterviewCandidateRow,
   config: HrInterviewScheduleConfig,
   companyNameAr = 'مجموعة خالد السليم',
   stageMeta?: { stageNameAr?: string; stageNumber?: number }
-): { waUrl: string; normalizedPhone: string; messageText: string } {
+): { waUrl: string; normalizedPhone: string; messageText: string; effectiveLanguage: 'bilingual' | 'ar' | 'en' } {
   const normalizedPhone = normalizePhoneForWhatsApp(candidate.phone);
-  const messageText = interpolateInterviewTemplate(
-    config.whatsappTemplate || DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE,
+  const effectiveLanguage = resolveCandidateMessageLanguage(candidate, config);
+  const isNextStage = (stageMeta?.stageNumber || 1) > 1;
+  const arTemplate =
+    config.whatsappTemplate ||
+    (isNextStage ? DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE : DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE);
+  const enTemplate =
+    config.whatsappTemplateEn ||
+    (isNextStage ? DEFAULT_QUALIFIED_STAGE_WHATSAPP_TEMPLATE_EN : DEFAULT_WHATSAPP_INTERVIEW_TEMPLATE_EN);
+
+  const arText = interpolateInterviewTemplate(
+    arTemplate,
     candidate,
     config,
     companyNameAr,
     'Khalid Al-Sulaim Group',
     stageMeta
   );
+  const enText = interpolateInterviewTemplate(
+    enTemplate,
+    candidate,
+    config,
+    companyNameAr,
+    'Khalid Al-Sulaim Group',
+    stageMeta
+  );
+
+  const messageText =
+    effectiveLanguage === 'ar'
+      ? arText
+      : effectiveLanguage === 'en'
+        ? enText
+        : `${arText}\n\n━━━━━━━━━━━━━━\n\n${enText}`;
+
   const encoded = encodeURIComponent(messageText);
   const waUrl = normalizedPhone
     ? `https://wa.me/${normalizedPhone}?text=${encoded}`
     : `https://wa.me/?text=${encoded}`;
 
-  return { waUrl, normalizedPhone, messageText };
+  return { waUrl, normalizedPhone, messageText, effectiveLanguage };
 }
 
 export async function dispatchCandidateWhatsAppInvite(params: {
@@ -1518,18 +1669,22 @@ export async function dispatchCandidateEmailInvite(params: {
     stageMeta
   );
 
+  const effectiveLanguage = resolveCandidateMessageLanguage(candidate, config);
+  const resolvedSubjectAr = subjectAr.includes(effectiveCompanyAr)
+    ? subjectAr
+    : `${effectiveCompanyAr} — ${subjectAr}`;
+  const resolvedSubjectEn = `${effectiveCompanyEn} — Stage ${stageMeta.stageNumber} Interview (${candidate.exactArrivalTimeEn})`;
+
   const composed = composeReemHrOfficialEmail({
     templateId: 'CUSTOM_OFFICIAL_CORRESPONDENCE',
     recipientEmails: [cleanEmail],
     ccEmails: [...REEM_HR_SIGNATORY.defaultCc],
     recipientNameAr: candidate.candidateName,
     recipientNameEn: candidate.candidateName,
-    customSubjectAr: subjectAr.includes(effectiveCompanyAr)
-      ? subjectAr
-      : `${effectiveCompanyAr} — ${subjectAr}`,
-    customSubjectEn: `${effectiveCompanyEn} — Stage ${stageMeta.stageNumber} Interview (${candidate.exactArrivalTimeEn})`,
-    customBodyAr: bodyAr,
-    customBodyEn: bodyEn,
+    customSubjectAr: effectiveLanguage === 'en' ? resolvedSubjectEn : resolvedSubjectAr,
+    customSubjectEn: effectiveLanguage === 'ar' ? resolvedSubjectAr : resolvedSubjectEn,
+    customBodyAr: effectiveLanguage === 'en' ? '' : bodyAr,
+    customBodyEn: effectiveLanguage === 'ar' ? '' : bodyEn,
     includeReemSignature: true,
   });
 
@@ -1565,6 +1720,7 @@ export function downloadInterviewUploadTemplateXlsx(entityCode = 'SAF'): Uint8Ar
     'اسم المرشح',
     'رقم الجوال',
     'البريد الإلكتروني',
+    'الجنسية',
     'المسمى الوظيفي',
     'القسم',
     'رقم الهوية / الإقامة',
@@ -1579,6 +1735,7 @@ export function downloadInterviewUploadTemplateXlsx(entityCode = 'SAF'): Uint8Ar
       'عبدالله محمد القحطاني',
       '0551234567',
       'abdullah.candidate@example.com',
+      'سعودي',
       'أخصائي موارد بشرية',
       'الموارد البشرية',
       '1098765432',
@@ -1588,21 +1745,23 @@ export function downloadInterviewUploadTemplateXlsx(entityCode = 'SAF'): Uint8Ar
       'خبرة 4 سنوات في نظام العمل السعودي',
     ],
     [
-      'سارة فهد العتيبي',
+      'Maria Santos',
       '0509876543',
-      'sara.candidate@example.com',
-      'محاسب مالي',
-      'المالية والمحاسبة',
-      '1087654321',
+      'maria.candidate@example.com',
+      'الفلبين',
+      'Operations Coordinator',
+      'Operations',
+      '2087654321',
       'المقر الرئيسي — الرياض (قاعة الاجتماعات 1)',
-      'لجنة الموارد البشرية والمالية',
+      'لجنة الموارد البشرية',
       '',
-      'حاصلة على شهادة SOCPA',
+      'Bilingual candidate sample',
     ],
     [
       'فيصل خالد الدوسري',
       '0543219876',
       'faisal.candidate@example.com',
+      'سعودي',
       'مشرف عمليات وتشغيل',
       'التشغيل والاستقدام',
       '1076543210',
