@@ -122,8 +122,10 @@ export const LegalCompliancePage: React.FC = () => {
         </div>
 
         <div className="card-pistachio-band" style={{ padding: '20px', borderRadius: '16px' }}>
-          <span style={{ fontSize: '12px', color: '#141414', fontWeight: 550 }}>نسبة الامتثال المؤسسي</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '4px' }}>100%</div>
+          <span style={{ fontSize: '12px', color: '#141414', fontWeight: 550 }}>حالة الامتثال المؤسسي</span>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '4px' }}>
+            {undertakings.length > 0 ? 'موثق رقمياً' : 'قيد الانتظار'}
+          </div>
           <span className="pill-tag-mint text-[11px] mt-2">مطابقة نظام PDPL ومكافحة الجرائم</span>
         </div>
 

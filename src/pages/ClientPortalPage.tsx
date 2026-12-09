@@ -60,20 +60,20 @@ export const ClientPortalPage: React.FC = () => {
       if (records && records.length > 0) {
         const mapped: ClientContract[] = records.map((r, i) => ({
           id: r.id || `c-${i}`,
-          contractNumber: r.contract_no || r.id || `MSN-2026-${String(i + 1).padStart(4, '0')}`,
-          workerName: r.worker_name || r.maid_name || 'عاملة منزلية معتمدة',
-          profession: r.profession || 'عاملة منزلية',
-          nationality: r.nationality || 'إثيوبيا',
-          passportNumber: r.passport_number || 'EP9920145',
-          status: (r.status || 'حجز الطيران') as any,
-          progressPct: r.status === 'مكتمل ومسلم' ? 100 : r.status === 'حجز الطيران' ? 85 : 50,
-          startDate: r.created_at?.slice(0, 10) || '2026-07-15',
-          expectedArrival: r.expected_arrival || '2026-09-10',
-          amount: Number(r.amount) || 14500,
-          paidAmount: Number(r.paid_amount) || (i === 0 ? 11000 : 18500),
-          guaranteeDaysLeft: Number(r.guarantee_days_left) || 90,
-          agencyName: r.agency_name || 'وكالة دماس الدولية (DAMAS ETH)',
-          flightDetails: r.flight_details || 'الخطوط السعودية SV-840 - الوصول: مطار الملك خالد الدولي',
+          contractNumber: r.contract_no || r.contract_number || r.id || '',
+          workerName: r.worker_name || r.maid_name || '—',
+          profession: r.profession || 'غير محدد',
+          nationality: r.nationality || 'غير محدد',
+          passportNumber: r.passport_number || r.maid_passport || '—',
+          status: (r.status || r.stage || 'مسجل') as any,
+          progressPct: r.status === 'مكتمل ومسلم' || r.stage === 'مكتمل' ? 100 : r.status === 'حجز الطيران' ? 85 : 50,
+          startDate: r.created_at?.slice(0, 10) || '—',
+          expectedArrival: r.expected_arrival || '—',
+          amount: Number(r.amount || r.total_amount || 0),
+          paidAmount: Number(r.paid_amount || 0),
+          guaranteeDaysLeft: Number(r.guarantee_days_left ?? 0),
+          agencyName: r.agency_name || r.external_office || '—',
+          flightDetails: r.flight_details || '—',
         }));
         setContractsList(mapped);
       }
@@ -271,14 +271,14 @@ export const ClientPortalPage: React.FC = () => {
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
             {completedContracts.length} عقود
           </div>
-          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>100% نسبة الرضا</span>
+          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>سجل التسليم الفعلي</span>
         </div>
 
         {/* Card 3: Pitch Black Featured Card */}
         <div className="card-pricing-featured" style={{ padding: '24px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>إجمالي المدفوعات الموثقة</span>
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            33,000 ⃁
+            {contractsList.reduce((sum, c) => sum + (Number(c.paidAmount) || 0), 0).toLocaleString()} ⃁
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>فواتير ZATCA معتمدة</span>
         </div>
@@ -287,12 +287,19 @@ export const ClientPortalPage: React.FC = () => {
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>سريان الضمان والحماية</span>
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            90 يوماً
+            {contractsList.filter(c => (c.guaranteeDaysLeft || 0) > 0).length} عقد
           </div>
           <div className="w-full h-1.5 bg-[#f3f3f3] rounded-full overflow-hidden mt-2">
-            <div className="w-full h-full bg-[#141414] rounded-full" />
+            <div
+              className="h-full bg-[#141414] rounded-full transition-all"
+              style={{
+                width: contractsList.length > 0
+                  ? `${Math.round((contractsList.filter(c => (c.guaranteeDaysLeft || 0) > 0).length / contractsList.length) * 100)}%`
+                  : '0%',
+              }}
+            />
           </div>
-          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>ضمان رسمي شامل</span>
+          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>الضمان النظامي (90 يوماً مساند)</span>
         </div>
       </div>
 

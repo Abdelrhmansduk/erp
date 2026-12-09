@@ -302,10 +302,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isAdminUser = authService.isAdmin(effectiveProfile);
     const userCompanyUpper = (resolvedScope.companyId || '').toUpperCase();
 
+    const activeCompanyUpper = String(activeCompanyId || '').toUpperCase();
+    const isActiveKasCompany = activeCompanyUpper === 'KAS';
+
+    const KAS_BLOCKED_RECRUITMENT_SECTIONS = new Set([
+      'dept-3-recruitment',
+      'dept-4-rental',
+      'dept-5-ats',
+      'dept-8-shelter',
+      'musaned-escrow',
+      'suppliers-agents',
+    ]);
+
     const isItemCompanyAllowed = (item: NavItem): boolean => {
+      if (isActiveKasCompany && KAS_BLOCKED_RECRUITMENT_SECTIONS.has(item.id)) {
+        return false;
+      }
       if (!item.exclusiveToCompany) return true;
       if (item.exclusiveToCompany.toUpperCase() === 'KAS') {
-        return authService.canAccessKasCompanyOrReports(effectiveProfile);
+        return isActiveKasCompany && authService.canAccessKasCompanyOrReports(effectiveProfile);
       }
       if (isAdminUser) return true;
       if (grantedIds.has(item.id) || (item.href && grantedHrefs.has(item.href))) return true;
@@ -523,7 +538,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     >
       {/* 1. Top Corporate Brand & Collapse Controller Header */}
       <div className={`${effectiveMode === 'compact' ? 'p-2.5' : 'p-3.5'} border-b border-[#f0f0f0] space-y-2.5`}>
-        <div className="flex items-center justify-between gap-2">
+        <div
+          className={
+            effectiveMode === 'compact'
+              ? 'flex flex-col items-center gap-2'
+              : 'flex items-center justify-between gap-2'
+          }
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 app-icon-squircle bg-[#141414] text-[#ffffff] flex items-center justify-center font-bold text-xs shrink-0">
               {resolvedScope.companyId.toUpperCase() === 'KAS' ? 'KAS' : 'KS'}

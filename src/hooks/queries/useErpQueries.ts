@@ -118,6 +118,26 @@ export function useVouchers(options: ListOptions = {}) {
   return useTableData('vouchers', options, []);
 }
 
+export function useHousingProperties(options: ListOptions = {}) {
+  return useTableData('hr_housing_properties', options, []);
+}
+
+export function useHousingRooms(options: ListOptions = {}) {
+  return useTableData('hr_housing_rooms', options, []);
+}
+
+export function useHousingAssignments(options: ListOptions = {}) {
+  return useTableData('hr_housing_assignments', options, []);
+}
+
+export function useHousingMaintenanceTickets(options: ListOptions = {}) {
+  return useTableData('hr_housing_maintenance_tickets', options, []);
+}
+
+export function useHousingUtilityAndSafetyLogs(options: ListOptions = {}) {
+  return useTableData('hr_housing_utility_and_safety_logs', options, []);
+}
+
 // --- Generic Mutation Hook for Real-time Tenant-Scoped CRUD ---
 export function useTableMutation<T = Record<string, any>>(tableName: ErpTableName) {
   const queryClient = useQueryClient();

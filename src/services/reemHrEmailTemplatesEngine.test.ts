@@ -62,7 +62,8 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
     );
     expect(REEM_HR_SIGNATORY.email).toBe('HR@kas.sa');
     expect(REEM_HR_SIGNATORY.mobile).toBe('+966 553452122');
-    expect(REEM_HR_SIGNATORY.defaultCc).toEqual(['Khalid@kas.sa']);
+    expect(REEM_HR_SIGNATORY.defaultCc).toEqual([]);
+    expect(REEM_HR_SIGNATORY.optionalExecutiveCc).toBe('Khalid@kas.sa');
     expect(REEM_HR_SIGNATORY.groupNameAr).toBe('مجموعة الخالد السليم');
     expect(REEM_HR_SIGNATORY.groupNameEn).toBe('KHALID AL-SULAIM TRADING GROUP');
 
@@ -138,7 +139,7 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
       'Q4 Field Excellence Incentive Regulation Approval - اعتماد تنظيم حوافز التميز الميداني للربع الرابع'
     );
     expect(composed.fromEmail).toBe('HR@kas.sa');
-    expect(composed.ccEmails).toContain('Khalid@kas.sa');
+    expect(composed.ccEmails).toEqual([]);
     expect(composed.attachments).toEqual([]);
     expect(composed.attachmentFileName).toBeNull();
     expect(composed.htmlBody).not.toContain('المرفقات المرفقة مع الرسالة:');
@@ -397,7 +398,7 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
 
       expect(res.subject).toContain(' - ');
       expect(res.fromEmail).toBe('HR@kas.sa');
-      expect(res.ccEmails).toEqual(['Khalid@kas.sa']);
+      expect(res.ccEmails).toEqual([]);
       expect(res.attachmentFileName).toBeNull();
       expect(res.htmlBody).not.toContain(LEGACY_RIYAL_TEXT);
       expect(res.plainTextBody).not.toContain(LEGACY_RIYAL_TEXT);
@@ -452,7 +453,7 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
     expect(composed.emlContent).toContain('X-Unsent: 1\r\n');
     expect(composed.emlContent).toContain('From: "Reem Bin Hussain - HR" <HR@kas.sa>\r\n');
     expect(composed.emlContent).toContain('To: a.alkinani.acc@kas.sa\r\n');
-    expect(composed.emlContent).toContain('Cc: Khalid@kas.sa\r\n');
+    expect(composed.emlContent).not.toContain('Cc: Khalid@kas.sa\r\n');
     expect(composed.emlContent).toContain('MIME-Version: 1.0\r\n');
     expect(composed.emlContent).toContain(
       'Content-Type: multipart/related; type="multipart/alternative"; boundary="'

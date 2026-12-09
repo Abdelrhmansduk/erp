@@ -241,8 +241,7 @@ export function playPersonaChime(persona: AssistantPersona, sessionId?: number):
         pendingChimeTimeout = null;
         resolve();
       }, 240);
-    } catch (err) {
-      console.debug('[Audio] Chime error:', err);
+    } catch {
       resolve();
     }
   });
@@ -324,15 +323,59 @@ export function playPreRecordedAudio(
   }
 }
 
+// Direct lookup of core pre-recorded phrases -> AUDIO_ASSETS keys for 0ms client-side playback
+const CORE_PHRASE_ASSET_KEYS: Record<AssistantPersona, Record<string, string>> = {
+  faris: {
+    'أهلاً بكم في مجموعة خالد السليم! أنا فارس، مرشدكم الرقمي الذكي.': 'faris_intro',
+    'أهلاً بك، أنا فارس معك الآن، جاهز لمساعدتك في كل ما تحتاج.': 'faris_switch',
+    'لبيك! أنا فارس معك، تفضل بسؤالك.': 'faris_wake',
+    'تم تفعيل الاستماع للمناداة. يمكنك مناداتي بقولك: يا فارس.': 'faris_wake_enabled',
+  },
+  noura: {
+    'أهلاً بكم في مجموعة خالد السليم! أنا نُورة، مرشدتكم الرقمية الذكية.': 'noura_intro',
+    'مرحباً بكِ، أنا نُورة معكِ الآن، يسعدني خدمتكِ في المنظومة.': 'noura_switch',
+    'لبيكِ! أنا نُورة معكِ، تفضلي بسؤالكِ.': 'noura_wake',
+    'تم تفعيل الاستماع للمناداة. يمكنكِ مناداتي بقولكِ: يا نُورة.': 'noura_wake_enabled',
+    'أهلاً بكِ في بوابة مراكز الإيواء والتسكين والرعاية المتكاملة.': 'noura_shelter',
+    'أهلاً بكم في مركز الإيواء والرعاية الإنسانية الشاملة.': 'noura_shelter',
+  },
+};
+
+// Track if dynamic cloud TTS (/api/tts Tier 3) returned 503 with a 60s cooldown so studio-clip lookup recovers cleanly
+let cloudDynamicTtsUnavailableUntil = 0;
+
 /**
- * Clean and prepare text for fluent Arabic speech synthesis
- * Converts technical acronyms and currency symbols into natural spoken Arabic.
+ * Clean and prepare text for fluent, natural Arabic speech synthesis without micro-stutters.
+ * Preserves Arabic words inside parentheses, normalizes numbers, and avoids stacked commas.
  */
-function cleanSpeechText(text: string): string {
-  return text
-    .replace(/\{[\s\S]*?"tool_call"[\s\S]*?\}[\s\S]*?\}/g, '')
-    .replace(/\{[\s\S]*?\}/g, '')
-    .replace(/```[\s\S]*?```/g, '')
+export function cleanSpeechText(text: string, persona: AssistantPersona = 'faris'): string {
+  const strippedLines = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\{[\s\S]*?"tool_call"[\s\S]*?\}[\s\S]*?\}/g, ' ')
+    .replace(/\{[\s\S]*?\}/g, ' ')
+    // Drop instructional prompt-template lines ("قل أو اكتب: ...") when speaking aloud
+    .split(/\r?\n/)
+    .filter((line) => {
+      const t = line.trim();
+      if (!t) return false;
+      if (/^(?:[-•*▪◦]\s*)?(?:قل أو اكتب|لإصدار .* اكتب|لتسجيل .* اكتب|لإضافة .* اكتب|لتسكين .* اكتب|لتسعير .* اكتب)(?=$|[\s:،(])/.test(t)) {
+        return false;
+      }
+      return true;
+    })
+    .join('. ');
+
+  return strippedLines
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/أبشر\s*\/\s*أبشري/g, persona === 'noura' ? 'أبشري' : 'أبشر')
+    // Remove English thousands separators (e.g. 485,200 -> 485200) and .00 decimals so TTS reads one smooth number
+    .replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1')
+    .replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1')
+    .replace(/(\d)\.00\b/g, '$1')
+    // Keep Arabic words inside parentheses; drop pure Latin/symbol parentheticals like (ZATCA) or ()
+    .replace(/\(([^)]*[\u0600-\u06FF][^)]*)\)/g, ' $1 ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\bZATCA\b/gi, 'زاتكا')
     .replace(/\bSMACC\b/gi, 'المحاسبة')
     .replace(/\bBOQ\b/gi, 'جدول الكميات')
@@ -342,25 +385,30 @@ function cleanSpeechText(text: string): string {
     .replace(/\bCRM\b/gi, 'إدارة العملاء')
     .replace(/\bIAM\b/gi, 'إدارة الهوية والصلاحيات')
     .replace(/\bSLA\b/gi, 'اتفاقية مستوى الخدمة')
+    .replace(/\bPDPL\b/gi, 'حماية البيانات الشخصية')
+    .replace(/\bCST\b/gi, 'هيئة الاتصالات')
     .replace(/\bVIP\b/gi, 'كبار العملاء')
     .replace(/\bB2B\b/gi, 'قطاع الأعمال')
-    .replace(/[\u20C1\uE900]|ر\.س|SAR/gi, 'ريال سعودي')
-    .replace(/[*_#`~]/g, '')
-    .replace(/•/g, '، ')
+    .replace(/[\u20C1\uE900]|ر\.س|SAR/gi, ' ريال سعودي ')
+    .replace(/([^\s/]+)\/([^\s/]+)/g, '$1 أو $2')
+    .replace(/[*_#`~"«»“”]/g, '')
+    .replace(/[•▪◦]/g, '. ')
     .replace(/\|/g, '، ')
-    .replace(/\(.*?\)/g, '')
-    .replace(/\[.*?\]/g, '')
-    .replace(/https?:\/\/\S+/g, '')
     .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F100}-\u{1F1FF}\u{1F200}-\u{1F2FF}]/gu, '')
-    .replace(/[\n\r]+/g, '، ')
-    .replace(/\+/g, ' زائد ')
+    .replace(/\+/g, ' ')
+    // Collapse stacked colons, dashes, and commas that cause TTS prosody micro-pauses/choppiness
+    .replace(/:\s*[.،,\-–—]+/g, ': ')
+    .replace(/(?:^|\s)[-–—]+(?:\s|$)/g, ' ')
+    .replace(/[،,:؛.\s]*([.؟!])[،,:؛.\s]*/g, '$1 ')
+    .replace(/[،,]+\s*[،,]+/g, '، ')
+    .replace(/\s+([،.:؟!])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 const clientTtsBlobCache = new Map<string, Blob>();
 
-function trimForSpokenCadence(clean: string, maxChars = 420): string {
+function trimForSpokenCadence(clean: string, maxChars = 320): string {
   if (clean.length <= maxChars) return clean;
   const slice = clean.slice(0, maxChars);
   const lastStop = Math.max(
@@ -370,14 +418,172 @@ function trimForSpokenCadence(clean: string, maxChars = 420): string {
     slice.lastIndexOf('؟'),
     slice.lastIndexOf('،')
   );
-  return lastStop > 120 ? slice.slice(0, lastStop).trim() : slice.trim();
+  return lastStop > 95 ? slice.slice(0, lastStop).trim() : slice.trim();
+}
+
+function splitIntoSpokenChunks(text: string, maxChunkLen = 175): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxChunkLen) return [trimmed];
+
+  const rawSentences = trimmed
+    .split(/(?<=[.؟!۔؛])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  let current = '';
+
+  const pushLongClause = (clause: string) => {
+    if (clause.length <= maxChunkLen) {
+      chunks.push(clause);
+      return;
+    }
+    const parts = clause.split(/(?<=[،,:])\s+/).map((p) => p.trim()).filter(Boolean);
+    let sub = '';
+    for (const part of parts) {
+      if (!sub) {
+        sub = part;
+      } else if (sub.length + 1 + part.length <= maxChunkLen) {
+        sub = `${sub} ${part}`;
+      } else {
+        chunks.push(sub);
+        sub = part;
+      }
+    }
+    if (sub) chunks.push(sub);
+  };
+
+  for (const sentence of rawSentences) {
+    if (!current) {
+      if (sentence.length > maxChunkLen) {
+        pushLongClause(sentence);
+      } else {
+        current = sentence;
+      }
+    } else if (current.length + 1 + sentence.length <= maxChunkLen) {
+      current = `${current} ${sentence}`;
+    } else {
+      chunks.push(current);
+      if (sentence.length > maxChunkLen) {
+        current = '';
+        pushLongClause(sentence);
+      } else {
+        current = sentence;
+      }
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.length > 0 ? chunks : [trimmed];
+}
+
+async function resolveBrowserVoices(): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const existing = window.speechSynthesis.getVoices();
+  if (existing && existing.length > 0) return existing;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        window.speechSynthesis.removeEventListener?.('voiceschanged', onVoices);
+      } catch { }
+      resolve(window.speechSynthesis.getVoices() || []);
+    };
+    const onVoices = () => finish();
+    try {
+      window.speechSynthesis.addEventListener?.('voiceschanged', onVoices);
+    } catch { }
+    setTimeout(finish, 220);
+  });
+}
+
+function selectBestArabicVoice(
+  voices: SpeechSynthesisVoice[],
+  persona: AssistantPersona
+): { voice: SpeechSynthesisVoice | null; isNaturalNeural: boolean } {
+  const arabicVoices = voices.filter((v) => {
+    const lang = (v.lang || '').toLowerCase();
+    const name = (v.name || '').toLowerCase();
+    return lang.startsWith('ar') || name.includes('arabic') || name.includes('عرب');
+  });
+
+  if (arabicVoices.length === 0) {
+    return { voice: null, isNaturalNeural: false };
+  }
+
+  const femaleTokens = [
+    'zariyah', 'salma', 'fatima', 'hala', 'rana', 'amira', 'noura', 'nour',
+    'laila', 'layla', 'mariam', 'maryam', 'zeina', 'hoda', 'sana', 'yasmin', 'female', 'woman',
+  ];
+  const maleTokens = [
+    'hamed', 'maged', 'majed', 'shakir', 'tarik', 'tariq', 'omar', 'ahmed',
+    'fahed', 'khalid', 'naayf', 'male', 'man',
+  ];
+
+  let bestVoice = arabicVoices[0];
+  let bestScore = -9999;
+
+  for (const v of arabicVoices) {
+    const name = (v.name || '').toLowerCase();
+    const lang = (v.lang || '').toLowerCase();
+    let score = 0;
+
+    // Strongly prefer smooth Neural / Natural / Online voices over legacy robotic SAPI5 desktop voices
+    const isNatural =
+      name.includes('natural') ||
+      name.includes('neural') ||
+      name.includes('online') ||
+      name.includes('multilingual');
+    if (isNatural) score += 130;
+    if (v.localService === false) score += 65;
+    if (name.includes('google')) score += 55;
+
+    // Prefer Saudi Arabic (ar-SA), then Gulf Arabic, then general Arabic
+    if (lang === 'ar-sa') score += 60;
+    else if (/^ar-(ae|kw|qa|bh|om)/.test(lang)) score += 35;
+    else if (lang.startsWith('ar')) score += 15;
+
+    // Penalize legacy offline SAPI5 voices that sound choppy when synthesized
+    if ((name.includes('naayf') || name.includes('hoda')) && !isNatural) {
+      score -= 55;
+    }
+
+    const isFemale = femaleTokens.some((t) => name.includes(t));
+    const isMale = maleTokens.some((t) => name.includes(t));
+
+    if (persona === 'noura') {
+      if (isFemale) score += 95;
+      if (isMale) score -= 85;
+    } else {
+      if (isMale) score += 95;
+      if (isFemale) score -= 85;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestVoice = v;
+    }
+  }
+
+  const bestName = (bestVoice?.name || '').toLowerCase();
+  const isNaturalNeural =
+    bestName.includes('natural') ||
+    bestName.includes('neural') ||
+    bestName.includes('online') ||
+    bestVoice?.localService === false;
+
+  return { voice: bestVoice, isNaturalNeural };
 }
 
 /**
  * Dynamic speech synthesis engine:
  * 1. Immediately stops all previous audio & increments activePlaybackId so no two voices ever overlap.
- * 2. Tries /api/tts endpoint (Saudi Neural Voices: ar-SA-HamedNeural for Faris, ar-SA-ZariyahNeural for Noura).
- * 3. Uses Web Speech API fallback ONLY if /api/tts network request failed (never when intentionally stopped).
+ * 2. Plays exact core studio MP3s in 0ms when matched on client.
+ * 3. Tries /api/tts endpoint (Tier 1 pre-baked Salim/Noura studio clips + Tier 2 KV + Tier 3 cloud neural TTS).
+ * 4. Uses smooth, unwarped, sentence-chunked Natural Saudi Web Speech API fallback when /api/tts is unconfigured.
  */
 export async function speakDynamicSpeech(
   text: string,
@@ -389,8 +595,15 @@ export async function speakDynamicSpeech(
   },
   existingSessionId?: number
 ) {
-  const rawClean = cleanSpeechText(text);
-  const clean = trimForSpokenCadence(rawClean, 420);
+  const rawNormalized = (text || '').replace(/\s+/g, ' ').trim();
+  const directAssetKey = CORE_PHRASE_ASSET_KEYS[persona]?.[rawNormalized];
+  if (directAssetKey) {
+    const playedDirect = playPreRecordedAudio(directAssetKey, callbacks, existingSessionId);
+    if (playedDirect) return;
+  }
+
+  const rawClean = cleanSpeechText(text, persona);
+  const clean = trimForSpokenCadence(rawClean, 320);
   if (!clean) {
     callbacks?.onEnd?.();
     return;
@@ -407,25 +620,32 @@ export async function speakDynamicSpeech(
     isTestEnv ||
     window.localStorage.getItem('DISABLE_SERVER_TTS') === 'true';
 
-  if (!serverTtsDisabled) {
+  const cloudTtsCoolingDown = Date.now() < cloudDynamicTtsUnavailableUntil;
+  const shouldCheckServerTts =
+    !serverTtsDisabled && (!cloudTtsCoolingDown || rawNormalized.length <= 180);
+
+  if (shouldCheckServerTts) {
     try {
-      const cacheKey = `${persona}:${clean}`;
+      const cacheKey = `${persona}:${rawNormalized.slice(0, 240)}|${clean}`;
       let blob = clientTtsBlobCache.get(cacheKey);
 
       if (!blob) {
         const controller = new AbortController();
         activeFetchController = controller;
-        let timedOut = false;
+        const fetchTimeoutMs = cloudTtsCoolingDown ? 1400 : 5500;
         const timeoutId = setTimeout(() => {
-          timedOut = true;
           controller.abort();
-        }, 8500);
+        }, fetchTimeoutMs);
 
         // Always POST: spoken text never appears in URLs, proxy logs, or browser history (PDPL)
         const res = await fetch('/api/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: clean, persona }),
+          body: JSON.stringify({
+            text: clean,
+            rawText: rawNormalized.slice(0, 600),
+            persona,
+          }),
           signal: controller.signal,
         });
         clearTimeout(timeoutId);
@@ -434,7 +654,9 @@ export async function speakDynamicSpeech(
           return;
         }
 
-        if (res.ok && res.headers.get('content-type')?.includes('audio')) {
+        if (res.status === 503) {
+          cloudDynamicTtsUnavailableUntil = Date.now() + 60_000;
+        } else if (res.ok && res.headers.get('content-type')?.includes('audio')) {
           blob = await res.blob();
           if (sessionId !== activePlaybackId) {
             return;
@@ -508,13 +730,13 @@ export async function speakDynamicSpeech(
           if (playErr?.name === 'AbortError' || sessionId !== activePlaybackId) {
             return;
           }
-          notifyStateChange(false);
-          callbacks?.onEnd?.();
+          // If HTML5 audio playback failed unexpectedly, fall through to Web Speech API
+          void speakViaWebSpeechApi(clean, persona, callbacks, sessionId);
+          return;
         }
         return;
       }
-    } catch (err: any) {
-      // If aborted because a newer speech request started (sessionId !== activePlaybackId), exit immediately!
+    } catch {
       if (sessionId !== activePlaybackId) {
         return;
       }
@@ -525,14 +747,15 @@ export async function speakDynamicSpeech(
     return;
   }
 
-  // Attempt 2: Zero-latency Web Speech API (only if server TTS is unreachable and session is still active)
-  speakViaWebSpeechApi(clean, persona, callbacks, sessionId);
+  // Attempt 2: Smooth Natural Saudi Web Speech API with sentence chunking & zero pitch-warping
+  void speakViaWebSpeechApi(clean, persona, callbacks, sessionId);
 }
 
 /**
- * Web Speech API speech synthesis fallback with pitch/rate balancing and SAPI keep-alive
+ * Web Speech API speech synthesis engine with Natural/Neural voice prioritization,
+ * zero metallic pitch-warping, and seamless sentence-level chunking.
  */
-function speakViaWebSpeechApi(
+async function speakViaWebSpeechApi(
   cleanText: string,
   persona: AssistantPersona,
   callbacks?: {
@@ -553,60 +776,27 @@ function speakViaWebSpeechApi(
   }
 
   try {
-    window.speechSynthesis.cancel();
-    if (window.speechSynthesis.paused) {
-      window.speechSynthesis.resume();
+    const voices = await resolveBrowserVoices();
+    if (sessionId !== undefined && sessionId !== activePlaybackId) {
+      return;
     }
 
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.lang = 'ar-SA';
-
-    const voices = window.speechSynthesis.getVoices();
-    const arabicVoices = voices.filter(v =>
-      v.lang && (v.lang.toLowerCase().startsWith('ar') || v.lang.toLowerCase().includes('arabic'))
-    );
-
-    if (persona === 'noura') {
-      const femaleVoice = arabicVoices.find(v => {
-        const n = (v.name || '').toLowerCase();
-        return (
-          n.includes('female') || n.includes('woman') ||
-          n.includes('salma') || n.includes('zariyah') ||
-          n.includes('laila') || n.includes('layla') ||
-          n.includes('fatima') || n.includes('zeina') ||
-          n.includes('hoda') || n.includes('mariam') ||
-          n.includes('maryam') || n.includes('sana') ||
-          n.includes('nour') || n.includes('noura') ||
-          n.includes('hala') || n.includes('rana') ||
-          n.includes('amira') || n.includes('yasmin')
-        );
-      }) || (arabicVoices.length > 1 ? arabicVoices[1] : arabicVoices[0]);
-
-      if (femaleVoice) {
-        utterance.voice = femaleVoice;
-      }
-      utterance.pitch = femaleVoice && femaleVoice.name.toLowerCase().includes('naayf') ? 1.22 : 1.08;
-      utterance.rate = 1.02;
-    } else {
-      const maleVoice = arabicVoices.find(v => {
-        const n = (v.name || '').toLowerCase();
-        return (
-          n.includes('male') || n.includes('man') ||
-          n.includes('maged') || n.includes('naayf') ||
-          n.includes('hamed') || n.includes('tarik') ||
-          n.includes('tariq') || n.includes('shakir') ||
-          n.includes('ahmed') || n.includes('omar')
-        );
-      }) || arabicVoices[0];
-
-      if (maleVoice) {
-        utterance.voice = maleVoice;
-      }
-      utterance.pitch = 0.95;
-      utterance.rate = 0.98;
+    const { voice: selectedVoice } = selectBestArabicVoice(voices, persona);
+    const chunks = splitIntoSpokenChunks(cleanText, 175);
+    if (chunks.length === 0) {
+      notifyStateChange(false);
+      callbacks?.onEnd?.();
+      return;
     }
+
+    try {
+      window.speechSynthesis.cancel();
+    } catch { }
 
     let finished = false;
+    let startedOnce = false;
+    let chunkIndex = 0;
+
     const cleanup = () => {
       if (finished) return;
       finished = true;
@@ -620,48 +810,94 @@ function speakViaWebSpeechApi(
       }
     };
 
-    utterance.onstart = () => {
+    const speakNextChunk = () => {
+      if (finished) return;
       if (sessionId !== undefined && sessionId !== activePlaybackId) {
-        window.speechSynthesis.cancel();
+        finished = true;
         return;
       }
-      callbacks?.onStart?.();
-    };
-
-    utterance.onend = () => {
-      cleanup();
-    };
-
-    utterance.onerror = (e) => {
-      cleanup();
-      callbacks?.onError?.(e);
-    };
-
-    (window as any).__activeSpeechUtterance = utterance;
-
-    pendingSpeechTimeout = setTimeout(() => {
-      pendingSpeechTimeout = null;
-      if (sessionId !== undefined && sessionId !== activePlaybackId) {
+      if (chunkIndex >= chunks.length) {
+        cleanup();
         return;
       }
+
+      const chunkText = chunks[chunkIndex];
+      chunkIndex += 1;
+
+      const utterance = new SpeechSynthesisUtterance(chunkText);
+      utterance.lang = selectedVoice?.lang || 'ar-SA';
+      if (selectedVoice) {
+        utterance.voice = selectedVoice;
+      }
+      // Keep pitch at 1.0 to avoid PSOLA time-domain resampling artifacts (the #1 cause of metallic choppy speech)
+      utterance.pitch = 1.0;
+      utterance.rate = 1.0;
+      utterance.volume = 1.0;
+
+      utterance.onstart = () => {
+        if (sessionId !== undefined && sessionId !== activePlaybackId) {
+          try { window.speechSynthesis.cancel(); } catch { }
+          return;
+        }
+        if (!startedOnce) {
+          startedOnce = true;
+          callbacks?.onStart?.();
+        }
+      };
+
+      utterance.onend = () => {
+        if (chunkIndex < chunks.length) {
+          speakNextChunk();
+        } else {
+          cleanup();
+        }
+      };
+
+      utterance.onerror = (e: any) => {
+        // Ignore 'interrupted' / 'canceled' events caused by intentional stopAllAudio()
+        const errCode = String(e?.error || '').toLowerCase();
+        if (errCode === 'interrupted' || errCode === 'canceled') {
+          cleanup();
+          return;
+        }
+        cleanup();
+        callbacks?.onError?.(e);
+      };
+
+      (window as any).__activeSpeechUtterance = utterance;
+
       try {
         if (window.speechSynthesis.paused) {
           window.speechSynthesis.resume();
         }
         window.speechSynthesis.speak(utterance);
-
-        speechKeepAliveTimer = setInterval(() => {
-          if (!window.speechSynthesis.speaking) {
-            clearInterval(speechKeepAliveTimer);
-            speechKeepAliveTimer = null;
-          } else if (window.speechSynthesis.paused) {
-            window.speechSynthesis.resume();
-          }
-        }, 10000);
       } catch {
         cleanup();
       }
-    }, 40);
+    };
+
+    // Allow 80ms after cancel() so Windows/Chromium audio pipeline settles cleanly without clipping syllable #1
+    pendingSpeechTimeout = setTimeout(() => {
+      pendingSpeechTimeout = null;
+      if (sessionId !== undefined && sessionId !== activePlaybackId) {
+        return;
+      }
+      speakNextChunk();
+
+      speechKeepAliveTimer = setInterval(() => {
+        if (sessionId !== undefined && sessionId !== activePlaybackId) {
+          clearInterval(speechKeepAliveTimer);
+          speechKeepAliveTimer = null;
+          return;
+        }
+        if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+          clearInterval(speechKeepAliveTimer);
+          speechKeepAliveTimer = null;
+        } else if (window.speechSynthesis.paused) {
+          try { window.speechSynthesis.resume(); } catch { }
+        }
+      }, 5000);
+    }, 80);
   } catch {
     notifyStateChange(false);
     callbacks?.onEnd?.();

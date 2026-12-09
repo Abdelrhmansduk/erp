@@ -1,4 +1,10 @@
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 
 export interface IdempotencyRecord<TResponse = unknown> {
   idempotency_key: string;
@@ -14,7 +20,13 @@ export interface IdempotencyRecord<TResponse = unknown> {
 const memoryIdempotencyCache = new Map<string, IdempotencyRecord>();
 
 function canUseRemoteDatabase(): boolean {
-  return isSupabaseConfigured && import.meta.env.MODE !== 'test';
+  return (
+    isSupabaseConfigured &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    import.meta.env.MODE !== 'test' &&
+    hasActiveSupabaseAuthSession()
+  );
 }
 
 /**
@@ -89,11 +101,21 @@ export const idempotencyService = {
               `تعارض مفتاح عدم التكرار (Idempotency Conflict): المفتاح ${idempotencyKey} مستخدم مسبقاً ببيانات مختلفة.`
             );
           }
-          memoryIdempotencyCache.set(idempotencyKey, remoteExisting as IdempotencyRecord);
+          const normalizedRemote: IdempotencyRecord<TResponse> = {
+            idempotency_key: remoteExisting.idempotency_key,
+            company_id: remoteExisting.company_id || companyId,
+            operation_type: remoteExisting.operation_type || operationType,
+            request_hash: remoteExisting.request_hash,
+            response_status: Number(remoteExisting.payload?.response_status ?? 200),
+            response_body: (remoteExisting.response_payload ?? remoteExisting.response_body) as TResponse,
+            created_at: remoteExisting.created_at,
+            expires_at: remoteExisting.expires_at,
+          };
+          memoryIdempotencyCache.set(idempotencyKey, normalizedRemote);
           return {
-            data: remoteExisting.response_body as TResponse,
+            data: normalizedRemote.response_body,
             deduplicated: true,
-            record: remoteExisting as IdempotencyRecord<TResponse>,
+            record: normalizedRemote,
           };
         }
       } catch (err) {
@@ -120,7 +142,25 @@ export const idempotencyService = {
 
     if (canUseRemoteDatabase()) {
       try {
-        await supabase.from('idempotency_records').upsert([record], { onConflict: 'idempotency_key' });
+        await supabase.from('idempotency_records').upsert(
+          [
+            {
+              idempotency_key: record.idempotency_key,
+              company_id: record.company_id,
+              operation_type: record.operation_type,
+              request_hash: record.request_hash,
+              response_payload: record.response_body as any,
+              status: 'COMPLETED',
+              created_at: record.created_at,
+              expires_at: record.expires_at,
+              payload: {
+                response_status: record.response_status,
+                response_body: record.response_body,
+              },
+            },
+          ],
+          { onConflict: 'idempotency_key' }
+        );
       } catch (err) {
         console.warn('[IdempotencyService] Remote persistence warning:', err);
       }

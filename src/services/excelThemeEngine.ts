@@ -198,6 +198,25 @@ export function fromUtf8Bytes(bytes: Uint8Array | number[]): string {
   return out;
 }
 
+export function isMonetaryColumnHeader(headerText: string): boolean {
+  const h = String(headerText || '').trim();
+  if (!h) return false;
+  if (/\u20C1|⃁|ريال|\bSAR\b/i.test(h)) {
+    return true;
+  }
+  if (
+    /^(?:#|م|تسلسل|ترتيب|رقم الترتيب|رقم الترتيب الأصلي)$/i.test(h) ||
+    /ترتيب|مدة|دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام|سنوات|شهر|أشهر|اشهر|عدد|نقرات|نسبة|احتمال|درجة|تقييم|عمر|أقساط|اقساط|كمية|وزن|مسافة|\(%?\)|٪/i.test(
+      h
+    )
+  ) {
+    return false;
+  }
+  return /مبلغ|قيمة|سعر|تكلفة|راتب|أجر|اجر|بدل|صافي|ضريبة|مدين|دائن|رصيد|موازنة|ميزانية|منصرف|إيراد|ايراد|ربح|عهدة|سلفة|مكافأة|مستحق|عطاء|ضمان|محصل|مشتريات|مبيعات|أصول|خصم|استقطاع|اشتراك|حصة/i.test(
+    h
+  );
+}
+
 /**
  * Generates an OpenXML SpreadsheetML `xl/styles.xml` bound to the active ERP theme:
  * - `0`: Default Normal
@@ -276,7 +295,7 @@ export function buildThemedEnterpriseStylesXml(palette: ExcelThemePalette): stri
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="18">
+  <cellXfs count="19">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" readingOrder="2"/></xf>
     <xf numFmtId="0" fontId="2" fillId="3" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" readingOrder="2"/></xf>
@@ -292,9 +311,10 @@ export function buildThemedEnterpriseStylesXml(palette: ExcelThemePalette): stri
     <xf numFmtId="0" fontId="5" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" wrapText="1" readingOrder="2"/></xf>
     <xf numFmtId="164" fontId="6" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="1" fillId="8" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1" readingOrder="2"/></xf>
-    <xf numFmtId="166" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="166" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="166" fontId="4" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="166" fontId="4" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="7" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" wrapText="1" readingOrder="2"/></xf>
+    <xf numFmtId="166" fontId="4" fillId="3" borderId="3" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
   </cellXfs>
   <cellStyles count="1">
     <cellStyle name="Normal" xfId="0" builtinId="0"/>
@@ -638,6 +658,12 @@ export function applyThemedGenericWorkbookStyles(
         `<sheetViews><sheetView rightToLeft="1" showGridLines="1"${sheetNum === 1 ? ' tabSelected="1"' : ''} workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
       );
 
+      const sheetObj = wb.Sheets[wb.SheetNames[idx]];
+      const getHeaderAtCol = (colLetter: string): string => {
+        const cell = sheetObj ? sheetObj[`${colLetter}1`] : undefined;
+        return cell && cell.v !== undefined ? String(cell.v) : '';
+      };
+
       xml = xml.replace(/<row r="(\d+)"([^>]*)>([\s\S]*?)<\/row>/g, (_m, rStr, rowAttrs, inner) => {
         const rNum = parseInt(rStr, 10);
         const styledInner = inner.replace(
@@ -647,15 +673,17 @@ export function applyThemedGenericWorkbookStyles(
             const isSelfClosing = closingOrFull === '/>';
             const isNumeric = !/\bt="(?:str|s|inlineStr|b)"/.test(cleanAttrs);
             const hasFormula = !isSelfClosing && /<f[\s>]/.test(innerBody);
+            const headerName = getHeaderAtCol(colLet);
+            const isMonetary = isMonetaryColumnHeader(headerName);
             let styleIdx = 5;
 
             if (rNum === 1) {
               styleIdx = 4;
             } else {
               const isEven = (rNum - 2) % 2 === 0;
-              if (hasFormula) styleIdx = 13;
+              if (hasFormula) styleIdx = isMonetary ? 13 : 18;
               else if (colLet === 'A' && isNumeric) styleIdx = 11;
-              else if (isNumeric) styleIdx = isEven ? 7 : 8;
+              else if (isNumeric) styleIdx = isMonetary ? (isEven ? 7 : 8) : (isEven ? 15 : 16);
               else styleIdx = isEven ? 5 : 6;
             }
 

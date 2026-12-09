@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import * as Sentry from '@sentry/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './lib/queryClient';
-import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { errorMonitorService } from './services/errorMonitorService';
 import { initAppInsights, trackErpPageView } from './services/appInsightsService';
@@ -14,6 +13,8 @@ import {
 } from './services/menaLegalComplianceService';
 import { initGlobalPrintIsolator } from './utils/printManager';
 import { initAppearanceSettings } from './services/appearanceSettingsService';
+import { initBrowserCryptoVault } from './services/cryptoVaultService';
+import { getOrCreateDeviceDpopIdentity } from './services/dpopSessionBindingService';
 import './styles/index.css';
 import './styles/appearance.css';
 import './styles/print.css';
@@ -72,13 +73,36 @@ trackErpPageView('InitialLoad');
 // Initialize Enterprise Live Error Monitor & Self-Healing Listeners
 errorMonitorService.initGlobalListeners();
 
-// Auto-recover from stale chunks after new deployments
+// Auto-recover from stale chunks after new deployments by clearing CacheStorage once per 15s window
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event) => {
-    console.warn('Vite preload chunk mismatch detected, reloading newest version...', event);
-    const url = new URL(window.location.href);
-    url.searchParams.set('_v', Date.now().toString());
-    window.location.replace(url.toString());
+    event.preventDefault?.();
+    console.warn('Vite preload chunk mismatch detected, purging cache & reloading newest version...', event);
+    try {
+      const lastRecovery = Number(window.sessionStorage.getItem('alsulaim_preload_recovery_ts') || '0');
+      if (Number.isFinite(lastRecovery) && Date.now() - lastRecovery < 15_000) {
+        return;
+      }
+      window.sessionStorage.setItem('alsulaim_preload_recovery_ts', String(Date.now()));
+    } catch {
+      // ignore storage quota errors
+    }
+
+    const navigateLatest = () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set('_v', Date.now().toString());
+      window.location.replace(url.toString());
+    };
+
+    if ('caches' in window && typeof window.caches?.keys === 'function') {
+      window.caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((k) => window.caches.delete(k))))
+        .catch(() => {})
+        .finally(navigateLatest);
+      return;
+    }
+    navigateLatest();
   });
 }
 
@@ -175,12 +199,21 @@ if (!rootElement) {
   throw new Error('Root element #root not found in index.html');
 }
 
-createRoot(rootElement).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <App />
-      </QueryClientProvider>
-    </ErrorBoundary>
-  </StrictMode>
-);
+// Unlock non-extractable IndexedDB AES-256-GCM subkey & DPoP ES256 keypair BEFORE importing App/AuthService singletons
+void (async () => {
+  await Promise.race([
+    Promise.all([initBrowserCryptoVault(), getOrCreateDeviceDpopIdentity()]),
+    new Promise((resolve) => window.setTimeout(resolve, 180)),
+  ]).catch(() => null);
+
+  const { default: App } = await import('./App.tsx');
+  createRoot(rootElement).render(
+    <StrictMode>
+      <ErrorBoundary>
+        <QueryClientProvider client={queryClient}>
+          <App />
+        </QueryClientProvider>
+      </ErrorBoundary>
+    </StrictMode>
+  );
+})();

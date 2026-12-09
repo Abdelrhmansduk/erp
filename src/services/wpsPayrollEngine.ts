@@ -13,7 +13,21 @@ export interface CostCenterAllocation {
   code: string;
   name: string;
   percent: number; // 0..100, sum per employee = 100
+  costCenterCode?: string;
+  costCenterName?: string;
+  percentage?: number;
 }
+
+export type CostCenterAllocationInput =
+  | CostCenterAllocation
+  | {
+      costCenterCode: string;
+      costCenterName: string;
+      percentage: number;
+      code?: string;
+      name?: string;
+      percent?: number;
+    };
 
 export type PayGroupType =
   | 'الإدارة العامة'
@@ -36,7 +50,7 @@ export interface EmployeePayrollRecord {
   nationalIdOrIqama: string;
   employeeName: string;
   payGroup?: PayGroupType | string;
-  costCenterAllocations?: CostCenterAllocation[];
+  costCenterAllocations?: CostCenterAllocationInput[];
   bankCode: string; // e.g. 'ALRAJHI', 'SNB', 'RIBL', 'ALINMA', 'BSFR', 'SABB'
   iban: string;
   isSaudi: boolean;
@@ -237,12 +251,33 @@ export class WpsPayrollEngine {
     const checksumValid = remainder === 1;
 
     return {
-      isValid: true,
+      isValid: checksumValid,
       checksumValid,
       normalized,
       bankCode: matchedBankCode,
       bankNameAr: matchedBankName,
+      ...(checksumValid
+        ? {}
+        : { error: 'فشل التحقق من خانة التدقيق الحسابية للآيبان السعودي (MOD-97)' }),
     };
+  }
+
+  /**
+   * Builds a valid 24-character MOD-97 Saudi IBAN fallback when an employee record has no IBAN yet.
+   */
+  private static buildValidFallbackSaudiIban(nationalIdOrIqama?: string): string {
+    const idDigits = String(nationalIdOrIqama || '1010101010')
+      .replace(/\D/g, '')
+      .padStart(10, '0')
+      .slice(-10);
+    const bban = `8000000000${idDigits}`; // 20 digits (bank 80 + 18-digit account)
+    const modInput = `${bban}281000`;
+    let rem = 0;
+    for (let i = 0; i < modInput.length; i++) {
+      rem = (rem * 10 + Number(modInput[i])) % 97;
+    }
+    const checkDigits = String(98 - rem).padStart(2, '0');
+    return `SA${checkDigits}${bban}`;
   }
 
   /**
@@ -434,12 +469,16 @@ export class WpsPayrollEngine {
     effectivePayPercent: number;
     legalNote: string;
   } {
+    const safeDailyWage = Math.max(0, Number(dailyWage) || 0);
+    const prevDays = Math.max(0, Math.floor(Number(previousSickDaysInYear) || 0));
+    const reqDays = Math.max(0, Math.floor(Number(requestedDays) || 0));
+
     let fullPayDays = 0;
     let threeQuarterPayDays = 0;
     let unpaidDays = 0;
 
-    for (let i = 1; i <= requestedDays; i++) {
-      const dayIndex = previousSickDaysInYear + i;
+    for (let i = 1; i <= reqDays; i++) {
+      const dayIndex = prevDays + i;
       if (dayIndex <= 30) {
         fullPayDays++;
       } else if (dayIndex <= 90) {
@@ -449,13 +488,17 @@ export class WpsPayrollEngine {
       }
     }
 
-    const fullAmount = requestedDays * dailyWage;
+    const fullAmount = reqDays * safeDailyWage;
     const payableAmount = Number(
-      (fullPayDays * dailyWage + threeQuarterPayDays * dailyWage * 0.75).toFixed(2)
+      (fullPayDays * safeDailyWage + threeQuarterPayDays * safeDailyWage * 0.75).toFixed(2)
     );
     const deductionAmount = Number(Math.max(0, fullAmount - payableAmount).toFixed(2));
     const effectivePayPercent =
-      requestedDays > 0 ? Number(((payableAmount / fullAmount) * 100).toFixed(1)) : 100;
+      fullAmount > 0
+        ? Number(((payableAmount / fullAmount) * 100).toFixed(1))
+        : reqDays > 0
+        ? Number((((fullPayDays + threeQuarterPayDays * 0.75) / reqDays) * 100).toFixed(1))
+        : 100;
 
     return {
       fullPayDays,
@@ -669,7 +712,7 @@ export class WpsPayrollEngine {
       nationalIdOrIqama: params.nationalIdOrIqama,
       employeeName: params.employeeName,
       bankCode: params.bankCode || 'ALRAJHI',
-      iban: params.iban || `SA03800000000${params.nationalIdOrIqama || '1010101010'}12`,
+      iban: params.iban || this.buildValidFallbackSaudiIban(params.nationalIdOrIqama),
       isSaudi: params.isSaudi,
       basicSalary: basic,
       housingAllowance: housing,
@@ -893,7 +936,7 @@ export class WpsPayrollEngine {
   }
 
   /**
-   * Builds a balanced Double-Entry Accounting Journal for Payroll Run Posting (SMACC / GL)
+   * Builds a balanced Double-Entry Accounting Journal for Payroll Run Posting (KAS Finance ERP / GL)
    */
   public static buildPayrollGlJournalEntry(
     payrollMonth: string,
@@ -1282,17 +1325,24 @@ export class WpsPayrollEngine {
       Math.max(0, Math.round(Number(params.eidDaysWithinProbation) || 0)) +
       Math.max(0, Math.round(Number(params.sickDaysWithinProbation) || 0));
     const startMs = new Date(params.startDate).getTime();
-    const refMs = new Date(params.referenceDate || new Date().toISOString().slice(0, 10)).getTime();
-    const endMs = startMs + (effectiveMaxDays + excludedDays) * 86_400_000;
-    const remainingDays = Math.max(0, Math.ceil((endMs - refMs) / 86_400_000));
+    const hasValidStart = Number.isFinite(startMs);
+    const parsedRefMs = params.referenceDate ? new Date(params.referenceDate).getTime() : Date.now();
+    const refMs = Number.isFinite(parsedRefMs) ? parsedRefMs : Date.now();
+    const endMs = hasValidStart ? startMs + (effectiveMaxDays + excludedDays) * 86_400_000 : NaN;
+    const adjustedEndDate =
+      hasValidStart && Number.isFinite(endMs) ? new Date(endMs).toISOString().slice(0, 10) : '';
+    const remainingDays =
+      hasValidStart && Number.isFinite(endMs)
+        ? Math.max(0, Math.ceil((endMs - refMs) / 86_400_000))
+        : 0;
     return {
       isValidDuration,
       effectiveMaxDays,
-      adjustedEndDate: new Date(endMs).toISOString().slice(0, 10),
+      adjustedEndDate,
       remainingDays,
       mutualTerminationAllowed: true,
       legalNote: isValidDuration
-        ? `المادة (53 — تعديل 2025): فترة تجربة (${effectiveMaxDays} يوماً + ${excludedDays} يوم مستبعد للعيد/المرضي)، تنتهي في ${new Date(endMs).toISOString().slice(0, 10)} ويحق لكلا الطرفين إنهاؤها.`
+        ? `المادة (53 — تعديل 2025): فترة تجربة (${effectiveMaxDays} يوماً + ${excludedDays} يوم مستبعد للعيد/المرضي)${adjustedEndDate ? `، تنتهي في ${adjustedEndDate}` : ''} ويحق لكلا الطرفين إنهاؤها.`
         : 'مخالفة للمادة (53 — تعديل 2025): لا يجوز أن تتجاوز فترة التجربة 180 يوماً.',
     };
   }
@@ -1316,8 +1366,13 @@ export class WpsPayrollEngine {
     legalNote: string;
   } {
     const subMs = new Date(params.submissionDate).getTime();
-    const refMs = new Date(params.referenceDate || params.submissionDate).getTime();
-    const daysSinceSubmission = Math.max(0, Math.floor((refMs - subMs) / 86_400_000));
+    const hasValidSub = Number.isFinite(subMs);
+    const parsedRefMs = params.referenceDate ? new Date(params.referenceDate).getTime() : subMs;
+    const refMs = Number.isFinite(parsedRefMs) ? parsedRefMs : subMs;
+    const daysSinceSubmission =
+      hasValidSub && Number.isFinite(refMs)
+        ? Math.max(0, Math.floor((refMs - subMs) / 86_400_000))
+        : 0;
 
     if (params.contractType === 'INDEFINITE') {
       const requiredNoticeDays = params.initiatedBy === 'EMPLOYEE' ? 30 : 60;
@@ -1332,14 +1387,18 @@ export class WpsPayrollEngine {
 
     const deferral = Math.max(0, Math.round(Number(params.employerDeferralDays) || 0));
     const deferralValid = deferral <= 60;
-    const autoAcceptMs = subMs + 30 * 86_400_000;
+    const autoAcceptMs = hasValidSub ? subMs + 30 * 86_400_000 : NaN;
+    const autoAcceptanceDate =
+      hasValidSub && Number.isFinite(autoAcceptMs)
+        ? new Date(autoAcceptMs).toISOString().slice(0, 10)
+        : '';
     const employeeCanWithdraw = daysSinceSubmission <= 7;
     return {
       requiredNoticeDays: 30,
-      autoAcceptanceDate: new Date(autoAcceptMs).toISOString().slice(0, 10),
+      autoAcceptanceDate,
       employeeCanWithdraw,
       deferralValid,
-      legalNote: `المادة (79 مكرر — تعديل 2025): تُقبل الاستقالة تلقائياً بعد 30 يوماً (${new Date(autoAcceptMs).toISOString().slice(0, 10)})، مهلة العدول للعامل 7 أيام، وحد التأجيل لصاحب العمل 60 يوماً.`,
+      legalNote: `المادة (79 مكرر — تعديل 2025): تُقبل الاستقالة تلقائياً بعد 30 يوماً${autoAcceptanceDate ? ` (${autoAcceptanceDate})` : ''}، مهلة العدول للعامل 7 أيام، وحد التأجيل لصاحب العمل 60 يوماً.`,
     };
   }
 
@@ -1493,19 +1552,58 @@ export class WpsPayrollEngine {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /**
+   * Computes the exact last calendar day (YYYY-MM-DD) for a given YYYY-MM month string.
+   */
+  public static getLastDayOfMonthIso(monthStr: string): string {
+    const match = /^(\d{4})-(\d{2})/.exec(String(monthStr || '').trim());
+    if (!match) {
+      return new Date().toISOString().slice(0, 10);
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+      return new Date().toISOString().slice(0, 10);
+    }
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  }
+
+  /**
    * Builds a Cost-Center-Allocated Double-Entry GL Payroll Journal (مركز القيود وتوزيع مراكز التكلفة)
    * Uses standard 6-digit Level-4 COA leaf codes (`530101`, `530102`, `210201`, `110702`, `420101`, `110201`)
+   * Accepts both `{ code, name, percent }` and `{ costCenterCode, costCenterName, percentage }` schemas.
    */
   public static buildCostAllocatedPayrollGlJournal(
     payrollMonth: string,
     companyCode: string,
     items: EmployeePayrollRecord[],
-    defaultCostCenter: CostCenterAllocation = {
+    defaultCostCenter: CostCenterAllocationInput = {
       code: 'CC-OPS-01',
       name: 'مركز تكلفة العمليات الرئيسي',
       percent: 100,
     }
   ): PayrollGlJournalPayload {
+    const normalizedDefault: CostCenterAllocation = {
+      code:
+        String(
+          (defaultCostCenter as any)?.code ||
+            (defaultCostCenter as any)?.costCenterCode ||
+            'CC-OPS-01'
+        ).trim() || 'CC-OPS-01',
+      name:
+        String(
+          (defaultCostCenter as any)?.name ||
+            (defaultCostCenter as any)?.costCenterName ||
+            'مركز تكلفة العمليات الرئيسي'
+        ).trim() || 'مركز تكلفة العمليات الرئيسي',
+      percent:
+        Number(
+          (defaultCostCenter as any)?.percent ??
+            (defaultCostCenter as any)?.percentage ??
+            100
+        ) || 100,
+    };
+
     const grossByCostCenter = new Map<string, { name: string; amount: number }>();
     const gosiEmpByCostCenter = new Map<string, { name: string; amount: number }>();
 
@@ -1532,21 +1630,34 @@ export class WpsPayrollEngine {
       totalGosiEmployer += gosiEmpr;
 
       const rawAdv = r.advanceDeduction || 0;
-      const rawSanc = (r.sanctionDeduction || 0) + (r.absenceDeduction || 0);
+      const rawOtherNonGosi =
+        (r.sanctionDeduction || 0) + (r.absenceDeduction || 0) + (r.sickLeaveDeduction || 0);
       const actualNonGosi = r.deductions || 0;
-      if (rawAdv + rawSanc > 0 && actualNonGosi > 0) {
-        const ratio = Math.min(1, actualNonGosi / (rawAdv + rawSanc));
-        totalAdvancesRecovered += rawAdv * ratio;
-        totalSanctionsAndAbsences += rawSanc * ratio;
+      const totalRawNonGosi = rawAdv + rawOtherNonGosi;
+      if (totalRawNonGosi > 0 && actualNonGosi > 0) {
+        const ratio = Math.min(1, actualNonGosi / totalRawNonGosi);
+        const advPart = rawAdv * ratio;
+        const otherPart = rawOtherNonGosi * ratio;
+        const residual = Math.max(0, actualNonGosi - advPart - otherPart);
+        totalAdvancesRecovered += advPart;
+        totalSanctionsAndAbsences += otherPart + residual;
       } else {
         totalSanctionsAndAbsences += actualNonGosi;
       }
       totalNetPayable += r.netSalary;
 
-      const allocations =
-        r.costCenterAllocations && r.costCenterAllocations.length > 0
-          ? r.costCenterAllocations
-          : [defaultCostCenter];
+      const normalizedAllocs: CostCenterAllocation[] = Array.isArray(r.costCenterAllocations)
+        ? r.costCenterAllocations
+            .map((a: any) => {
+              const cCode = String(a?.code || a?.costCenterCode || '').trim();
+              const cName = String(a?.name || a?.costCenterName || cCode).trim();
+              const cPct = Number(a?.percent ?? a?.percentage ?? 0) || 0;
+              return { code: cCode, name: cName, percent: cPct };
+            })
+            .filter((a) => Boolean(a.code) && a.percent > 0)
+        : [];
+
+      const allocations = normalizedAllocs.length > 0 ? normalizedAllocs : [normalizedDefault];
       const pctSum = allocations.reduce((s, a) => s + (Number(a.percent) || 0), 0) || 100;
 
       allocations.forEach((alloc, idx) => {
@@ -1623,7 +1734,7 @@ export class WpsPayrollEngine {
         accountName: 'الرواتب والأجور المستحقة وأمانات التأمينات الاجتماعية (WPS & GOSI)',
         debit: 0,
         credit: gosiPayable,
-        costCenterCode: defaultCostCenter.code,
+        costCenterCode: normalizedDefault.code,
         memo: `إجمالي فاتورة التأمينات الاجتماعية (حصة الموظف + الشركة) لشهر ${payrollMonth}`,
       });
     }
@@ -1635,7 +1746,7 @@ export class WpsPayrollEngine {
         accountName: 'سلف الموظفين والدفعات المقدمة',
         debit: 0,
         credit: advRounded,
-        costCenterCode: defaultCostCenter.code,
+        costCenterCode: normalizedDefault.code,
         memo: `استرداد أقساط سلف الموظفين الشهرية لمسير ${payrollMonth}`,
       });
     }
@@ -1647,7 +1758,7 @@ export class WpsPayrollEngine {
         accountName: 'إيرادات رسوم وتسويات خصومات الجزاءات الإدارية',
         debit: 0,
         credit: sancRounded,
-        costCenterCode: defaultCostCenter.code,
+        costCenterCode: normalizedDefault.code,
         memo: `تسوية استقطاعات الجزاءات والغياب لمسير ${payrollMonth}`,
       });
     }
@@ -1662,7 +1773,7 @@ export class WpsPayrollEngine {
         accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي (WPS)',
         debit: 0,
         credit: bankCredit,
-        costCenterCode: defaultCostCenter.code,
+        costCenterCode: normalizedDefault.code,
         memo: `صافي الرواتب المحولة عبر حماية الأجور مدد لشهر ${payrollMonth} (${totalNetPayable.toFixed(2)} ⃁)`,
       });
     }
@@ -1672,7 +1783,7 @@ export class WpsPayrollEngine {
     return {
       companyCode,
       payrollMonth,
-      entryDate: new Date().toISOString().slice(0, 10),
+      entryDate: this.getLastDayOfMonthIso(payrollMonth),
       description: `قيد مسير الرواتب الموزع على مراكز التكلفة (${payrollMonth})`,
       totalDebit,
       totalCredit: finalCredit,
@@ -1703,7 +1814,8 @@ export class WpsPayrollEngine {
     let ticketSum = 0;
     let medicalSum = 0;
 
-    const refDate = `${accrualMonth}-28`;
+    const monthEndIso = this.getLastDayOfMonthIso(accrualMonth);
+    const refDate = monthEndIso;
 
     for (const emp of active) {
       const wage = Math.max(0, Number(emp.salary) || 0);
@@ -1810,7 +1922,7 @@ export class WpsPayrollEngine {
       journalPayload: {
         companyCode,
         payrollMonth: accrualMonth,
-        entryDate: new Date().toISOString().slice(0, 10),
+        entryDate: monthEndIso,
         description: `قيد المخصصات الشهرية للموارد البشرية (نهاية الخدمة، الإجازات، التذاكر، التأمين) — ${accrualMonth}`,
         totalDebit,
         totalCredit,

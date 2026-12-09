@@ -1046,11 +1046,15 @@ export function dispatchWelcomeEmailPackage(
   });
 }
 
-export function buildMailtoWelcomeHref(broadcast: WelcomeBroadcastRecord): string {
+export function buildMailtoWelcomeHref(
+  broadcast: WelcomeBroadcastRecord,
+  includeExecutiveCc = false
+): string {
   const subject = `${broadcast.headline_ar} (${broadcast.employee_code})`;
   const body = buildWhatsAppWelcomeMessage(broadcast, 'DIRECT_EMPLOYEE').replace(/\*/g, '');
   const to = broadcast.corporate_email || '';
-  return `mailto:${encodeURIComponent(to)}?cc=${encodeURIComponent('HR@kas.sa,Khalid@kas.sa')}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const ccVal = includeExecutiveCc ? 'HR@kas.sa,Khalid@kas.sa' : 'HR@kas.sa';
+  return `mailto:${encodeURIComponent(to)}?cc=${encodeURIComponent(ccVal)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
 /**

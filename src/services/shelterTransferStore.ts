@@ -18,6 +18,9 @@ import {
 } from '../types/shelterTransferSuite';
 import { notificationPopupEngine, triggerNotification } from './notificationPopupEngine';
 import { journalEngine } from './accounting/journalEngine';
+import { erpIndexedStorage } from './storage/erpIndexedStorage';
+import { realErpDataStore } from './realErpDataStore';
+import { authService } from './authService';
 import {
   intakeObservation,
   validateTransferEligibilityAndReplacement,
@@ -78,6 +81,86 @@ class ShelterTransferStore {
 
   constructor() {
     this.init();
+    if (typeof window !== 'undefined' && import.meta.env?.MODE !== 'test') {
+      const onCloudHydrate = (ev?: Event) => {
+        const key = (ev as CustomEvent)?.detail?.key as string | undefined;
+        if (key && !Object.values(STORAGE_KEYS).includes(key)) return;
+        this.hydrateFromCloudKv();
+      };
+      window.addEventListener('alsulaim_erp_storage_hydrated', onCloudHydrate);
+      window.addEventListener('kas-supabase-session-ready', () => {
+        for (const k of Object.values(STORAGE_KEYS)) {
+          void erpIndexedStorage.getAsync(k).then(() => this.hydrateFromCloudKv());
+        }
+        void this.syncFromSupabaseCloud();
+      });
+      void this.syncFromSupabaseCloud();
+    }
+  }
+
+  public async syncFromSupabaseCloud(): Promise<void> {
+    if (import.meta.env?.MODE === 'test') return;
+    try {
+      const [rw, rfs, racc, rtr, rfu, rtl] = await Promise.all([
+        realErpDataStore.getRecords<WorkerProfile>('shelter_workers', [], 'all'),
+        realErpDataStore.getRecords<WorkerFirstSponsor>('shelter_worker_first_sponsors', [], 'all'),
+        realErpDataStore.getRecords<AccommodationCase>('shelter_accommodation_cases', [], 'all'),
+        realErpDataStore.getRecords<TransferCase>('shelter_transfer_cases', [], 'all'),
+        realErpDataStore.getRecords<ClientFollowUp>('shelter_client_followups', [], 'all'),
+        realErpDataStore.getRecords<WorkerMovementTimeline>('shelter_worker_movement_timeline', [], 'all'),
+      ]);
+      let changed = false;
+      if (Array.isArray(rw) && rw.length > 0) {
+        this.workers = rw;
+        localStorage.setItem(STORAGE_KEYS.WORKERS, JSON.stringify(rw));
+        changed = true;
+      }
+      if (Array.isArray(rfs) && rfs.length > 0) {
+        this.firstSponsors = rfs;
+        localStorage.setItem(STORAGE_KEYS.FIRST_SPONSORS, JSON.stringify(rfs));
+        changed = true;
+      }
+      if (Array.isArray(racc) && racc.length > 0) {
+        this.accommodationCases = racc;
+        localStorage.setItem(STORAGE_KEYS.ACCOMMODATION_CASES, JSON.stringify(racc));
+        changed = true;
+      }
+      if (Array.isArray(rtr) && rtr.length > 0) {
+        this.transferCases = rtr;
+        localStorage.setItem(STORAGE_KEYS.TRANSFER_CASES, JSON.stringify(rtr));
+        changed = true;
+      }
+      if (Array.isArray(rfu) && rfu.length > 0) {
+        this.followUps = rfu;
+        localStorage.setItem(STORAGE_KEYS.FOLLOW_UPS, JSON.stringify(rfu));
+        changed = true;
+      }
+      if (Array.isArray(rtl) && rtl.length > 0) {
+        this.timeline = rtl;
+        localStorage.setItem(STORAGE_KEYS.TIMELINE, JSON.stringify(rtl));
+        changed = true;
+      }
+      if (changed && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('ewaa-store-cloud-refreshed'));
+      }
+    } catch {
+      // Offline fallback remains active
+    }
+  }
+
+  private hydrateFromCloudKv() {
+    const w = erpIndexedStorage.getSync<WorkerProfile[] | null>(STORAGE_KEYS.WORKERS, null);
+    if (Array.isArray(w) && w.length >= this.workers.length) this.workers = w;
+    const fs = erpIndexedStorage.getSync<WorkerFirstSponsor[] | null>(STORAGE_KEYS.FIRST_SPONSORS, null);
+    if (Array.isArray(fs) && fs.length >= this.firstSponsors.length) this.firstSponsors = fs;
+    const acc = erpIndexedStorage.getSync<AccommodationCase[] | null>(STORAGE_KEYS.ACCOMMODATION_CASES, null);
+    if (Array.isArray(acc) && acc.length >= this.accommodationCases.length) this.accommodationCases = acc;
+    const tr = erpIndexedStorage.getSync<TransferCase[] | null>(STORAGE_KEYS.TRANSFER_CASES, null);
+    if (Array.isArray(tr) && tr.length >= this.transferCases.length) this.transferCases = tr;
+    const fu = erpIndexedStorage.getSync<ClientFollowUp[] | null>(STORAGE_KEYS.FOLLOW_UPS, null);
+    if (Array.isArray(fu) && fu.length >= this.followUps.length) this.followUps = fu;
+    const tl = erpIndexedStorage.getSync<WorkerMovementTimeline[] | null>(STORAGE_KEYS.TIMELINE, null);
+    if (Array.isArray(tl) && tl.length >= this.timeline.length) this.timeline = tl;
   }
 
   private init() {
@@ -129,6 +212,51 @@ class ShelterTransferStore {
       localStorage.setItem(STORAGE_KEYS.TRANSFER_CASES, JSON.stringify(this.transferCases));
       localStorage.setItem(STORAGE_KEYS.FOLLOW_UPS, JSON.stringify(this.followUps));
       localStorage.setItem(STORAGE_KEYS.TIMELINE, JSON.stringify(this.timeline));
+
+      if (import.meta.env?.MODE !== 'test') {
+        void erpIndexedStorage.setAsync(STORAGE_KEYS.WORKERS, this.workers);
+        void erpIndexedStorage.setAsync(STORAGE_KEYS.FIRST_SPONSORS, this.firstSponsors);
+        void erpIndexedStorage.setAsync(STORAGE_KEYS.ACCOMMODATION_CASES, this.accommodationCases);
+        void erpIndexedStorage.setAsync(STORAGE_KEYS.TRANSFER_CASES, this.transferCases);
+        void erpIndexedStorage.setAsync(STORAGE_KEYS.FOLLOW_UPS, this.followUps);
+        void erpIndexedStorage.setAsync(STORAGE_KEYS.TIMELINE, this.timeline);
+        if (this.workers.length > 0) {
+          void realErpDataStore.saveRecords(
+            'shelter_workers',
+            this.workers.map((w) => ({ company_id: 'DAR', ...w })) as any
+          );
+        }
+        if (this.accommodationCases.length > 0) {
+          void realErpDataStore.saveRecords(
+            'shelter_accommodation_cases',
+            this.accommodationCases.map((c) => ({ company_id: 'DAR', ...c })) as any
+          );
+        }
+        if (this.transferCases.length > 0) {
+          void realErpDataStore.saveRecords(
+            'shelter_transfer_cases',
+            this.transferCases.map((t) => ({ company_id: 'DAR', ...t })) as any
+          );
+        }
+        if (this.firstSponsors.length > 0) {
+          void realErpDataStore.saveRecords(
+            'shelter_worker_first_sponsors',
+            this.firstSponsors.map((f) => ({ company_id: 'DAR', ...f })) as any
+          );
+        }
+        if (this.followUps.length > 0) {
+          void realErpDataStore.saveRecords(
+            'shelter_client_followups',
+            this.followUps.map((f) => ({ company_id: 'DAR', ...f })) as any
+          );
+        }
+        if (this.timeline.length > 0) {
+          void realErpDataStore.saveRecords(
+            'shelter_worker_movement_timeline',
+            this.timeline.map((tl) => ({ company_id: 'DAR', ...tl })) as any
+          );
+        }
+      }
     } catch (e) {
       console.error('[ShelterTransferStore] Error writing to localStorage:', e);
     }
@@ -907,7 +1035,8 @@ class ShelterTransferStore {
       });
 
       // Auto-post Sponsorship Transfer revenue & 15% VAT to COA and IFRS Trial Balance
-      const transferAmt = Number(transfer.transferFee) || 18000;
+      const transferAmt = Number(transfer.transferFee) || 0;
+      if (transferAmt > 0) {
       journalEngine.autoPostOperationalTransaction({
         companyId: 'SAF',
         transactionType: 'SPONSORSHIP_TRANSFER',
@@ -919,6 +1048,7 @@ class ShelterTransferStore {
         paymentChannel: 'BANK',
         createdBy: params.actorEmployee || 'النظام المحاسبي الآلي',
       });
+      }
     } else {
       transfer.transferStatus = 'بانتظار نقل الخدمات';
       transfer.transferRequestDate = params.transferRequestDate || new Date().toISOString().split('T')[0];
@@ -1116,26 +1246,26 @@ class ShelterTransferStore {
         id: workerId,
         workerCode,
         originalOfficeId: params.originalOfficeId || 'SAF',
-        fullNameAr: params.fullNameAr || 'عاملة منزلية',
-        fullNameEn: params.fullNameEn || 'Domestic Worker',
-        nationality: params.nationality || 'الفلبين',
-        passportNumber: params.passportNumber || `P${Date.now()}`,
+        fullNameAr: params.fullNameAr || '',
+        fullNameEn: params.fullNameEn || params.fullNameAr || '',
+        nationality: params.nationality || 'غير محدد',
+        passportNumber: params.passportNumber || '',
         iqamaNumber: params.iqamaNumber,
         birthDate: params.birthDate,
-        age: params.age || 28,
+        age: params.age ?? 0,
         religion: params.religion,
         initialShelterEntryDate: new Date().toISOString().split('T')[0],
         initialEntryReason: params.initialEntryReason || 'استقدام جديد',
         operationalStatus: params.operationalStatus || 'متاحة لنقل الخدمات',
         requiredAction: 'نقل خدمات',
-        requestedSalary: params.requestedSalary || 1500,
-        experienceYears: params.experienceYears || 2,
-        languages: params.languages || ['العربية'],
-        skills: params.skills || ['تنظيف', 'غسيل'],
+        requestedSalary: params.requestedSalary ?? 0,
+        experienceYears: params.experienceYears ?? 0,
+        languages: params.languages ?? [],
+        skills: params.skills ?? [],
         photoUrl: params.photoUrl || '',
-        documentsStatus: 'مكتملة',
-        clientTrialsCount: params.clientTrialsCount || 0,
-        responsibleEmployee: params.responsibleEmployee || 'مشرف الإيواء',
+        documentsStatus: params.passportNumber ? 'مكتملة' : 'ناقصة',
+        clientTrialsCount: params.clientTrialsCount ?? 0,
+        responsibleEmployee: params.responsibleEmployee || authService.getCurrentUser()?.full_name || '',
         notes: params.notes,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -1159,9 +1289,15 @@ class ShelterTransferStore {
     workWillingness?: 'ترغب بالعمل' | 'لا ترغب بالعمل' | 'مشروطة';
     medicalStatus?: string;
     luggageReceived?: boolean;
+    receivingEmployee?: string;
+    responsibleEmployee?: string;
+    receivedDocuments?: string[];
     notes?: string;
   }): { success: boolean; accommodationCase?: AccommodationCase; error?: string } {
     try {
+      const actorFallback = authService.getCurrentUser()?.full_name || '';
+      const receivingEmp = params.receivingEmployee || actorFallback;
+      const responsibleEmp = params.responsibleEmployee || actorFallback;
       const accCase: AccommodationCase = {
         id: `acc-${Date.now()}`,
         caseCode: `ACC-2026-${String(this.accommodationCases.length + 1).padStart(3, '0')}`,
@@ -1169,11 +1305,11 @@ class ShelterTransferStore {
         originalOfficeId: params.originalOfficeId,
         entryDateTime: params.intakeDateTime,
         entryReason: params.intakeReason,
-        receivingEmployee: 'مشرف الإيواء المناوب',
-        receivedDocuments: ['أصل الجواز'],
+        receivingEmployee: receivingEmp,
+        receivedDocuments: params.receivedDocuments ?? [],
         iqamaStatus: 'سارية',
         requiredAction: params.workWillingness === 'لا ترغب بالعمل' ? 'سفر / خروج نهائي' : 'نقل خدمات',
-        responsibleEmployee: 'مشرف الإيواء',
+        responsibleEmployee: responsibleEmp,
         priority: 'عادية',
         caseStatus: 'نشطة بالسكن',
         roomNumber: params.assignedRoom,
@@ -1192,7 +1328,7 @@ class ShelterTransferStore {
         movementType: 'دخول سكن',
         fromStatus: 'خارج المنظومة',
         toStatus: worker?.operationalStatus || 'داخل السكن',
-        actorEmployee: 'مشرف الإيواء',
+        actorEmployee: receivingEmp,
         officeId: params.originalOfficeId,
         description: `تسكين في ${params.shelterBranch} - غرفة: ${params.assignedRoom || '-'}، سبب الدخول: ${params.intakeReason}`,
       });

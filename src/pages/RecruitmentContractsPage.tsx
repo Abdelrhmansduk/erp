@@ -8,16 +8,29 @@ import { useRecruitmentContracts, useTableMutation } from '../hooks/queries/useE
 import { useCompany } from '../contexts/CompanyContext';
 import { DualBrandingDocumentGenerator } from '../components/common/DualBrandingDocumentGenerator';
 import { MusanedMasterIntegrationHub } from '../components/musaned/MusanedMasterIntegrationHub';
+import { SmartMusanedContractExtractorModal } from '../components/musaned/SmartMusanedContractExtractorModal';
 import { useAppStore } from '../stores/appStore';
 import { 
   FileSignature, Plus, FileSpreadsheet, FileText, Search, ArrowLeft, 
   Printer, X, LayoutGrid, List, Send, ShieldCheck, ShieldAlert, DollarSign, Plane, 
   RefreshCw, AlertCircle, Trash2, CheckCircle2, Check, Clock, Edit, 
-  CheckCheck, Shield, ChevronRight, Filter, Zap
+  CheckCheck, Shield, ChevronRight, Filter, Zap, MessageSquare, PhoneCall, Users, Volume2
 } from 'lucide-react';
+import { AlertsSoundControlModal } from '../components/common/AlertsSoundControlModal';
+import { runLiveOperationsSmartRadar } from '../services/operationsSmartAlertsRadar';
 import { realErpDataStore } from '../services/realErpDataStore';
-import { musanedLifecycleEngine } from '../services/musanedLifecycleEngine';
+import {
+  musanedLifecycleEngine,
+  MusanedLifecycleEngine,
+  type RecruitmentOfficerTrack,
+  type ProactiveMilestoneKey,
+  type MicroSlaCustomSettings,
+  type RecruitmentUiStage,
+} from '../services/musanedLifecycleEngine';
+import { shareViaWhatsApp } from '../services/quickShareService';
+import { speakDynamicSpeech } from '../services/audioVoiceService';
 import { journalEngine } from '../services/accounting/journalEngine';
+import { RealZatcaEngine } from '../services/realZatcaEngine';
 import { syncContractToMusanedFollowup, loadUnifiedAgencies } from '../services/externalAgencyMasterService';
 
 export interface RecruitmentContractItem {
@@ -148,6 +161,23 @@ export const RecruitmentContractsPage: React.FC = () => {
   }, [storeActiveTab]);
 
   const [activeStage] = useState<string>('all');
+  const [selectedRoleTrack, setSelectedRoleTrack] = useState<RecruitmentOfficerTrack>('all');
+  const [activeUrgentBucket, setActiveUrgentBucket] = useState<
+    'none' | 'pending_delegation' | 'delayed_sla' | 'imminent_arrivals' | 'warranty_closing'
+  >('none');
+  const [autoWhatsAppOnAdvance, setAutoWhatsAppOnAdvance] = useState<boolean>(true);
+  const [showContractExtractorModal, setShowContractExtractorModal] = useState<boolean>(false);
+  const [completedCheckpointsByContract, setCompletedCheckpointsByContract] = useState<
+    Record<string, ProactiveMilestoneKey[]>
+  >({});
+  const [microSlaSettings, setMicroSlaSettings] = useState<MicroSlaCustomSettings>(() =>
+    musanedLifecycleEngine.getMicroSlaSettings()
+  );
+  const [draftSlaSettings, setDraftSlaSettings] = useState<MicroSlaCustomSettings>(() =>
+    musanedLifecycleEngine.getMicroSlaSettings()
+  );
+  const [showSlaSettingsModal, setShowSlaSettingsModal] = useState<boolean>(false);
+  const [showSoundAlertsModal, setShowSoundAlertsModal] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddModal, setShowAddModal] = useState(() => storeActiveTab === 'create-contract');
@@ -164,7 +194,7 @@ export const RecruitmentContractsPage: React.FC = () => {
   const [maidPassport, setMaidPassport] = useState('');
   const [nationality, setNationality] = useState('الفلبين');
   const [externalOffice, setExternalOffice] = useState("PLATINUM BROTHERS INT'L");
-  const [amountInput, setAmountInput] = useState('14500');
+  const [amountInput, setAmountInput] = useState('0');
   const [branch, setBranch] = useState('فرع الرياض الرئيسي');
   const [availableCVs, setAvailableCVs] = useState<any[]>([]);
   const [registeredOffices, setRegisteredOffices] = useState<string[]>([]);
@@ -189,7 +219,7 @@ export const RecruitmentContractsPage: React.FC = () => {
     nationality: 'الفلبين',
     office_name: "PLATINUM BROTHERS INT'L",
     arrival_station: 'مطار الملك خالد الدولي بالرياض',
-    cost_usd: '1200',
+    cost_usd: '0',
   });
 
   const [extensionForm, setExtensionForm] = useState({
@@ -224,6 +254,37 @@ export const RecruitmentContractsPage: React.FC = () => {
     realErpDataStore.getRecords<ExtensionRequest>('contract_extensions', MOCK_EXTENSIONS).then(setExtensions);
     realErpDataStore.getRecords<ReturnRequest>('contract_returns', MOCK_RETURNS).then(setReturns);
     realErpDataStore.getRecords<InsurancePolicy>('contract_insurance', MOCK_INSURANCE).then(setInsurancePolicies);
+    realErpDataStore
+      .getRecords<{ id: string; contract_number: string; milestone: ProactiveMilestoneKey }>('proactive_warranty_calls', [])
+      .then((records) => {
+        const grouped: Record<string, ProactiveMilestoneKey[]> = {};
+        records.forEach((rec) => {
+          if (!rec?.contract_number || !rec?.milestone) return;
+          const prev = grouped[rec.contract_number] || [];
+          if (!prev.includes(rec.milestone)) {
+            grouped[rec.contract_number] = [...prev, rec.milestone];
+          }
+        });
+        setCompletedCheckpointsByContract(grouped);
+      });
+    realErpDataStore
+      .getRecords<
+        MicroSlaCustomSettings & { id: string; company_id?: string }
+      >('micro_sla_settings', [])
+      .then((savedList) => {
+        const companyCode = activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
+        const match =
+          savedList.find((item) => item.id === `SLA-CFG-${companyCode}`) || savedList[0];
+        if (match && match.stageMaxDays) {
+          const applied = musanedLifecycleEngine.setMicroSlaSettings({
+            stageMaxDays: match.stageMaxDays,
+            delegationAlertHours: match.delegationAlertHours,
+            earlyDelayAlertDays: match.earlyDelayAlertDays,
+          });
+          setMicroSlaSettings(applied);
+          setDraftSlaSettings(applied);
+        }
+      });
     realErpDataStore.getRecords<any>('cvs', []).then(cvsList => {
       const filtered = cvsList.filter((c: any) => !c.status || c.status === 'متاح' || c.status === 'متاح للتعاقد');
       setAvailableCVs(filtered);
@@ -265,7 +326,7 @@ export const RecruitmentContractsPage: React.FC = () => {
       dispatch_status: 'تم إرسال الجواز للسفارة',
       dispatch_date: new Date().toISOString().slice(0, 10),
       arrival_station: dispatchForm.arrival_station,
-      cost_usd: parseFloat(dispatchForm.cost_usd) || 1200,
+      cost_usd: parseFloat(dispatchForm.cost_usd) || 0,
     };
 
     const updated = await realErpDataStore.addRecord('dispatches', newDisp, MOCK_DISPATCHES);
@@ -278,7 +339,7 @@ export const RecruitmentContractsPage: React.FC = () => {
       nationality: 'الفلبين',
       office_name: "PLATINUM BROTHERS INT'L",
       arrival_station: 'مطار الملك خالد الدولي بالرياض',
-      cost_usd: '1200',
+      cost_usd: '0',
     });
 
     addNotification({
@@ -395,7 +456,7 @@ export const RecruitmentContractsPage: React.FC = () => {
       notes: returnForm.notes,
       status: 'قيد مراجعة التسوية المالية',
       request_date: new Date().toISOString().slice(0, 10),
-      refund_amount: parseFloat(returnForm.refund_amount) || 12500,
+      refund_amount: parseFloat(returnForm.refund_amount) || 0,
       cancelled_by: returnForm.cancelled_by,
     };
 
@@ -407,7 +468,7 @@ export const RecruitmentContractsPage: React.FC = () => {
       client_name: '',
       maid_name: '',
       notes: 'عدم رغبة العاملة بالعمل خلال فترة التجربة النظامية',
-      refund_amount: '12500',
+      refund_amount: '',
       cancelled_by: 'client',
     });
 
@@ -420,12 +481,41 @@ export const RecruitmentContractsPage: React.FC = () => {
 
   const handleProcessReturn = async (ret: ReturnRequest) => {
     const matchingContract = contracts.find(c => c.contract_number === ret.contract_number);
-    const refundAmt = ret.refund_amount || (matchingContract ? Math.round((matchingContract.amount || 14500) * 0.95) : 12500);
-    // 1. Update return status
+    const refundAmt = Math.round(
+      (ret.refund_amount || (matchingContract ? Math.round((Number(matchingContract.amount) || 0) * 0.95) : 0)) * 100
+    ) / 100;
+    const companyCode = activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
+    const voucherNo = `PAY-REF-${Date.now().toString().slice(-4)}`;
+    const voucherDesc = `صرف مستحقات استرجاع عقد استقدام #${ret.contract_number} - العاملة: ${ret.maid_name}`;
+
+    // 1. Authoritative single GL post for refund payment voucher (abort on fiscal period lock / GL error)
+    if (refundAmt > 0) {
+      const glRes = journalEngine.autoPostOperationalTransaction({
+        companyId: companyCode as any,
+        transactionType: 'PAYMENT_VOUCHER',
+        referenceNumber: voucherNo,
+        partyName: ret.client_name,
+        description: voucherDesc,
+        amount: refundAmt,
+        vatRate: 0,
+        paymentChannel: 'BANK',
+        createdBy: 'النظام المحاسبي الآلي',
+      });
+      if (glRes.error || !glRes.entry) {
+        addNotification({
+          title: 'رفض ترحيل قيد استرداد العقد',
+          message: glRes.error || 'تعذر ترحيل سند الصرف المحاسبي لاسترداد العقد.',
+          type: 'error',
+        });
+        return;
+      }
+    }
+
+    // 2. Update return status
     const updated = await realErpDataStore.updateRecord('contract_returns', ret.id, { status: 'تمت التسوية وصرف الاسترداد', refund_amount: refundAmt }, MOCK_RETURNS);
     setReturns(updated);
 
-    // 2. Update contract stage to مرتجع
+    // 3. Update contract stage to مرتجع
     if (matchingContract) {
       await updateItem.mutateAsync({
         id: matchingContract.id,
@@ -433,37 +523,26 @@ export const RecruitmentContractsPage: React.FC = () => {
       });
     }
 
-    // 3. Automatically generate disbursement voucher in vouchers table
+    // 4. Persist disbursement voucher with _autoJournalPosted: true to prevent 2x duplicate GL posting
     const refundVoucher = {
       id: `VOUCH-REF-${Date.now().toString().slice(-5)}`,
-      voucher_number: `PAY-REF-${Date.now().toString().slice(-4)}`,
-      voucher_no: `PAY-REF-${Date.now().toString().slice(-4)}`,
+      voucher_number: voucherNo,
+      voucher_no: voucherNo,
       voucher_type: 'سند صرف',
-      type: 'سند صرف',
+      type: 'صرف',
       date: new Date().toISOString().slice(0, 10),
       beneficiary: ret.client_name,
       payee_payer: ret.client_name,
       amount: refundAmt,
       payment_method: 'تحويل بنكي فوري (سريع)',
-      description: `صرف مستحقات استرجاع عقد استقدام #${ret.contract_number} - العاملة: ${ret.maid_name}`,
+      description: voucherDesc,
       status: 'معتمد ومصروف',
       created_by: 'النظام المحاسبي الآلي',
-      company_id: activeCompanyId !== 'all' ? activeCompanyId : 'SAF',
+      company_id: companyCode,
       created_at: new Date().toISOString(),
+      _autoJournalPosted: true,
     };
     await realErpDataStore.addRecord('vouchers', refundVoucher);
-
-    // Synchronize refund payment voucher with COA & IFRS Trial Balance
-    journalEngine.autoPostOperationalTransaction({
-      companyId: (activeCompanyId !== 'all' ? activeCompanyId : 'SAF') as any,
-      transactionType: 'PAYMENT_VOUCHER',
-      referenceNumber: refundVoucher.voucher_number,
-      description: refundVoucher.description,
-      amount: refundAmt,
-      vatRate: 0,
-      paymentChannel: 'BANK',
-      createdBy: 'النظام المحاسبي الآلي',
-    });
 
     addNotification({
       title: 'إتمام التسوية وصرف الاسترداد',
@@ -487,7 +566,7 @@ export const RecruitmentContractsPage: React.FC = () => {
       status: 'سارية المفعول',
       start_date: new Date().toISOString().slice(0, 10),
       end_date: new Date(Date.now() + 24 * 30 * 86400000).toISOString().slice(0, 10),
-      premium_sar: parseFloat(insuranceForm.premium_sar) || 450,
+      premium_sar: parseFloat(insuranceForm.premium_sar) || 0,
     };
 
     const updated = await realErpDataStore.addRecord('contract_insurance', newPol, MOCK_INSURANCE);
@@ -500,7 +579,7 @@ export const RecruitmentContractsPage: React.FC = () => {
       company: 'شركة تكافل الراجحي للتأمين',
       policy_no: '',
       coverage: '24 شهراً (شامل الهروب ورفض العمل وتكاليف الاستبدال)',
-      premium_sar: '450',
+      premium_sar: '',
     });
 
     addNotification({
@@ -527,8 +606,41 @@ export const RecruitmentContractsPage: React.FC = () => {
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
     const contractNumber = `${companyCode}-RC-${new Date().getFullYear()}-${String(contracts.length + 1).padStart(4, '0')}`;
     const musanedNumber = `MSN-${Date.now().toString().slice(-6)}`;
-    const amt = parseFloat(amountInput) || 14500;
-    const tax = amt * 0.15;
+    const amt = Math.round((parseFloat(amountInput) || 0) * 100) / 100;
+    const tax = Math.round(amt * 0.15 * 100) / 100;
+    const totalWithTax = Math.round((amt + tax) * 100) / 100;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const glDescription = `إثبات إيراد عقد استقدام مساند #${contractNumber} - العميل (${clientName})`;
+
+    // 1. Single authoritative GL post via journalEngine (checks fiscal period lock & prevents 4x duplicate postings)
+    let postedGlEntry = null;
+    if (amt > 0) {
+      const glRes = journalEngine.autoPostOperationalTransaction({
+        companyId: companyCode as any,
+        transactionType: 'RECRUITMENT_CONTRACT',
+        referenceNumber: contractNumber,
+        partyName: clientName,
+        description: glDescription,
+        amount: amt,
+        taxAmount: tax,
+        amountIncludesVat: false,
+        vatRate: 0.15,
+        paymentChannel: 'ESCROW',
+        branchName: branch || 'فرع الرياض الرئيسي',
+        costCenterCode: 'CC-OPS-01',
+        createdBy: 'النظام المحاسبي الآلي',
+        entryDate: todayIso,
+      });
+      if (glRes.error || !glRes.entry) {
+        addNotification({
+          title: 'رفض ترحيل القيد المحاسبي للعقد',
+          message: glRes.error || 'تعذر ترحيل القيد المحاسبي لعقد الاستقدام.',
+          type: 'error',
+        });
+        return;
+      }
+      postedGlEntry = glRes.entry;
+    }
 
     const newRecord = {
       id: contractNumber,
@@ -546,11 +658,12 @@ export const RecruitmentContractsPage: React.FC = () => {
       external_office: externalOffice,
       amount: amt,
       tax_amount: tax,
-      total_amount: amt + tax,
+      total_amount: totalWithTax,
       stage: 'عقود جديدة' as const,
       warranty_status: 'نشط (90 يوماً)',
       payment_status: 'تم الدفع',
       branch,
+      _autoJournalPosted: true,
     };
 
     await createItem.mutateAsync(newRecord);
@@ -572,79 +685,110 @@ export const RecruitmentContractsPage: React.FC = () => {
       salesCreatorName: 'إدارة عقود الاستقدام',
     });
 
-    // 2. Automatically generate ZATCA Tax Invoice
-    const totalWithTax = amt + tax;
+    // 2. Automatically generate ZATCA Tax Invoice with UTF-8 safe TLV Base64 QR (never raw btoa on Arabic)
+    const invNumber = `${companyCode}-INV-${Date.now().toString().slice(-6)}`;
+    const zatcaProcessed = await RealZatcaEngine.processInvoice({
+      invoiceNumber: invNumber,
+      invoiceType: clientType === 'شركة' ? 'STANDARD' : 'SIMPLIFIED',
+      issueDate: todayIso,
+      sellerName: activeCompany.name || RealZatcaEngine.DEFAULT_SELLER.name,
+      sellerVatNumber: activeCompany.taxNumber || RealZatcaEngine.DEFAULT_SELLER.vatNumber,
+      sellerCrNumber: activeCompany.crNumber || RealZatcaEngine.DEFAULT_SELLER.crNumber,
+      buyerName: clientName,
+      subtotal: amt,
+      vatRate: 15,
+      vatAmount: tax,
+      grandTotal: totalWithTax,
+      items: [
+        {
+          name: `خدمات استقدام عمالة منزلية موثقة (${contractNumber})`,
+          quantity: 1,
+          unitPrice: amt,
+          totalPrice: amt,
+          vatAmount: tax,
+          totalWithVat: totalWithTax,
+        },
+      ],
+    });
+
     const newInvoice = {
       id: `INV-${Date.now()}`,
       company_id: companyCode,
       branch_code: 'HQ-RUH',
-      invoice_number: `INV-${Date.now().toString().slice(-6)}`,
+      invoice_number: invNumber,
       client_name: clientName,
       subtotal: amt,
       vat_amount: tax,
       total_amount: totalWithTax,
-      zatca_status: 'CLEARED',
-      qr_code_tlv: btoa(`INV-${clientName}-${totalWithTax}`),
-      invoice_hash: 'sha256-' + Date.now().toString(16),
-      created_at: new Date().toISOString()
+      zatca_status: clientType === 'شركة' ? 'CLEARED' : 'REPORTED',
+      uuid: zatcaProcessed.uuid,
+      ubl_xml: zatcaProcessed.ublXml,
+      qr_code_tlv: zatcaProcessed.qrCodeBase64,
+      qr_code_payload: zatcaProcessed.qrCodeBase64,
+      invoice_hash: zatcaProcessed.invoiceHash,
+      xml_hash: zatcaProcessed.invoiceHash,
+      created_at: new Date().toISOString(),
+      _autoJournalPosted: true,
     };
     await realErpDataStore.addRecord('zatca_company_invoices', newInvoice);
 
-    // 3. Automatically generate Cash/Bank Receipt Voucher
+    // 3. Automatically generate Receipt Voucher ('قبض' crediting Receivables, marked _autoJournalPosted)
     const newVoucher = {
       id: `VOUCH-${Date.now()}`,
       voucher_no: `RCP-${Date.now().toString().slice(-6)}`,
-      type: 'سند قبض',
+      type: 'قبض',
+      voucher_type: 'سند قبض',
+      receivable_account_code: '110401',
       payee_payer: clientName,
-      treasury: 'حساب بنك الراجحي - السفير الماسي',
+      treasury: 'حساب بنك الراجحي - مساند',
       amount: totalWithTax,
       status: 'معتمد',
       description: `تحصيل قيمة عقد الاستقدام #${contractNumber} مساند (${clientName})`,
       payment_method: 'مدى / سداد',
       company_id: companyCode,
       branch: branch || 'فرع الرياض الرئيسي',
-      created_at: new Date().toISOString()
+      created_at: new Date().toISOString(),
+      _autoJournalPosted: true,
     };
     await realErpDataStore.addRecord('vouchers', newVoucher);
 
-    // 4. Automatically post balanced double-entry Journal Entry & sync COA + IFRS Trial Balance
-    const newJournal = {
-      id: `JV-${Date.now()}`,
-      company_id: companyCode,
-      entry_number: `JV-${companyCode}-${Date.now().toString().slice(-6)}`,
-      entry_date: new Date().toISOString().slice(0, 10),
-      entry_type: 'AUTOMATIC',
-      source_module: 'CONTRACT',
-      source_reference: contractNumber,
-      description: `إثبات إيراد عقد استقدام مساند #${contractNumber} - العميل (${clientName})`,
-      total_debit: totalWithTax,
-      total_credit: totalWithTax,
-      status: 'POSTED',
-      branch_name: branch || 'فرع الرياض الرئيسي',
-      cost_center_code: 'CC-OPS-01',
-      created_by: 'النظام المحاسبي الآلي',
-      approved_by: 'مدير الحسابات',
-      created_at: new Date().toISOString()
-    };
-    await realErpDataStore.addRecord('company_journal_entries', newJournal);
-
-    journalEngine.autoPostOperationalTransaction({
-      companyId: companyCode as any,
-      transactionType: 'RECRUITMENT_CONTRACT',
-      referenceNumber: contractNumber,
-      description: newJournal.description,
-      amount: amt,
-      amountIncludesVat: false,
-      vatRate: 0.15,
-      paymentChannel: 'ESCROW',
-      branchName: branch || 'فرع الرياض الرئيسي',
-      costCenterCode: 'CC-OPS-01',
-      createdBy: 'النظام المحاسبي الآلي',
-    });
+    // 4. Sync exact authoritative posted journal entry to company_journal_entries without duplicate numbering
+    if (postedGlEntry) {
+      await realErpDataStore.addRecord('company_journal_entries', {
+        id: postedGlEntry.id,
+        company_id: companyCode,
+        entry_number: postedGlEntry.entryNumber,
+        entry_date: postedGlEntry.entryDate,
+        entry_type: 'AUTOMATIC',
+        source_module: postedGlEntry.sourceModule,
+        source_reference: contractNumber,
+        description: postedGlEntry.description,
+        total_debit: postedGlEntry.totalDebit,
+        total_credit: postedGlEntry.totalCredit,
+        status: 'POSTED',
+        branch_name: postedGlEntry.branchName,
+        cost_center_code: 'CC-OPS-01',
+        created_by: postedGlEntry.createdBy,
+        approved_by: 'مدير الحسابات',
+        lines: postedGlEntry.lines.map((l) => ({
+          id: l.id,
+          account_code: l.accountCode,
+          account_name: l.accountName,
+          debit: l.debit,
+          credit: l.credit,
+          cost_center_code: l.costCenterCode,
+          description: l.description,
+        })),
+        created_at: postedGlEntry.createdAt,
+        _autoJournalPosted: true,
+      });
+    }
 
     addNotification({
       title: 'إضافة عقد استقدام وتوليد القيود',
-      message: `تم توثيق العقد #${contractNumber} وتوليد الفاتورة الضريبية وسند القبض #${newVoucher.voucher_no} وترحيل القيد آلياً.`,
+      message: `تم توثيق العقد #${contractNumber} وتوليد الفاتورة الضريبية وسند القبض #${newVoucher.voucher_no}${
+        postedGlEntry ? ` وترحيل القيد #${postedGlEntry.entryNumber}` : ''
+      } آلياً.`,
       type: 'success',
     });
     setShowAddModal(false);
@@ -681,10 +825,110 @@ export const RecruitmentContractsPage: React.FC = () => {
     }
   };
 
+  const dispatchStageWhatsAppNotification = async (
+    contract: RecruitmentContractItem,
+    targetStage: RecruitmentContractItem['stage'],
+    flightNumber?: string,
+    openExternalShare?: boolean
+  ) => {
+    const built = musanedLifecycleEngine.buildStageWhatsAppNotification({
+      contractNumber: contract.contract_number,
+      musanedNumber: contract.musaned_number,
+      clientName: contract.client_name,
+      clientPhone: contract.client_phone || '+966500000000',
+      workerName: contract.maid_name,
+      nationality: contract.nationality,
+      newStage: targetStage,
+      companyNameAr: activeCompany.name,
+      flightNumber,
+      arrivalCity: contract.delivery_city || 'الرياض',
+    });
+
+    await realErpDataStore.addRecord('whatsapp_messages', {
+      id: `WA-STG-${Date.now()}`,
+      company_id: contract.company_id || activeCompanyId || 'SAF',
+      client_name: contract.client_name,
+      phone: contract.client_phone || '+966500000000',
+      last_message: built.messageAr,
+      time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+      unread_count: 0,
+      status: 'نشط',
+      created_at: new Date().toISOString(),
+    });
+
+    if (openExternalShare) {
+      shareViaWhatsApp({
+        title: built.subjectAr,
+        recipientName: contract.client_name,
+        recipientPhone: contract.client_phone,
+        referenceNumber: contract.contract_number,
+        entityCode: contract.company_id || activeCompanyId,
+        moduleName: 'recruitment_contracts',
+        bodyText: built.messageAr,
+        skipAutoPdf: true,
+      });
+      addNotification({
+        title: 'إرسال إشعار واتساب للعميل',
+        message: `تم توثيق وإرسال إشعار مرحلة (${targetStage}) للعميل (${contract.client_name}).`,
+        type: 'info',
+      });
+    }
+
+    return built;
+  };
+
+  const handleRunProactiveCheckin = async (
+    contract: RecruitmentContractItem,
+    daysPassedInProbation: number
+  ) => {
+    const doneList = completedCheckpointsByContract[contract.contract_number] || [];
+    const plan = musanedLifecycleEngine.evaluateProactiveCheckpoints({
+      contractNumber: contract.contract_number,
+      clientName: contract.client_name,
+      workerName: contract.maid_name,
+      daysPassedInProbation,
+      completedMilestones: doneList,
+    });
+
+    const targetMilestone = plan.activeCheckpoint;
+    void speakDynamicSpeech(targetMilestone.voiceScriptAr, 'faris');
+
+    await realErpDataStore.addRecord('proactive_warranty_calls', {
+      id: `PRV-${Date.now()}`,
+      company_id: contract.company_id || activeCompanyId || 'SAF',
+      contract_number: contract.contract_number,
+      client_name: contract.client_name,
+      client_phone: contract.client_phone || '',
+      maid_name: contract.maid_name,
+      milestone: targetMilestone.key,
+      milestone_title: targetMilestone.titleAr,
+      probation_day: daysPassedInProbation,
+      voice_script: targetMilestone.voiceScriptAr,
+      executed_by: 'المساعد الصوتي الذكي (فارس)',
+      created_at: new Date().toISOString(),
+    });
+
+    setCompletedCheckpointsByContract((prev) => {
+      const existing = prev[contract.contract_number] || [];
+      if (existing.includes(targetMilestone.key)) return prev;
+      return {
+        ...prev,
+        [contract.contract_number]: [...existing, targetMilestone.key],
+      };
+    });
+
+    addNotification({
+      title: `تنفيذ ${targetMilestone.titleAr}`,
+      message: `تم تشغيل وتوثيق المكالمة التفقدية الاستباقية للعقد #${contract.contract_number} (${contract.client_name}).`,
+      type: 'success',
+    });
+  };
+
   const handleAdvanceStage = async (contract: RecruitmentContractItem) => {
     const currIdx = STAGES_LIST.indexOf(contract.stage);
     if (currIdx < STAGES_LIST.length - 1) {
       const nextStage = STAGES_LIST[currIdx + 1];
+      let issuedFlightNo: string | undefined;
 
       // Map UI stage to official Musaned 14-Stage Lifecycle Engine
       const stageMap: Record<string, { from: any; to: any }> = {
@@ -736,6 +980,7 @@ export const RecruitmentContractsPage: React.FC = () => {
         });
       } else if (nextStage === 'تذكرة' || nextStage === 'وصول') {
         const flightNumber = `SV-${Math.floor(100 + Math.random() * 900)}`;
+        issuedFlightNo = flightNumber;
         const flightDate = new Date().toISOString().slice(0, 10);
         const flightPayload = {
           id: `FLT-${Date.now()}`,
@@ -777,15 +1022,152 @@ export const RecruitmentContractsPage: React.FC = () => {
         });
       }
 
+      let escrowSummarySuffix = '';
+      if (nextStage === 'مكتمل') {
+        const companyCode = String(
+          contract.company_id || (activeCompanyId !== 'all' ? activeCompanyId : 'SAF')
+        );
+        const escrowRes = musanedLifecycleEngine.releaseContractEscrowOnCompletion({
+          contractNumber: contract.contract_number,
+          companyId: companyCode,
+          clientName: contract.client_name,
+          baseAmountSar: Number(contract.amount) || 0,
+          totalAmountWithVatSar: contract.total_amount,
+          branchName: contract.branch || 'فرع الرياض الرئيسي',
+          actorName: 'مدير عمليات الاستقدام',
+        });
+
+        if (escrowRes.released) {
+          await realErpDataStore.addRecord('company_journal_entries', {
+            id: escrowRes.journalEntryId || `JV-ESC-${Date.now()}`,
+            company_id: companyCode,
+            entry_number:
+              escrowRes.journalEntryNumber ||
+              `JV-${companyCode}-ESC-${Date.now().toString().slice(-5)}`,
+            entry_date: new Date().toISOString().slice(0, 10),
+            entry_type: 'AUTOMATIC',
+            source_module: 'MUSANED_ESCROW_RELEASE',
+            source_reference: contract.contract_number,
+            description: escrowRes.summaryAr,
+            total_debit: escrowRes.grossEscrowSar,
+            total_credit: escrowRes.grossEscrowSar,
+            status: 'POSTED',
+            branch_name: contract.branch || 'فرع الرياض الرئيسي',
+            cost_center_code: 'CC-OPS-01',
+            created_by: 'محرك إقفال ضمان مساند الآلي',
+            approved_by: 'مدير الحسابات',
+            created_at: new Date().toISOString(),
+          });
+
+          await realErpDataStore.addRecord('vouchers', {
+            id: `VCH-ESC-${Date.now()}`,
+            voucher_no: `ESC-${Date.now().toString().slice(-6)}`,
+            type: 'سند قبض',
+            payee_payer: `منصة مساند — تحرير ضمان (${contract.client_name})`,
+            treasury: 'حساب بنك الراجحي - التحصيل الموثق',
+            amount: escrowRes.netBankReleasedSar,
+            status: 'معتمد',
+            description: escrowRes.summaryAr,
+            payment_method: 'تحويل محفظة مساند',
+            company_id: companyCode,
+            branch: contract.branch || 'فرع الرياض الرئيسي',
+            created_at: new Date().toISOString(),
+          });
+
+          escrowSummarySuffix = ` | ${escrowRes.summaryAr}`;
+        }
+      }
+
+      if (autoWhatsAppOnAdvance) {
+        await dispatchStageWhatsAppNotification(contract, nextStage, issuedFlightNo, false);
+      }
+
       addNotification({
-        title: 'تقدم مرحلة العقد وأتمتة العمليات',
-        message: `تم نقل العقد #${contract.contract_number} إلى مرحلة (${nextStage}) وتحديث سجلات مساند واللوجستيات آلياً.`,
+        title:
+          nextStage === 'مكتمل'
+            ? 'إقفال العقد وتحرير محفظة ضمان مساند للبنك'
+            : 'تقدم مرحلة العقد وأتمتة العمليات',
+        message: `تم نقل العقد #${contract.contract_number} إلى مرحلة (${nextStage}) وتحديث اللوجستيات${
+          autoWhatsAppOnAdvance ? ' وإرسال إشعار واتساب تلقائي للعميل' : ''
+        }${escrowSummarySuffix}`,
         type: 'success',
       });
     }
   };
 
+  const handleSaveMicroSlaSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const applied = musanedLifecycleEngine.setMicroSlaSettings(draftSlaSettings);
+    setMicroSlaSettings(applied);
+    setDraftSlaSettings(applied);
+
+    type StoredMicroSlaRecord = MicroSlaCustomSettings & {
+      id: string;
+      company_id: string;
+      updated_at: string;
+    };
+    const companyCode = String(activeCompanyId !== 'all' ? activeCompanyId : 'SAF');
+    const recordId = `SLA-CFG-${companyCode}`;
+    const existing = await realErpDataStore.getRecords<StoredMicroSlaRecord>('micro_sla_settings', []);
+    const payload: StoredMicroSlaRecord = {
+      id: recordId,
+      company_id: companyCode,
+      ...applied,
+      updated_at: new Date().toISOString(),
+    };
+    if (existing.some((r) => r.id === recordId)) {
+      await realErpDataStore.updateRecord<StoredMicroSlaRecord>('micro_sla_settings', recordId, payload, []);
+    } else {
+      await realErpDataStore.addRecord<StoredMicroSlaRecord>('micro_sla_settings', payload, []);
+    }
+
+    setShowSlaSettingsModal(false);
+    addNotification({
+      title: 'تحديث واعتماد المهل الزمنية (Micro-SLA)',
+      message: 'تم حفظ المهل الزمنية الجديدة للمراحل وإعادة احتساب مؤشرات العقود ومهام اليوم تلقائياً.',
+      type: 'success',
+    });
+  };
+
+  const handleResetMicroSlaDefaults = async () => {
+    type StoredMicroSlaRecord = MicroSlaCustomSettings & {
+      id: string;
+      company_id: string;
+      updated_at: string;
+    };
+    const defaults = musanedLifecycleEngine.resetMicroSlaSettings();
+    setMicroSlaSettings(defaults);
+    setDraftSlaSettings(defaults);
+
+    const companyCode = String(activeCompanyId !== 'all' ? activeCompanyId : 'SAF');
+    const recordId = `SLA-CFG-${companyCode}`;
+    const existing = await realErpDataStore.getRecords<StoredMicroSlaRecord>('micro_sla_settings', []);
+    if (existing.some((r) => r.id === recordId)) {
+      await realErpDataStore.updateRecord<StoredMicroSlaRecord>(
+        'micro_sla_settings',
+        recordId,
+        { id: recordId, company_id: companyCode, ...defaults, updated_at: new Date().toISOString() },
+        []
+      );
+    }
+
+    addNotification({
+      title: 'استعادة المهل الزمنية الافتراضية',
+      message: 'تمت إعادة جميع المهل المرحلية إلى الإعدادات القياسية المعتمدة.',
+      type: 'info',
+    });
+  };
+
+  const dailyActions = musanedLifecycleEngine.computeDailyOfficerActions(
+    contracts,
+    undefined,
+    microSlaSettings
+  );
+
   const getFilteredContracts = () => {
+    const allowedTrackStages =
+      MusanedLifecycleEngine.ROLE_TRACK_DEFINITIONS[selectedRoleTrack]?.uiStages || STAGES_LIST;
+
     return contracts.filter((c) => {
       const matchesSearch =
         c.contract_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -794,6 +1176,23 @@ export const RecruitmentContractsPage: React.FC = () => {
         (c.maid_passport && c.maid_passport.includes(searchQuery));
 
       if (!matchesSearch) return false;
+
+      if (selectedRoleTrack !== 'all' && !allowedTrackStages.includes(c.stage)) {
+        return false;
+      }
+
+      if (activeUrgentBucket === 'pending_delegation') {
+        return dailyActions.pendingDelegationOver24hIds.includes(c.id);
+      }
+      if (activeUrgentBucket === 'delayed_sla') {
+        return dailyActions.delayedOver60DaysOrMicroSlaIds.includes(c.id);
+      }
+      if (activeUrgentBucket === 'imminent_arrivals') {
+        return dailyActions.arrivalsTodayAndTomorrowIds.includes(c.id);
+      }
+      if (activeUrgentBucket === 'warranty_closing') {
+        return dailyActions.warrantyClosingThisWeekIds.includes(c.id);
+      }
 
       if (activeTab === 'active') return c.stage !== 'مكتمل' && c.stage !== 'مرتجع';
       if (activeTab === 'completed') return c.stage === 'مكتمل';
@@ -912,7 +1311,7 @@ export const RecruitmentContractsPage: React.FC = () => {
             </div>
           </div>
           <div className="text-3xl sm:text-4xl font-bold text-[#141414] mt-2.5 tracking-tight font-display">
-            {contracts.length || 115} <span className="text-lg font-bold text-[#707070]">عقد</span>
+            {contracts.length} <span className="text-lg font-bold text-[#707070]">عقد</span>
           </div>
           <div className="mt-3.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#141414]" />
@@ -931,7 +1330,7 @@ export const RecruitmentContractsPage: React.FC = () => {
             </div>
           </div>
           <div className="text-3xl sm:text-4xl font-bold text-[#141414] mt-2.5 tracking-tight font-display">
-            {contracts.filter(c => c.stage !== 'مكتمل' && c.stage !== 'مرتجع').length || 27} <span className="text-lg font-bold text-[#707070]">عقد</span>
+            {contracts.filter(c => c.stage !== 'مكتمل' && c.stage !== 'مرتجع').length} <span className="text-lg font-bold text-[#707070]">عقد</span>
           </div>
           <div className="mt-3.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#141414] animate-pulse" />
@@ -955,7 +1354,7 @@ export const RecruitmentContractsPage: React.FC = () => {
             </div>
           </div>
           <div className="text-3xl sm:text-4xl font-bold text-[#141414] mt-2.5 tracking-tight font-display">
-            {((contracts.reduce((sum, c) => sum + (c.total_amount || c.amount || 0), 0) || 1610000) / 1000000).toFixed(2)}M <span className="text-base font-bold text-[#141414]">⃁</span>
+            {((contracts.reduce((sum, c) => sum + (c.total_amount || c.amount || 0), 0)) / 1000000).toFixed(2)}M <span className="text-base font-bold text-[#141414]">⃁</span>
           </div>
           <div className="mt-3.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#141414]" />
@@ -964,23 +1363,237 @@ export const RecruitmentContractsPage: React.FC = () => {
         </div>
 
         {/* Card 4: Compliance & Arrival Rate */}
-        <div 
-          className="p-5 sm:p-6 rounded-3xl bg-white border border-[#e0e0e0]   transition-all duration-300 relative overflow-hidden group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs sm:text-sm font-bold text-[#707070]">نسبة الامتثال والوصول</span>
-            <div className="w-8 h-8 rounded-xl bg-[#f3f3f3] text-[#141414] flex items-center justify-center border border-[#e0e0e0] group-hover:scale-110 transition-transform">
-              <CheckCircle2 className="w-4 h-4" />
+        {(() => {
+          const compliancePct = contracts.length > 0
+            ? Math.round((contracts.filter(c => c.stage !== 'مرتجع').length / contracts.length) * 1000) / 10
+            : 0;
+          return (
+            <div 
+              className="p-5 sm:p-6 rounded-3xl bg-white border border-[#e0e0e0]   transition-all duration-300 relative overflow-hidden group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs sm:text-sm font-bold text-[#707070]">نسبة الامتثال والوصول</span>
+                <div className="w-8 h-8 rounded-xl bg-[#f3f3f3] text-[#141414] flex items-center justify-center border border-[#e0e0e0] group-hover:scale-110 transition-transform">
+                  <CheckCircle2 className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-3xl sm:text-4xl font-bold text-[#141414] mt-2.5 tracking-tight font-display">
+                {compliancePct}%
+              </div>
+              <div className="w-full h-1.5 bg-[#f3f3f3] rounded-full overflow-hidden mt-2.5">
+                <div className="h-full bg-[#141414] rounded-full" style={{ width: `${compliancePct}%` }} />
+              </div>
+              <div className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
+                <span>{contracts.length > 0 ? 'ضمان 90 يوماً وتأمين شامل' : 'لا توجد عقود مسجلة بعد'}</span>
+              </div>
             </div>
+          );
+        })()}
+      </div>
+
+      {/* Daily Officer Action Bar (Urgent SOP Tasks) & Specialized Role Tracks */}
+      <div className="rounded-[24px] bg-white border border-[#e0e0e0] p-4 sm:p-5 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-[#141414]" />
+              <h2 className="text-sm sm:text-base font-bold text-[#141414] m-0">
+                شريط مهام اليوم العاجلة لموظف الاستقدام (Daily SOP Action Bar)
+              </h2>
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
+                إجمالي الإجراءات العاجلة: {dailyActions.totalUrgentCount}
+              </span>
+            </div>
+            <p className="text-xs text-[#707070] m-0 mt-1">
+              اضغط على أي عداد لفرز العقود التي تتطلب إجراءً فورياً اليوم، أو اختر مسار العمل التخصصي لموظف الاستقدام
+            </p>
           </div>
-          <div className="text-3xl sm:text-4xl font-bold text-[#141414] mt-2.5 tracking-tight font-display">
-            98.5%
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {activeUrgentBucket !== 'none' && (
+              <button
+                type="button"
+                onClick={() => setActiveUrgentBucket('none')}
+                className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#f3f3f3] text-[#141414] border border-[#141414] cursor-pointer"
+              >
+                إلغاء فلتر المهام العاجلة
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                void runLiveOperationsSmartRadar({
+                  companyId: activeCompanyId,
+                  speakBriefing: true,
+                  playChime: true,
+                })
+              }
+              className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#141414] text-[#ffffff] border border-[#141414] flex items-center gap-1.5 transition-all cursor-pointer"
+              title="تشغيل الموجز الصوتي الصباحي وفحص رادار العمليات"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>الموجز الصوتي للعمليات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowContractExtractorModal(true)}
+              className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#141414] text-[#ffffff] border border-[#141414] flex items-center gap-1.5 transition-all cursor-pointer"
+              title="استخلاص وحفظ أصل عقد مساند PDF وتوزيعه تلقائياً على الأقسام"
+            >
+              <FileSignature className="w-3.5 h-3.5" />
+              <span>استخلاص وتوزيع عقد مساند (PDF)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSoundAlertsModal(true)}
+              className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] hover:border-[#141414] flex items-center gap-1.5 transition-all cursor-pointer"
+            >
+              <span>التنبيهات والأصوات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDraftSlaSettings(microSlaSettings);
+                setShowSlaSettingsModal(true);
+              }}
+              className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] hover:border-[#141414] flex items-center gap-1.5 transition-all cursor-pointer"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>تعديل المهل الزمنية (SLA)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoWhatsAppOnAdvance((prev) => !prev)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
+                autoWhatsAppOnAdvance
+                  ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                  : 'bg-[#ffffff] text-[#707070] border-[#e0e0e0]'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>
+                إشعار واتساب تلقائي عند ترقية المرحلة: {autoWhatsAppOnAdvance ? 'مفعل' : 'متوقف'}
+              </span>
+            </button>
           </div>
-          <div className="w-full h-1.5 bg-[#f3f3f3] rounded-full overflow-hidden mt-2.5">
-            <div className="w-[98.5%] h-full bg-[#141414] rounded-full" />
+        </div>
+
+        {/* 4 Clickable Urgent Counters */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            {
+              key: 'pending_delegation' as const,
+              title: `بانتظار التفويض (> ${microSlaSettings.delegationAlertHours} ساعة)`,
+              hint: 'عقود مسددة يلزم تفويضها في إنجاز اليوم',
+              count: dailyActions.pendingDelegationOver24hIds.length,
+              icon: Send,
+            },
+            {
+              key: 'delayed_sla' as const,
+              title: `تجاوز المهلة المرحلية / +${microSlaSettings.earlyDelayAlertDays} يوماً`,
+              hint: 'عقود تجاوزت Micro-SLA قبل صدور التذكرة',
+              count: dailyActions.delayedOver60DaysOrMicroSlaIds.length,
+              icon: AlertCircle,
+            },
+            {
+              key: 'imminent_arrivals' as const,
+              title: 'رحلات الوصول والاستقبال',
+              hint: 'صدرت تذاكرها وبانتظار الاستقبال والتسليم',
+              count: dailyActions.arrivalsTodayAndTomorrowIds.length,
+              icon: Plane,
+            },
+            {
+              key: 'warranty_closing' as const,
+              title: `إقفال الضمان (آخر 15 يوماً من ${microSlaSettings.stageMaxDays['وصول']})`,
+              hint: 'المكالمة الختامية قبل إغلاق فترة التجربة',
+              count: dailyActions.warrantyClosingThisWeekIds.length,
+              icon: ShieldCheck,
+            },
+          ].map((bucket) => {
+            const IconComp = bucket.icon;
+            const isSelected = activeUrgentBucket === bucket.key;
+            return (
+              <button
+                key={bucket.key}
+                type="button"
+                onClick={() => {
+                  if (isSelected) {
+                    setActiveUrgentBucket('none');
+                  } else {
+                    setActiveUrgentBucket(bucket.key);
+                    setSelectedRoleTrack('all');
+                    if (!['all', 'active'].includes(activeTab)) {
+                      setActiveTab('all');
+                    }
+                  }
+                }}
+                className={`p-3.5 rounded-2xl border text-right transition-all cursor-pointer flex flex-col justify-between ${
+                  isSelected
+                    ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                    : 'bg-[#f3f3f3] text-[#141414] border-[#e0e0e0] hover:border-[#141414]'
+                }`}
+              >
+                <div className="flex items-center justify-between w-full mb-1.5">
+                  <span className="text-xs font-bold">{bucket.title}</span>
+                  <div
+                    className={`w-7 h-7 rounded-full flex items-center justify-center border ${
+                      isSelected
+                        ? 'bg-[#262626] text-[#ffffff] border-[#707070]'
+                        : 'bg-[#ffffff] text-[#141414] border-[#e0e0e0]'
+                    }`}
+                  >
+                    <IconComp className="w-3.5 h-3.5" />
+                  </div>
+                </div>
+                <div className="flex items-baseline justify-between w-full">
+                  <span className="text-2xl font-bold font-mono">{bucket.count}</span>
+                  <span className={`text-[11px] ${isSelected ? 'text-[#e0e0e0]' : 'text-[#707070]'}`}>
+                    {bucket.hint}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Specialized Officer Role Track Switcher */}
+        <div className="pt-3 border-t border-[#e0e0e0] flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-[#141414]">
+            <Users className="w-3.5 h-3.5 text-[#141414]" />
+            <span>مسار عمل الموظف المتخصص:</span>
           </div>
-          <div className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
-            <span>ضمان 90 يوماً وتأمين شامل</span>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                'all',
+                'sales_contracting',
+                'external_dispatch',
+                'reception_warranty',
+              ] as RecruitmentOfficerTrack[]
+            ).map((trackKey) => {
+              const def = MusanedLifecycleEngine.ROLE_TRACK_DEFINITIONS[trackKey];
+              const isTrackActive = selectedRoleTrack === trackKey;
+              return (
+                <button
+                  key={trackKey}
+                  type="button"
+                  onClick={() => {
+                    setSelectedRoleTrack(trackKey);
+                    if (!['all', 'active', 'completed', 'returned'].includes(activeTab)) {
+                      setActiveTab('all');
+                    }
+                  }}
+                  title={def.subtitleAr}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all cursor-pointer ${
+                    isTrackActive
+                      ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                      : 'bg-[#ffffff] text-[#141414] border-[#e0e0e0] hover:bg-[#f3f3f3]'
+                  }`}
+                >
+                  {def.titleAr}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -988,16 +1601,16 @@ export const RecruitmentContractsPage: React.FC = () => {
       {/* Main Sub-Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-[#e0e0e0] pb-3">
         {[
-          { id: 'all', label: `جميع عقود الاستقدام (${contracts.length || 115})` },
-          { id: 'active', label: `العقود السارية (${contracts.filter(c => c.stage !== 'مكتمل' && c.stage !== 'مرتجع').length || 27})` },
+          { id: 'all', label: `جميع عقود الاستقدام (${contracts.length})` },
+          { id: 'active', label: `العقود السارية (${contracts.filter(c => c.stage !== 'مكتمل' && c.stage !== 'مرتجع').length})` },
           { id: 'warranty', label: 'متابعة فترة التجربة والضمان (90 يوماً)' },
           { id: 'musaned', label: 'مزامنة مساند' },
           { id: 'insurance', label: `بوالص التأمين (${insurancePolicies.length})` },
           { id: 'dispatches', label: `إرساليات المكتب الخارجي (${dispatches.length})` },
           { id: 'extensions', label: `طلبات تمديد العقود (${extensions.length})` },
           { id: 'returns', label: `طلبات استرجاع العقود (${returns.length})` },
-          { id: 'completed', label: `العقود المكتملة (${contracts.filter(c => c.stage === 'مكتمل').length || 2})` },
-          { id: 'returned', label: `العقود المرتجعة (${contracts.filter(c => c.stage === 'مرتجع').length || 11})` },
+          { id: 'completed', label: `العقود المكتملة (${contracts.filter(c => c.stage === 'مكتمل').length})` },
+          { id: 'returned', label: `العقود المرتجعة (${contracts.filter(c => c.stage === 'مرتجع').length})` },
         ].map((tab) => {
           const isActive = activeTab === tab.id;
           return (
@@ -1054,6 +1667,7 @@ export const RecruitmentContractsPage: React.FC = () => {
                     <th className="p-3.5">عداد الـ 90 يوماً</th>
                     <th className="p-3.5">الاستقطاع اليومي</th>
                     <th className="p-3.5">الرصيد المسترد لو أُرجعت اليوم</th>
+                    <th className="p-3.5">المكالمات التفقدية (يوم 7 / 45 / 80)</th>
                     <th className="p-3.5">الحالة النظامية</th>
                     <th className="p-3.5 text-center">إجراء الضمان</th>
                   </tr>
@@ -1066,7 +1680,7 @@ export const RecruitmentContractsPage: React.FC = () => {
                     const simulatedArrivalDate = (rawDaysSinceCreated >= 0 && rawDaysSinceCreated <= 90 && c.created_at)
                       ? new Date(new Date(c.created_at).getTime()).toISOString().slice(0, 10)
                       : new Date(Date.now() - (15 + idx * 20) * 86400000).toISOString().slice(0, 10);
-                    const fee = Number(c.amount || 14500);
+                    const fee = Number(c.amount || c.total_amount || 0);
                     const warranty = musanedLifecycleEngine.calculateWarrantyStatus({
                       contractId: c.contract_number,
                       arrivalDate: simulatedArrivalDate,
@@ -1075,6 +1689,13 @@ export const RecruitmentContractsPage: React.FC = () => {
                     });
                     const dailyRate = Math.round((fee / 720) * 100) / 100;
                     const pct = Math.min(100, Math.round((warranty.daysPassed / 90) * 100));
+                    const checkinPlan = musanedLifecycleEngine.evaluateProactiveCheckpoints({
+                      contractNumber: c.contract_number,
+                      clientName: c.client_name,
+                      workerName: c.maid_name,
+                      daysPassedInProbation: warranty.daysPassed,
+                      completedMilestones: completedCheckpointsByContract[c.contract_number] || [],
+                    });
 
                     return (
                       <tr key={c.id} className="hover:bg-[#f3f3f3]">
@@ -1102,30 +1723,75 @@ export const RecruitmentContractsPage: React.FC = () => {
                           {warranty.agencyLiabilityAmount.toLocaleString()} ⃁
                         </td>
                         <td className="p-3.5">
+                          <div className="flex items-center gap-1 mb-1">
+                            {checkinPlan.milestones.map((m) => (
+                              <span
+                                key={m.key}
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  m.status === 'COMPLETED'
+                                    ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                                    : m.status === 'DUE_NOW'
+                                    ? 'bg-[#f3f3f3] text-[#141414] border-[#141414]'
+                                    : 'bg-[#ffffff] text-[#707070] border-[#e0e0e0]'
+                                }`}
+                              >
+                                يوم {m.targetDay}: {m.status === 'COMPLETED' ? 'تم' : m.status === 'DUE_NOW' ? 'مستحق' : 'لاحق'}
+                              </span>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRunProactiveCheckin(c, warranty.daysPassed)}
+                            className="px-2.5 py-1 rounded-full text-[10.5px] font-bold bg-[#141414] text-[#ffffff] inline-flex items-center gap-1 cursor-pointer"
+                            title={checkinPlan.activeCheckpoint.voiceScriptAr}
+                          >
+                            <PhoneCall className="w-3 h-3" />
+                            <span>اتصال صوتي ({checkinPlan.activeCheckpoint.titleAr})</span>
+                          </button>
+                        </td>
+                        <td className="p-3.5">
                           <Badge
                             text={warranty.isUnderWarranty ? `ساري (${warranty.daysRemaining} يوم)` : 'انتهت الـ 90 يوماً (مغطى بالتأمين)'}
                             type={warranty.isUnderWarranty ? 'success' : 'warning'}
                           />
                         </td>
                         <td className="p-3.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReturnForm({
-                                contract_number: c.contract_number,
-                                client_name: c.client_name,
-                                maid_name: c.maid_name,
-                                refund_amount: String(warranty.agencyLiabilityAmount || Math.round(fee * 0.85)),
-                                cancelled_by: 'worker_refusal',
-                                notes: `${warranty.decisionAr} (استقطاع يومي ${dailyRate} ⃁)`,
-                              });
-                              setShowAddReturnModal(true);
-                            }}
-                            className="button-outline-on-light text-[11px] font-bold"
-                            style={{ minHeight: '26px', padding: '2px 10px' }}
-                          >
-                            تسجيل إرجاع / استبدال بالضمان
-                          </button>
+                          <div className="flex flex-col items-center gap-1.5">
+                            {c.stage !== 'مكتمل' && c.stage !== 'مرتجع' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (c.stage === 'وصول') {
+                                    await handleAdvanceStage(c);
+                                  } else {
+                                    await handleAdvanceStage({ ...c, stage: 'وصول' });
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#141414] text-[#ffffff] cursor-pointer"
+                                title="إقفال العقد نهائياً وترحيل قيد تحرير محفظة ضمان مساند (110301) إلى البنك (110201)"
+                              >
+                                إقفال الضمان وتحرير محفظة مساند
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReturnForm({
+                                  contract_number: c.contract_number,
+                                  client_name: c.client_name,
+                                  maid_name: c.maid_name,
+                                  refund_amount: String(warranty.agencyLiabilityAmount || Math.round(fee * 0.85)),
+                                  cancelled_by: 'worker_refusal',
+                                  notes: `${warranty.decisionAr} (استقطاع يومي ${dailyRate} ⃁)`,
+                                });
+                                setShowAddReturnModal(true);
+                              }}
+                              className="button-outline-on-light text-[11px] font-bold"
+                              style={{ minHeight: '26px', padding: '2px 10px' }}
+                            >
+                              تسجيل إرجاع / استبدال بالضمان
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1517,12 +2183,26 @@ export const RecruitmentContractsPage: React.FC = () => {
                     <th className="p-3.5">الجنسية والمكتب</th>
                     <th className="p-3.5">مبلغ العقد</th>
                     <th className="p-3.5">المرحلة الحالية</th>
+                    <th className="p-3.5">المهلة المرحلية (Micro-SLA)</th>
                     <th className="p-3.5">الضمان</th>
                     <th className="p-3.5 text-center">الإجراءات</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e0e0e0]">
-                  {currentDisplayList.map((c) => (
+                  {currentDisplayList.map((c) => {
+                    const microSla = musanedLifecycleEngine.evaluateMicroSla({
+                      stage: c.stage,
+                      createdAtIso: c.created_at,
+                      overrideStageDays: microSlaSettings.stageMaxDays,
+                    });
+                    const slaBadgeType =
+                      microSla.status === 'OVERDUE'
+                        ? 'danger'
+                        : microSla.status === 'WARNING'
+                        ? 'warning'
+                        : 'success';
+
+                    return (
                     <tr key={c.id} className="hover:bg-[#f3f3f3]">
                       <td className="p-3.5 font-mono font-bold text-[#141414]">{c.contract_number}</td>
                       <td className="p-3.5">
@@ -1554,6 +2234,12 @@ export const RecruitmentContractsPage: React.FC = () => {
                       </td>
                       <td className="p-3.5 font-mono font-bold text-[#141414]">{(c.amount ?? 0).toLocaleString()} ⃁</td>
                       <td className="p-3.5"><Badge text={c.stage} type="primary" /></td>
+                      <td className="p-3.5">
+                        <div className="space-y-1">
+                          <Badge text={microSla.labelAr} type={slaBadgeType} />
+                          <div className="text-[10.5px] text-[#707070]">{microSla.actionHintAr}</div>
+                        </div>
+                      </td>
                       <td className="p-3.5"><Badge text={c.warranty_status} type="success" /></td>
                       <td className="p-3.5 text-center">
                         <div className="flex items-center justify-center gap-1.5">
@@ -1565,6 +2251,15 @@ export const RecruitmentContractsPage: React.FC = () => {
                           >
                             <span>تقدم</span>
                             <ArrowLeft className="w-3 h-3 mr-1" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => dispatchStageWhatsAppNotification(c, c.stage, undefined, true)}
+                            className="button-outline-on-light"
+                            style={{ padding: '3px 8px', fontSize: '11px', minHeight: '26px' }}
+                            title="إرسال إشعار واتساب بحالة المرحلة الحالية للعميل"
+                          >
+                            <MessageSquare className="w-3 h-3" />
                           </button>
                           <button
                             onClick={() => setEditingContract(c)}
@@ -1593,13 +2288,20 @@ export const RecruitmentContractsPage: React.FC = () => {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
-              {currentDisplayList.map((c) => (
+              {currentDisplayList.map((c) => {
+                const microSla = musanedLifecycleEngine.evaluateMicroSla({
+                  stage: c.stage,
+                  createdAtIso: c.created_at,
+                  overrideStageDays: microSlaSettings.stageMaxDays,
+                });
+                return (
                 <div key={c.id} className="p-4 bg-[#f3f3f3] rounded-2xl border border-[#e0e0e0] flex flex-col justify-between">
                   <div>
                     <div className="flex justify-between items-start mb-2">
@@ -1607,7 +2309,10 @@ export const RecruitmentContractsPage: React.FC = () => {
                       <Badge text={c.stage} type="primary" />
                     </div>
                     <h4 className="font-bold text-[#141414] text-sm mb-1">{c.client_name}</h4>
-                    <p className="text-xs text-[#707070] mb-3">{c.maid_name} - {c.nationality}</p>
+                    <p className="text-xs text-[#707070] mb-2">{c.maid_name} - {c.nationality}</p>
+                    <div className="mb-2 text-[11px] px-2.5 py-1 rounded-full bg-white border border-[#e0e0e0] text-[#141414] font-semibold inline-block">
+                      {microSla.labelAr}
+                    </div>
                     <div className="py-2 px-3 bg-white rounded-xl text-xs font-mono font-bold text-[#141414] mb-3 border border-[#e0e0e0]">
                       {(c.amount ?? 0).toLocaleString()} ⃁
                     </div>
@@ -1619,6 +2324,15 @@ export const RecruitmentContractsPage: React.FC = () => {
                       style={{ fontSize: '11px', minHeight: '28px', padding: '2px 8px' }}
                     >
                       المرحلة التالية
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dispatchStageWhatsAppNotification(c, c.stage, undefined, true)}
+                      className="button-outline-on-light"
+                      style={{ fontSize: '11px', minHeight: '28px', padding: '2px 8px' }}
+                      title="إشعار واتساب للعميل"
+                    >
+                      <MessageSquare className="w-3 h-3" />
                     </button>
                     <button
                       onClick={() => setEditingContract(c)}
@@ -1646,7 +2360,8 @@ export const RecruitmentContractsPage: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2066,7 +2781,7 @@ export const RecruitmentContractsPage: React.FC = () => {
                         الطرف الثاني (صاحب العمل المستقدم)
                       </h4>
                       <div className="flex justify-between"><span className="text-[#707070]">اسم صاحب العمل:</span><strong className="text-[#141414]">{selectedContractForPrint.client_name}</strong></div>
-                      <div className="flex justify-between"><span className="text-[#707070]">رقم الهوية / الإقامة:</span><span dir="ltr" className="font-mono font-bold text-[#141414]">{selectedContractForPrint.client_national_id || '1088741920'}</span></div>
+                      <div className="flex justify-between"><span className="text-[#707070]">رقم الهوية / الإقامة:</span><span dir="ltr" className="font-mono font-bold text-[#141414]">{selectedContractForPrint.client_national_id || '-'}</span></div>
                       <div className="flex justify-between"><span className="text-[#707070]">رقم الجوال:</span><span dir="ltr" className="font-mono font-bold text-[#141414]">{selectedContractForPrint.client_phone}</span></div>
                       <div className="flex justify-between"><span className="text-[#707070]">مدينة التسليم:</span><span className="font-bold text-[#141414]">{selectedContractForPrint.delivery_city || 'الرياض'}</span></div>
                     </div>
@@ -2081,8 +2796,8 @@ export const RecruitmentContractsPage: React.FC = () => {
                       <div><span className="text-[#707070] block">اسم العامل/ة:</span><strong className="text-[#141414]">{selectedContractForPrint.maid_name}</strong></div>
                       <div><span className="text-[#707070] block">الجنسية:</span><strong className="text-[#141414]">{selectedContractForPrint.nationality}</strong></div>
                       <div><span className="text-[#707070] block">المهنة:</span><strong className="text-[#141414]">عاملة منزلية شاملة</strong></div>
-                      <div><span className="text-[#707070] block">رقم جواز السفر:</span><span dir="ltr" className="font-mono font-bold text-[#141414] inline-block">{selectedContractForPrint.maid_passport || 'EP889201'}</span></div>
-                      <div><span className="text-[#707070] block">الراتب الشهري:</span><strong className="font-mono text-[#141414]">1,500 ⃁</strong></div>
+                      <div><span className="text-[#707070] block">رقم جواز السفر:</span><span dir="ltr" className="font-mono font-bold text-[#141414] inline-block">{selectedContractForPrint.maid_passport || '-'}</span></div>
+                      <div><span className="text-[#707070] block">الراتب الشهري:</span><strong className="font-mono text-[#141414]">{Number((selectedContractForPrint as any).maid_salary ?? (selectedContractForPrint as any).salary ?? 0).toLocaleString()} ⃁</strong></div>
                       <div><span className="text-[#707070] block">المكتب الخارجي:</span><strong className="text-[#141414]">{(selectedContractForPrint.external_office || 'وكالة إرساليات معتمدة').replace('FOREGIN', 'FOREIGN')}</strong></div>
                       <div><span className="text-[#707070] block">مدة الضمان النظامية:</span><strong className="text-[#141414] font-bold">{selectedContractForPrint.warranty_status === 'نشط' ? '90 يوماً (ضمان مساند ساري)' : (selectedContractForPrint.warranty_status || '90 يوماً')}</strong></div>
                       <div><span className="text-[#707070] block">التأمين على العقد:</span><strong className="text-[#141414] font-bold">ساري لمدة 24 شهراً</strong></div>
@@ -2462,17 +3177,17 @@ export const RecruitmentContractsPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       const matching = contracts.find(c => c.contract_number === returnForm.contract_number);
-                      const fee = matching ? Number(matching.amount || matching.total_amount || 14500) : 14500;
+                      const fee = matching ? Number(matching.amount || matching.total_amount || 0) : 0;
                       const signed = matching?.created_at ? new Date(matching.created_at) : new Date(Date.now() - 22 * 86400000);
                       const daysElapsed = Math.max(1, Math.floor((Date.now() - signed.getTime()) / 86400000));
                       const calc = musanedLifecycleEngine.calculateLegalRefund(
                         {
                           musanedContractNumber: returnForm.contract_number,
-                          visaNumber: 'VISA-MHRSD-99',
-                          workerPassport: matching?.maid_passport || 'PASS-1234',
-                          workerName: returnForm.maid_name || matching?.maid_name || 'عاملة',
-                          clientNationalId: matching?.client_national_id || '1000000000',
-                          clientName: returnForm.client_name || matching?.client_name || 'عميل',
+                          visaNumber: (matching as any)?.visa_number || '',
+                          workerPassport: matching?.maid_passport || '',
+                          workerName: returnForm.maid_name || matching?.maid_name || '',
+                          clientNationalId: matching?.client_national_id || '',
+                          clientName: returnForm.client_name || matching?.client_name || '',
                           companyId: activeCompanyId || 'KAS',
                           recruitmentFee: fee,
                           vatAmount: fee * 0.15,
@@ -2669,6 +3384,262 @@ export const RecruitmentContractsPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Customizable Micro-SLA Time Limits Modal */}
+      {showSlaSettingsModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setShowSlaSettingsModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in dir-rtl text-right"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl bg-white border border-[#e0e0e0] rounded-[24px] overflow-hidden flex flex-col max-h-[90vh]"
+          >
+            <div className="p-5 bg-[#f3f3f3] border-b border-[#e0e0e0] text-[#141414] flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-[#141414] flex items-center gap-2 m-0">
+                  <Clock className="w-4 h-4 text-[#141414]" />
+                  <span>تعديل وتخصيص المهل الزمنية للمراحل (Micro-SLA Settings)</span>
+                </h3>
+                <p className="text-xs text-[#707070] m-0 mt-1">
+                  حدّد سقف الأيام المسموح به لكل مرحلة تشغيلية وعتبات التنبيه المبكر في شريط مهام الموظف
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSlaSettingsModal(false)}
+                className="p-1.5 rounded-full text-[#707070] hover:text-[#141414] hover:bg-[#e0e0e0] transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveMicroSlaSettings}
+              className="p-6 space-y-5 overflow-y-auto custom-scrollbar flex-1 bg-white text-[#141414]"
+            >
+              {/* Live Cumulative Summary Banner */}
+              {(() => {
+                const preArrivalStages: RecruitmentUiStage[] = [
+                  'عقود جديدة',
+                  'مساند',
+                  'تفويض',
+                  'تفييز',
+                  'تذكرة',
+                ];
+                const totalPreArrivalDays = preArrivalStages.reduce(
+                  (acc, stg) => acc + (Number(draftSlaSettings.stageMaxDays[stg]) || 0),
+                  0
+                );
+                const exceedsMusaned90 = totalPreArrivalDays > 90;
+                return (
+                  <div
+                    className={`p-3.5 rounded-2xl border flex items-center justify-between flex-wrap gap-2 ${
+                      exceedsMusaned90
+                        ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                        : 'bg-[#f3f3f3] text-[#141414] border-[#e0e0e0]'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-bold">
+                        إجمالي المهلة التراكمية المستهدفة حتى الوصول: {totalPreArrivalDays} يوماً
+                      </div>
+                      <div
+                        className={`text-[11px] mt-0.5 ${
+                          exceedsMusaned90 ? 'text-[#e0e0e0]' : 'text-[#707070]'
+                        }`}
+                      >
+                        {exceedsMusaned90
+                          ? 'تنبيه: مجموع مهل ما قبل الوصول يتجاوز السقف النظامي في مساند (90 يوماً)'
+                          : `هامش الأمان قبل السقف النظامي لمساند (90 يوماً): ${90 - totalPreArrivalDays} يوماً`}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold font-mono border ${
+                        exceedsMusaned90
+                          ? 'bg-[#262626] text-[#ffffff] border-[#707070]'
+                          : 'bg-[#ffffff] text-[#141414] border-[#e0e0e0]'
+                      }`}
+                    >
+                      {totalPreArrivalDays} / 90 يوم
+                    </span>
+                  </div>
+                );
+              })()}
+
+              {/* Per-Stage Days Grid */}
+              <div>
+                <h4 className="text-xs font-bold text-[#141414] mb-2.5">
+                  1. المهل الزمنية القصوى لكل مرحلة تشغيلية (بالأيام)
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(
+                    [
+                      {
+                        stage: 'عقود جديدة' as RecruitmentUiStage,
+                        label: 'مرحلة عقود جديدة (تأكيد الطلب والسداد)',
+                      },
+                      {
+                        stage: 'مساند' as RecruitmentUiStage,
+                        label: 'مرحلة مساند (من السداد إلى رفع التفويض)',
+                      },
+                      {
+                        stage: 'تفويض' as RecruitmentUiStage,
+                        label: 'مرحلة التفويض (الفحص الطبي وتجهيز الجواز)',
+                      },
+                      {
+                        stage: 'تفييز' as RecruitmentUiStage,
+                        label: 'مرحلة التفييز (ختم التأشيرة من السفارة)',
+                      },
+                      {
+                        stage: 'تذكرة' as RecruitmentUiStage,
+                        label: 'مرحلة التذكرة (إصدار التذكرة حتى الوصول)',
+                      },
+                      {
+                        stage: 'وصول' as RecruitmentUiStage,
+                        label: 'مرحلة الوصول (مدة التجربة والضمان النظامي)',
+                      },
+                      {
+                        stage: 'مرتجع' as RecruitmentUiStage,
+                        label: 'مرحلة المرتجع (مهلة إنهاء التسوية المالية)',
+                      },
+                    ]
+                  ).map((item) => (
+                    <div
+                      key={item.stage}
+                      className="p-3 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]"
+                    >
+                      <label className="text-xs font-bold text-[#141414] block mb-1.5">
+                        {item.label}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          required
+                          value={draftSlaSettings.stageMaxDays[item.stage]}
+                          onChange={(e) => {
+                            const val = Math.max(1, Math.min(365, Number(e.target.value) || 1));
+                            setDraftSlaSettings((prev) => ({
+                              ...prev,
+                              stageMaxDays: {
+                                ...prev.stageMaxDays,
+                                [item.stage]: val,
+                              },
+                            }));
+                          }}
+                          className="w-full bg-white border border-[#e0e0e0] rounded-xl py-1.5 px-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
+                        />
+                        <span className="text-xs font-bold text-[#707070] shrink-0">يوم</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Daily Action Bar Alert Thresholds */}
+              <div>
+                <h4 className="text-xs font-bold text-[#141414] mb-2.5">
+                  2. عتبات التنبيه العاجل في شريط مهام الموظف اليومي
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
+                    <label className="text-xs font-bold text-[#141414] block mb-1.5">
+                      تنبيه انتظار التفويض بعد السداد (بالساعات)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={720}
+                        required
+                        value={draftSlaSettings.delegationAlertHours}
+                        onChange={(e) =>
+                          setDraftSlaSettings((prev) => ({
+                            ...prev,
+                            delegationAlertHours: Math.max(
+                              1,
+                              Math.min(720, Number(e.target.value) || 24)
+                            ),
+                          }))
+                        }
+                        className="w-full bg-white border border-[#e0e0e0] rounded-xl py-1.5 px-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
+                      />
+                      <span className="text-xs font-bold text-[#707070] shrink-0">ساعة</span>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
+                    <label className="text-xs font-bold text-[#141414] block mb-1.5">
+                      تنبيه العقود المتأخرة بدون تذكرة سفر (بالأيام)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={5}
+                        max={180}
+                        required
+                        value={draftSlaSettings.earlyDelayAlertDays}
+                        onChange={(e) =>
+                          setDraftSlaSettings((prev) => ({
+                            ...prev,
+                            earlyDelayAlertDays: Math.max(
+                              5,
+                              Math.min(180, Number(e.target.value) || 60)
+                            ),
+                          }))
+                        }
+                        className="w-full bg-white border border-[#e0e0e0] rounded-xl py-1.5 px-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
+                      />
+                      <span className="text-xs font-bold text-[#707070] shrink-0">يوم</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 bg-[#f3f3f3] border-t border-[#e0e0e0] flex items-center justify-between flex-wrap gap-3 -mx-6 -mb-6 mt-4">
+                <button
+                  type="button"
+                  onClick={handleResetMicroSlaDefaults}
+                  className="px-4 py-2 rounded-full text-xs font-bold bg-white text-[#141414] border border-[#e0e0e0] hover:border-[#141414] cursor-pointer"
+                >
+                  استعادة المهل الافتراضية
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSlaSettingsModal(false)}
+                    className="button-outline-on-light"
+                    style={{ minHeight: '36px', padding: '6px 16px', fontSize: '12.5px' }}
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="button-primary-pill"
+                    style={{ minHeight: '36px', padding: '6px 20px', fontSize: '12.5px' }}
+                  >
+                    حفظ واعتماد المهل الزمنية
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <AlertsSoundControlModal
+        isOpen={showSoundAlertsModal}
+        onClose={() => setShowSoundAlertsModal(false)}
+      />
+
+      <SmartMusanedContractExtractorModal
+        isOpen={showContractExtractorModal}
+        onClose={() => setShowContractExtractorModal(false)}
+      />
     </div>
   );
 };

@@ -244,7 +244,7 @@ const WorkerProfileDetailModalContent: React.FC<
                     <span>الفحص الطبي وجاهزية العمل:</span>
                   </div>
                   <div className="text-xs text-[#141414] leading-relaxed">
-                    الحالة الطبية: <strong className="text-[#141414]">{(worker as any).medicalStatus || 'لائقة طبياً'}</strong>
+                    الحالة الطبية: <strong className="text-[#141414]">{(worker as any).medicalStatus || 'غير مسجل'}</strong>
                   </div>
                   {(worker as any).medicalNotes && (
                     <p className="text-[11px] text-[#707070] bg-[#f3f3f3] p-2 rounded-lg m-0">
@@ -259,7 +259,7 @@ const WorkerProfileDetailModalContent: React.FC<
                     <span>التقييم السلوكي والتوافق:</span>
                   </div>
                   <div className="text-xs text-[#141414] leading-relaxed">
-                    التقييم العام: <strong className="text-[#141414]">{(worker as any).psychologicalEvaluation || 'ممتاز ومستعد للعمل'}</strong>
+                    التقييم العام: <strong className="text-[#141414]">{(worker as any).psychologicalEvaluation || 'غير مسجل'}</strong>
                   </div>
                 </div>
               </div>

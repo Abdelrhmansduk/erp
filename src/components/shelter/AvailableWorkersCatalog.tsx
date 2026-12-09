@@ -320,7 +320,13 @@ export const AvailableWorkersCatalog: React.FC<AvailableWorkersCatalogProps> = (
                         <span>الراتب الشهري</span>
                       </div>
                       <div className="text-xs font-bold text-[#141414] mt-1 font-mono">
-                        {worker.requestedSalary?.toLocaleString('ar-SA') || '1,500'} <span className="text-[10px] text-[#707070]">⃁</span>
+                        {worker.requestedSalary && worker.requestedSalary > 0 ? (
+                          <>
+                            {worker.requestedSalary.toLocaleString('ar-SA')} <span className="text-[10px] text-[#707070]">⃁</span>
+                          </>
+                        ) : (
+                          'غير محدد'
+                        )}
                       </div>
                     </div>
 
@@ -387,9 +393,9 @@ export const AvailableWorkersCatalog: React.FC<AvailableWorkersCatalogProps> = (
                   <button
                     type="button"
                     onClick={() => onBookTransfer(worker)}
-                    className="px-3 py-1.5 rounded-xl text-xs font-bold text-[#ffffff] bg-[#141414] hover:bg-[#262626]  transition-all flex items-center justify-center gap-1 cursor-pointer"
+                    className="px-3 py-1.5 rounded-full text-xs font-bold text-[#ffffff] bg-[#141414] hover:bg-[#262626] transition-all flex items-center justify-center gap-1 cursor-pointer"
                   >
-                    <Sparkles className="w-3.5 h-3.5 text-[#141414]" />
+                    <Sparkles className="w-3.5 h-3.5 text-[#ffffff]" />
                     <span>حجز لعميل</span>
                   </button>
                 </div>

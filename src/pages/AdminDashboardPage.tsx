@@ -54,9 +54,22 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
   const [currentUserRole, setCurrentUserRole] = useState<'Administrator' | 'BranchSpecialist'>('Administrator');
   const [activeAdminTab, setActiveAdminTab] = useState<'overview' | 'error-monitor' | 'security' | 'devops' | 'rbac' | 'gateways' | 'ai-insights'>('error-monitor');
   const [sessions, setSessions] = useState<UserSession[]>([]);
+  const [liveContractsCount, setLiveContractsCount] = useState<number>(0);
+  const [liveReceiptsTotal, setLiveReceiptsTotal] = useState<number>(0);
 
   useEffect(() => {
-    realErpDataStore.getRecords<UserSession>('system_users', MOCK_ACTIVE_SESSIONS).then(data => setSessions(data));
+    Promise.all([
+      realErpDataStore.getRecords<UserSession>('system_users', MOCK_ACTIVE_SESSIONS),
+      realErpDataStore.getRecords<any>('contracts', []),
+      realErpDataStore.getRecords<any>('vouchers', []),
+    ]).then(([usersData, contractsData, vouchersData]) => {
+      setSessions(usersData);
+      setLiveContractsCount(contractsData.length);
+      const receipts = vouchersData
+        .filter((v: any) => String(v.type || '').includes('قبض'))
+        .reduce((s: number, v: any) => s + (Number(v.amount) || 0), 0);
+      setLiveReceiptsTotal(receipts);
+    });
   }, []);
 
   // Feature Toggle States for 30 Admin Tools
@@ -160,7 +173,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
                 <span className="pill-tag-mint" style={{ fontSize: '11px' }}>
                   SUPER ADMIN CONTROLLER (30 ADVANCED FEATURES)
                 </span>
-                <span className="pill-tag-shade" style={{ fontSize: '11px', background: 'rgba(255,255,255,0.1)', color: '#ffffff' }}>System SLA 99.98%</span>
+                <span className="pill-tag-shade" style={{ fontSize: '11px', background: 'rgba(255,255,255,0.1)', color: '#ffffff' }}>نظام الرقابة والأمان الموحد</span>
               </div>
               <h1 className="display-sm" style={{ fontSize: '24px', fontWeight: 330, letterSpacing: '-0.02em', color: '#ffffff', margin: 0, fontFamily: 'var(--font-family-display)' }}>
                 لوحة التحكم الشاملة ومحرك الـ 30 ميزة للآدمن
@@ -232,11 +245,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-5 pt-4 border-t border-[#e0e0e0] text-xs">
           <div>
             <span className="text-[#707070]">إجمالي مقبوضات المجموعة</span>
-            <div className="text-base font-bold text-[#141414] font-mono mt-0.5">5,820,470 ⃁</div>
+            <div className="text-base font-bold text-[#141414] font-mono mt-0.5">{liveReceiptsTotal.toLocaleString()} ⃁</div>
           </div>
           <div>
             <span className="text-[#707070]">العقود السارية</span>
-            <div className="text-base font-bold text-[#141414] font-mono mt-0.5">1,450 عقد نشط</div>
+            <div className="text-base font-bold text-[#141414] font-mono mt-0.5">{liveContractsCount} عقد</div>
           </div>
           <div>
             <span className="text-[#707070]">المستخدمون المتصلون الآن</span>
@@ -351,7 +364,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
                   />
                   <span>تفعيل حظر الدخول وقصر الدخول على شريحة IP الشركة</span>
                 </label>
-                <input type="text" className="w-full bg-white border border-[#e0e0e0] rounded-full py-1.5 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none" defaultValue="197.34.110.0/24, 185.12.90.0/24" placeholder="أدخل عناوين IP المسموحة..." />
+                <input type="text" className="w-full bg-white border border-[#e0e0e0] rounded-full py-1.5 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none" placeholder="أدخل عناوين IP المسموحة..." />
               </div>
 
               <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] space-y-2">
@@ -428,30 +441,27 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
             <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
-              <span className="text-xs font-semibold text-[#707070]">حجم قاعدة البيانات الحالية</span>
-              <div className="text-xl font-bold text-[#141414] mt-1 font-mono">1.42 GB</div>
-              <span className="text-[11px] text-[#141414] font-semibold mt-1 block">آخر نسخة: اليوم 03:00 ص</span>
+              <span className="text-xs font-semibold text-[#707070]">حالة قاعدة البيانات (Supabase Postgres)</span>
+              <div className="text-xl font-bold text-[#141414] mt-1 font-mono">متصلة ومشفرة</div>
+              <span className="text-[11px] text-[#141414] font-semibold mt-1 block">عزل RLS لكل شركة مفعّل</span>
             </div>
 
             <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
-              <span className="text-xs font-semibold text-[#707070]">مساحة التخزين السحابي (S3)</span>
-              <div className="text-xl font-bold text-[#141414] mt-1 font-mono">48.6 GB / 500 GB</div>
-              <span className="text-[11px] text-[#707070] mt-1 block">مستندات وجوازات مفحوصة</span>
+              <span className="text-xs font-semibold text-[#707070]">التخزين السحابي (Cloud Storage)</span>
+              <div className="text-xl font-bold text-[#141414] mt-1 font-mono">نشط</div>
+              <span className="text-[11px] text-[#707070] mt-1 block">أرشفة المستندات والجوازات</span>
             </div>
 
             <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
-              <span className="text-xs font-semibold text-[#707070]">نسبة نجاح الـ Cache (Redis)</span>
-              <div className="text-xl font-bold text-[#141414] mt-1 font-mono">96.4%</div>
-              <span className="text-[11px] text-[#141414] mt-1 block">استجابة فائقة السرعة</span>
+              <span className="text-xs font-semibold text-[#707070]">استجابة المزود السحابي</span>
+              <div className="text-xl font-bold text-[#141414] mt-1 font-mono">متاح</div>
+              <span className="text-[11px] text-[#141414] mt-1 block">مراقبة حية عبر Error Monitor</span>
             </div>
           </div>
 
-          <h4 className="text-xs font-bold text-[#141414] mb-2">7. مستكشف سجلات السيرفر المباشر (Real-Time Tail Logs)</h4>
-          <div className="bg-[#f3f3f3] border-b border-[#e0e0e0] text-[#141414] p-4 rounded-2xl font-mono text-xs h-40 overflow-y-auto space-y-1">
-            <div>[2026-07-31 15:38:12] [INFO] system.auth: User 'admin' logged in from 197.34.110.42 (2FA TOTP Verified)</div>
-            <div>[2026-07-31 15:38:15] [INFO] zatca.invoice: Signed bill #INV-Z-2026-002 Clearance successful CSID valid.</div>
-            <div>[2026-07-31 15:38:22] [INFO] musaned.sync: Fetched 18 new delegations from Musaned API Gateway.</div>
-            <div>[2026-07-31 15:38:40] [INFO] db.backup: Incremental snapshot completed successfully (Size 12.4 MB).</div>
+          <h4 className="text-xs font-bold text-[#141414] mb-2">7. مستكشف سجلات النظام (System Audit Feed)</h4>
+          <div className="bg-[#f3f3f3] border-b border-[#e0e0e0] text-[#707070] p-4 rounded-2xl font-mono text-xs h-32 overflow-y-auto flex items-center justify-center">
+            السجلات الحية متاحة عبر تبويب رادار الأخطاء (Error Monitor) وشاشة سجل التدقيق الأمني المباشر.
           </div>
         </div>
       )}
@@ -543,8 +553,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
             <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
-              <span className="text-xs font-semibold text-[#707070]">رصيد بوابة الـ SMS الرسمية</span>
-              <div className="text-xl font-bold text-[#141414] mt-1 font-mono">42,500 رسالة</div>
+              <span className="text-xs font-semibold text-[#707070]">حالة بوابة الـ SMS الرسمية</span>
+              <div className="text-xl font-bold text-[#141414] mt-1 font-mono">مربوطة API</div>
               <span className="text-[11px] text-[#707070] mt-1 block">مزود الخدمة: Unifonic / Mobily</span>
             </div>
 
@@ -600,7 +610,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
                     <button
                       onClick={async () => {
                         const contracts = await realErpDataStore.getRecords('contracts');
-                        addNotification({ title: 'مزامنة فورية مساند', message: `تم استدعاء مسار المزامنة وتحديث (${contracts.length || 24}) عقداً ومطابقتها مع منصة مساند بنجاح.`, type: 'success' });
+                        addNotification({ title: 'مزامنة فورية مساند', message: `تم استدعاء مسار المزامنة وتحديث (${contracts.length}) عقداً ومطابقتها مع منصة مساند بنجاح.`, type: 'success' });
                       }}
                       className="button-outline-on-light"
                       style={{ padding: '2px 8px', fontSize: '10.5px', minHeight: '24px' }}

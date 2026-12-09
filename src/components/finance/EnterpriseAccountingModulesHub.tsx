@@ -27,8 +27,11 @@ import {
   computeIfrsEngine,
   TrialBalanceEntry,
   IfrsGeneralSettings,
-  IFRS_MAPPING_CODES,
+  ifrsFinancialEngineService,
 } from '../../services/accounting/ifrsFinancialEngineService';
+import { chartOfAccountsService } from '../../services/accounting/chartOfAccountsService';
+import { journalEngine } from '../../services/accounting/journalEngine';
+import { realErpDataStore } from '../../services/realErpDataStore';
 import {
   enterpriseAccountingSuiteService,
   FixedAssetRecord,
@@ -101,6 +104,8 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
   const [customNotesText, setCustomNotesText] = useState<Record<number, string>>(() =>
     enterpriseAccountingSuiteService.getCustomNotesText(activeCompanyId)
   );
+  const [liveInvoices, setLiveInvoices] = useState<any[]>([]);
+  const [liveVouchers, setLiveVouchers] = useState<any[]>([]);
 
   // VAT & Zakat editable adjustments
   const [vatZeroRatedSales, setVatZeroRatedSales] = useState<number>(0);
@@ -123,6 +128,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
 
   // Reload when company changes or external journal sync occurs
   useEffect(() => {
+    const voucherKey = activeCompanyId === 'KAS' ? 'kas_finance_vouchers' : 'finance_vouchers';
     const reload = () => {
       setAssets(enterpriseAccountingSuiteService.getFixedAssets(activeCompanyId));
       setAgingRecords(enterpriseAccountingSuiteService.getAgingRecords(activeCompanyId));
@@ -130,10 +136,28 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
       setJournalLog(enterpriseAccountingSuiteService.getJournalLog(activeCompanyId));
       setBudgetOverrides(enterpriseAccountingSuiteService.getBudgetOverrides(activeCompanyId));
       setCustomNotesText(enterpriseAccountingSuiteService.getCustomNotesText(activeCompanyId));
+      Promise.all([
+        realErpDataStore.getRecords<any>('zatca_invoices', [], activeCompanyId),
+        realErpDataStore.getRecords<any>(voucherKey, [], activeCompanyId),
+      ])
+        .then(([invs, vchs]) => {
+          setLiveInvoices(Array.isArray(invs) ? invs : []);
+          setLiveVouchers(Array.isArray(vchs) ? vchs : []);
+        })
+        .catch(() => {
+          setLiveInvoices([]);
+          setLiveVouchers([]);
+        });
     };
     reload();
     window.addEventListener('erp-ifrs-live-sync', reload);
-    return () => window.removeEventListener('erp-ifrs-live-sync', reload);
+    window.addEventListener('erp-data-updated', reload);
+    window.addEventListener('alsulaim_erp_accounting_synced', reload);
+    return () => {
+      window.removeEventListener('erp-ifrs-live-sync', reload);
+      window.removeEventListener('erp-data-updated', reload);
+      window.removeEventListener('alsulaim_erp_accounting_synced', reload);
+    };
   }, [activeCompanyId]);
 
   const fmt = (n: number) => `${Math.round(n).toLocaleString()} ⃁`;
@@ -224,7 +248,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
 
   const handlePostDepreciationToTrialBalance = () => {
     if (assetTotals.periodDep <= 0) return;
-    const { updatedEntries, record } = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
+    const res = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
       activeCompanyId,
       {
         description: `إثبات وترحيل قسط إهلاك الأصول الثابتة السنوي المعتمد (IAS 16) لعدد (${assets.length}) أصل`,
@@ -248,11 +272,19 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         ],
       }
     );
-    onEntriesUpdated(updatedEntries);
+    if (!res.ok || res.error) {
+      addNotification({
+        title: 'تعذر ترحيل قيد الإهلاك الآلي (IAS 16)',
+        message: res.error || 'الفترة المالية مقفلة',
+        type: 'warning',
+      });
+      return;
+    }
+    onEntriesUpdated(res.updatedEntries);
     setJournalLog(enterpriseAccountingSuiteService.getJournalLog(activeCompanyId));
     addNotification({
       title: 'تم ترحيل قيد الإهلاك الآلي (IAS 16)',
-      message: `تم ترحيل قيد إهلاك بمبلغ (${fmt(assetTotals.periodDep)}) برقم (${record.entryNumber}) إلى ميزان المراجعة وقائمة الدخل والمركز المالي.`,
+      message: `تم ترحيل قيد إهلاك بمبلغ (${fmt(assetTotals.periodDep)}) برقم (${res.record.entryNumber}) إلى ميزان المراجعة وقائمة الدخل والمركز المالي.`,
       type: 'success',
     });
   };
@@ -261,34 +293,103 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
   // 2. ZATCA VAT 15% & ZAKAT 2.5% COMPUTATIONS & HANDLERS
   // ==========================================================================
   const vatSummary = useMemo(() => {
-    const standardSales = Math.max(0, engine.incomeStatement.revenues);
-    const outputVat15 = Math.round(standardSales * 0.15);
-    const taxablePurchases =
-      Math.max(0, engine.incomeStatement.costOfRevenues * 0.65) +
-      Math.max(0, engine.incomeStatement.sellingMarketingExp * 0.85) +
-      Math.max(0, engine.incomeStatement.generalAdminExp * 0.45);
-    const inputVat15 = Math.round(taxablePurchases * 0.15);
-    const netVatPayable = outputVat15 - inputVat15 - vatInputAdjustments;
+    // 1. Net Pre-VAT Standard Sales: extract inv.subtotal (falling back to gross / 1.15 ONLY when subtotal is absent)
+    const activeInvoices = liveInvoices.filter((inv) => {
+      const st = String(inv?.status || '').toLowerCase();
+      return st !== 'cancelled' && st !== 'ملغاة';
+    });
+    const invSalesNet = activeInvoices.reduce((sum, inv) => {
+      const hasSubtotal = inv?.subtotal !== undefined && inv?.subtotal !== null && Number(inv.subtotal) > 0;
+      const gross = Number(inv?.total_amount ?? inv?.grandTotal ?? inv?.total ?? 0) || 0;
+      const net = hasSubtotal ? Number(inv.subtotal) : gross > 0 ? gross / 1.15 : 0;
+      return sum + net;
+    }, 0);
+    const invOutputVat = activeInvoices.reduce((sum, inv) => {
+      const explicitVat = inv?.vat_amount ?? inv?.vatAmount ?? inv?.tax;
+      if (explicitVat !== undefined && explicitVat !== null && Number(explicitVat) >= 0) {
+        return sum + Number(explicitVat);
+      }
+      const hasSubtotal = inv?.subtotal !== undefined && inv?.subtotal !== null && Number(inv.subtotal) > 0;
+      const gross = Number(inv?.total_amount ?? inv?.grandTotal ?? inv?.total ?? 0) || 0;
+      const net = hasSubtotal ? Number(inv.subtotal) : gross > 0 ? gross / 1.15 : 0;
+      return sum + net * 0.15;
+    }, 0);
+
+    const engineNetRevenues = Math.max(0, engine.incomeStatement.revenues);
+    const standardSales = Math.round((invSalesNet > 0 ? Math.max(invSalesNet, engineNetRevenues) : engineNetRevenues) * 100) / 100;
+    const outputVat15 =
+      invSalesNet > 0 && Math.abs(standardSales - invSalesNet) < 1
+        ? Math.round(invOutputVat * 100) / 100
+        : Math.round(standardSales * 0.15 * 100) / 100;
+
+    // 2. Recoverable Input VAT (15%): ONLY from Input VAT GL account (110801 / A-09-10) + qualifying taxable purchase vouchers
+    // Strictly EXCLUDING VAT settlements, payroll/EOSB, statutory gov fees, and foreign agent transfers!
+    const nonTaxableExcludeRx =
+      /ضريب|زكاة|zatca|vat|إقرار|رواتب|راتب|أجور|نهاية الخدمة|مخالصة|eosb|wps|تأمينات|gosi|جوازات|قوى|تأشير|تاشير|سداد حكومي|رسوم حكوم|إقامة|اقامة|مقيم|رخصة عمل|تصديق|وكيل خارجي|وكلاء خارج|مكتب خارجي|دولار|usd|\$|foreign agent/i;
+
+    const postedJournals = journalEngine.getJournalsByCompany(activeCompanyId).filter((j) => j.status === 'POSTED');
+    const journalRefsWith110801 = new Set<string>();
+    let glInputVatFromJournals = 0;
+    for (const j of postedJournals) {
+      for (const l of j.lines) {
+        if (l.accountCode === '110801') {
+          glInputVatFromJournals += (Number(l.debit) || 0) - (Number(l.credit) || 0);
+          if (j.sourceReference) journalRefsWith110801.add(String(j.sourceReference).trim());
+        }
+      }
+    }
+    const tbInputVatRowsNet = engine.rows
+      .filter((r) => r.approvedSubCode === 'A-09-10' || r.manualCode === 'A-09-10' || r.erpCode === '110801')
+      .reduce((s, r) => s + Math.max(0, r.closingDebit - r.closingCredit), 0);
+    const coa110801Bal = Math.max(0, Number(chartOfAccountsService.getAccountByCode(activeCompanyId, '110801')?.balance || 0));
+    const liveGlInputVat = Math.max(0, glInputVatFromJournals, tbInputVatRowsNet, coa110801Bal);
+
+    let extraVoucherInputVat = 0;
+    let extraVoucherNetPurchases = 0;
+    for (const v of liveVouchers) {
+      if (v?.type !== 'صرف') continue;
+      const vRef = String(v?.voucher_no || v?.id || '').trim();
+      if (vRef && journalRefsWith110801.has(vRef)) continue;
+      const textToTest = `${v?.payee_payer || ''} ${v?.description || ''} ${v?.category || ''} ${v?.voucher_no || ''}`;
+      if (nonTaxableExcludeRx.test(textToTest)) continue;
+      const grossAmt = Math.max(0, Number(v?.amount) || 0);
+      if (grossAmt <= 0) continue;
+      const hasSub = v?.subtotal !== undefined && v?.subtotal !== null && Number(v.subtotal) > 0;
+      const netPurchase = hasSub ? Number(v.subtotal) : grossAmt / 1.15;
+      const vatAmt =
+        v?.vat_amount !== undefined && v?.vat_amount !== null
+          ? Number(v.vat_amount)
+          : grossAmt - netPurchase;
+      extraVoucherNetPurchases += netPurchase;
+      extraVoucherInputVat += Math.max(0, vatAmt);
+    }
+
+    const inputVat15 = Math.round((liveGlInputVat + extraVoucherInputVat) * 100) / 100;
+    const taxablePurchases = Math.round(((liveGlInputVat / 0.15) + extraVoucherNetPurchases) * 100) / 100;
+    const netVatPayable = Math.round((outputVat15 - inputVat15 - vatInputAdjustments) * 100) / 100;
+
     return {
       standardSales,
       zeroRatedSales: vatZeroRatedSales,
-      totalSales: standardSales + vatZeroRatedSales,
+      totalSales: Math.round((standardSales + vatZeroRatedSales) * 100) / 100,
       outputVat15,
-      taxablePurchases: Math.round(taxablePurchases),
+      taxablePurchases,
       inputVat15,
       vatInputAdjustments,
       netVatPayable,
     };
-  }, [engine.incomeStatement, vatZeroRatedSales, vatInputAdjustments]);
+  }, [engine.incomeStatement, engine.rows, liveInvoices, liveVouchers, activeCompanyId, vatZeroRatedSales, vatInputAdjustments]);
 
   const zakatSummary = useMemo(() => {
     const bs = engine.balanceSheet.current;
+    const retainedEarningsBeforeProfit =
+      bs.retainedEarningsWithProfit - engine.incomeStatement.netProfit;
     const adjustedNetProfit =
       engine.incomeStatement.profitBeforeZakat + zakatDisallowedExpenses;
     const zakatAdditions =
       bs.shareCapital +
       bs.reserves +
-      bs.retainedEarningsWithProfit +
+      retainedEarningsBeforeProfit +
       adjustedNetProfit +
       bs.totalNonCurrentLiabilities +
       zakatAddedProvisions;
@@ -298,7 +399,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
     return {
       shareCapital: bs.shareCapital,
       reserves: bs.reserves,
-      retainedEarnings: bs.retainedEarningsWithProfit,
+      retainedEarnings: retainedEarningsBeforeProfit,
       adjustedNetProfit,
       longTermLiabilities: bs.totalNonCurrentLiabilities,
       zakatAddedProvisions,
@@ -312,7 +413,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
 
   const handlePostZakatProvision = () => {
     if (zakatSummary.zakatDue25 <= 0) return;
-    const { updatedEntries, record } = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
+    const res = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
       activeCompanyId,
       {
         description: `إثبات مخصص الزكاة الشرعية عن السنة المالية بنسبة 2.5% من الوعاء الزكوي (ZATCA / SOCPA)`,
@@ -336,47 +437,97 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         ],
       }
     );
-    onEntriesUpdated(updatedEntries);
+    if (!res.ok || res.error) {
+      addNotification({
+        title: 'تعذر ترحيل مخصص الزكاة الشرعية',
+        message: res.error || 'الفترة المالية مقفلة',
+        type: 'warning',
+      });
+      return;
+    }
+    onEntriesUpdated(res.updatedEntries);
     setJournalLog(enterpriseAccountingSuiteService.getJournalLog(activeCompanyId));
     addNotification({
       title: 'تم ترحيل مخصص الزكاة الشرعية (2.5%)',
-      message: `تم إثبات وترحيل قيد الزكاة الشرعية بمبلغ (${fmt(zakatSummary.zakatDue25)}) برقم (${record.entryNumber}) إلى ميزان المراجعة.`,
+      message: `تم إثبات وترحيل قيد الزكاة الشرعية بمبلغ (${fmt(zakatSummary.zakatDue25)}) برقم (${res.record.entryNumber}) إلى ميزان المراجعة.`,
       type: 'success',
     });
   };
 
   const handlePostVatSettlement = () => {
-    const amount = Math.abs(vatSummary.netVatPayable);
-    if (amount <= 0) return;
-    const { updatedEntries, record } = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
-      activeCompanyId,
-      {
-        description: `قيد تسوية وسداد إقرار ضريبة القيمة المضافة (15% ZATCA VAT Return)`,
-        sourceModule: 'إقرار ضريبي / زكوي ZATCA',
-        referenceDoc: `VAT-RET-${settings.reportingDate}`,
-        lines: [
-          {
-            ifrsTargetCode: 'L-05',
-            fallbackAccountName: 'تسوية ضريبة القيمة المضافة المستحقة لهيئة الزكاة (L-05-03)',
-            debit: amount,
-            credit: 0,
-            costCenter: 'الإدارة المالية — الزكاة والضريبة',
-          },
-          {
-            ifrsTargetCode: 'A-10',
-            fallbackAccountName: 'البنك الأهلي السعودي — سداد سداد الزكاة والضريبة (A-10)',
-            debit: 0,
-            credit: amount,
-            costCenter: 'الإدارة المالية — الزكاة والضريبة',
-          },
-        ],
-      }
-    );
-    onEntriesUpdated(updatedEntries);
+    const netPayable = Math.round(vatSummary.netVatPayable * 100) / 100;
+    if (Math.abs(netPayable) < 0.01) {
+      addNotification({
+        title: 'لا توجد ضريبة مستحقة للتسوية',
+        message: 'صافي إقرار ضريبة القيمة المضافة يساوي صفراً حالياً.',
+        type: 'warning',
+      });
+      return;
+    }
+
+    const isPayableToZatca = netPayable > 0;
+    const settlementAmount = Math.abs(netPayable);
+    const res = journalEngine.createJournalEntry(activeCompanyId, {
+      entryDate: new Date().toISOString().slice(0, 10),
+      entryType: 'AUTOMATIC',
+      sourceModule: 'ZATCA_VAT_SETTLEMENT',
+      sourceReference: `VAT-RET-${settings.reportingDate}`,
+      description: isPayableToZatca
+        ? `قيد تسوية وسداد صافي إقرار ضريبة القيمة المضافة المستحقة لهيئة الزكاة (15% ZATCA VAT)`
+        : `قيد استرداد / ترحيل رصيد ضريبة المدخلات الدائن من هيئة الزكاة والضريبة (Input VAT Refund)`,
+      createdBy: 'المحاسب المالي — إقرار ZATCA',
+      autoPost: true,
+      lines: isPayableToZatca
+        ? [
+            {
+              accountCode: '210301',
+              accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+              description: 'إقفال وسداد صافي ضريبة القيمة المضافة المستحقة للهيئة',
+              debit: settlementAmount,
+              credit: 0,
+            },
+            {
+              accountCode: '110201',
+              accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
+              description: 'سداد فاتورة سداد ضريبة القيمة المضافة لهيئة الزكاة ZATCA',
+              debit: 0,
+              credit: settlementAmount,
+            },
+          ]
+        : [
+            {
+              accountCode: '110201',
+              accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
+              description: 'استرداد رصيد ضريبة القيمة المضافة للمدخلات من هيئة الزكاة ZATCA',
+              debit: settlementAmount,
+              credit: 0,
+            },
+            {
+              accountCode: '110801',
+              accountName: 'ضريبة القيمة المضافة للمدخلات القابلة للاسترداد (Input VAT 15%)',
+              description: 'تسوية وإقفال رصيد ضريبة المدخلات المستردة',
+              debit: 0,
+              credit: settlementAmount,
+            },
+          ],
+    });
+
+    if (res.error || !res.entry) {
+      addNotification({
+        title: 'تعذر ترحيل قيد تسوية ضريبة القيمة المضافة',
+        message: res.error || 'الفترة المالية مقفلة',
+        type: 'warning',
+      });
+      return;
+    }
+
+    onEntriesUpdated(ifrsFinancialEngineService.getTrialBalance(activeCompanyId));
     setJournalLog(enterpriseAccountingSuiteService.getJournalLog(activeCompanyId));
     addNotification({
-      title: 'تم ترحيل قيد تسوية ضريبة القيمة المضافة',
-      message: `تم ترحيل قيد تسوية ضريبة القيمة المضافة بمبلغ (${fmt(amount)}) برقم (${record.entryNumber}).`,
+      title: isPayableToZatca
+        ? 'تم ترحيل قيد سداد ضريبة القيمة المضافة (Dr 210301 / Cr 110201)'
+        : 'تم ترحيل قيد استرداد ضريبة المدخلات (Dr 110201 / Cr 110801)',
+      message: `تم ترحيل القيد المحاسبي المتوازن برقم (${res.entry.entryNumber}) بمبلغ (${fmt(settlementAmount)}).`,
       type: 'success',
     });
   };
@@ -384,10 +535,12 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
   // ==========================================================================
   // 3. IFRS 9 AR/AP AGING & ECL PROVISION COMPUTATIONS
   // ==========================================================================
+  const isReceivableAgingRecord = (code: string) => code === 'A-07' || code === 'A-08';
+
   const computedAging = useMemo(() => {
     return agingRecords.map((rec) => {
       const total = rec.bucket0to30 + rec.bucket31to60 + rec.bucket61to90 + rec.bucketOver90;
-      const isReceivable = rec.ifrsCode === 'A-08';
+      const isReceivable = isReceivableAgingRecord(String(rec.ifrsCode));
       const eclProvision = isReceivable
         ? Math.round(
             (rec.bucket0to30 * eclRates.rate0to30Pct) / 100 +
@@ -398,6 +551,8 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         : 0;
       return {
         ...rec,
+        displayIfrsCode: isReceivable ? 'A-07 (مخصص A-08)' : 'L-04',
+        displayPartyType: isReceivable ? 'عميل / ذمم مدينة تجارية (A-07)' : 'مورد / وكيل خارجي (L-04)',
         total,
         eclProvision,
         netRealizable: total - eclProvision,
@@ -406,7 +561,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
   }, [agingRecords, eclRates]);
 
   const agingTotals = useMemo(() => {
-    const ar = computedAging.filter((r) => r.ifrsCode === 'A-08');
+    const ar = computedAging.filter((r) => isReceivableAgingRecord(String(r.ifrsCode)));
     const ap = computedAging.filter((r) => r.ifrsCode === 'L-04');
     return {
       arTotal: ar.reduce((s, r) => s + r.total, 0),
@@ -422,13 +577,14 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
     enterpriseAccountingSuiteService.saveAgingRecords(activeCompanyId, next);
   };
 
-  const handleAddAgingParty = (ifrsCode: 'A-08' | 'L-04') => {
+  const handleAddAgingParty = (targetCode: 'A-07' | 'L-04') => {
+    const isAr = targetCode === 'A-07';
     const newRec: AgingPartyRecord = {
       id: `ag-${Date.now()}`,
-      partyCode: ifrsCode === 'A-08' ? `CUST-${100 + agingRecords.length + 1}` : `VEND-${200 + agingRecords.length + 1}`,
-      partyName: ifrsCode === 'A-08' ? 'عميل ذمم مدينة جديد' : 'مورد / وكيل خارجي جديد',
-      partyType: ifrsCode === 'A-08' ? 'عميل / ذمم مدينة (A-08)' : 'مورد / وكيل خارجي (L-04)',
-      ifrsCode,
+      partyCode: isAr ? `CUST-${100 + agingRecords.length + 1}` : `VEND-${200 + agingRecords.length + 1}`,
+      partyName: isAr ? 'عميل ذمم مدينة تجارية جديد' : 'مورد / وكيل خارجي جديد',
+      partyType: (isAr ? 'عميل / ذمم مدينة (A-07)' : 'مورد / وكيل خارجي (L-04)') as AgingPartyRecord['partyType'],
+      ifrsCode: (isAr ? 'A-07' : 'L-04') as AgingPartyRecord['ifrsCode'],
       bucket0to30: 50000,
       bucket31to60: 15000,
       bucket61to90: 5000,
@@ -442,23 +598,23 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
 
   const handlePostEclProvision = () => {
     if (agingTotals.arEcl <= 0) return;
-    const { updatedEntries, record } = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
+    const res = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
       activeCompanyId,
       {
-        description: `إثبات مخصص الخسائر الائتمانية المتوقعة للذمم المدينة وفق مصفوفة أعمار الديون (IFRS 9 ECL)`,
+        description: `إثبات مخصص الخسائر الائتمانية المتوقعة للذمم المدينة التجارية (A-07) وفق مصفوفة أعمار الديون (IFRS 9 ECL)`,
         sourceModule: 'مخصص ديون IFRS 9',
         referenceDoc: `ECL-IFRS9-${settings.reportingDate}`,
         lines: [
           {
-            ifrsTargetCode: 'R-05',
-            fallbackAccountName: 'مصروف مخصص الخسائر الائتمانية المتوقعة (IFRS 9 ECL - R-05)',
+            ifrsTargetCode: 'R-04-17',
+            fallbackAccountName: 'مصروف مخصص الخسائر الائتمانية المتوقعة والديون المشكوك فيها (IFRS 9 ECL - R-04-17)',
             debit: agingTotals.arEcl,
             credit: 0,
             costCenter: 'الإدارة المالية — مخاطر الائتمان والتحصيل',
           },
           {
             ifrsTargetCode: 'A-08',
-            fallbackAccountName: 'مجمع مخصص الديون المشكوك في تحصيلها والخسائر الائتمانية (A-08)',
+            fallbackAccountName: 'مجمع مخصص الخسائر الائتمانية المتوقعة للذمم المدينة (IFRS 9 ECL - A-08)',
             debit: 0,
             credit: agingTotals.arEcl,
             costCenter: 'الإدارة المالية — مخاطر الائتمان والتحصيل',
@@ -466,11 +622,19 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         ],
       }
     );
-    onEntriesUpdated(updatedEntries);
+    if (!res.ok || res.error) {
+      addNotification({
+        title: 'تعذر ترحيل مخصص الخسائر الائتمانية (IFRS 9 ECL)',
+        message: res.error || 'الفترة المالية مقفلة',
+        type: 'warning',
+      });
+      return;
+    }
+    onEntriesUpdated(res.updatedEntries);
     setJournalLog(enterpriseAccountingSuiteService.getJournalLog(activeCompanyId));
     addNotification({
       title: 'تم ترحيل مخصص الخسائر الائتمانية (IFRS 9 ECL)',
-      message: `تم إثبات وترحيل قيد مخصص ECL بمبلغ (${fmt(agingTotals.arEcl)}) برقم (${record.entryNumber}) إلى ميزان المراجعة.`,
+      message: `تم إثبات وترحيل قيد مخصص ECL (مدين R-04-17 / دائن A-08) بمبلغ (${fmt(agingTotals.arEcl)}) برقم (${res.record.entryNumber}) إلى ميزان المراجعة.`,
       type: 'success',
     });
   };
@@ -493,7 +657,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         nameAr: 'الإيرادات من العقود مع العملاء (استقدام ومساند وتشغيل)',
         category: 'إيرادات',
         actual: inc.revenues,
-        defaultBudget: Math.round(inc.revenues * 1.15) || 2500000,
+        defaultBudget: Math.round(inc.revenues * 1.15),
         defaultCostCenter: 'مركز تكلفة الاستقدام ومساند',
       },
       {
@@ -501,7 +665,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         nameAr: 'تكلفة الإيرادات المباشرة (الوكلاء، التذاكر، التأشيرات، الإيواء)',
         category: 'مصروفات',
         actual: inc.costOfRevenues,
-        defaultBudget: Math.round(inc.costOfRevenues * 0.92) || 1200000,
+        defaultBudget: Math.round(inc.costOfRevenues * 0.92),
         defaultCostCenter: 'مركز تكلفة التشغيل والإيواء',
       },
       {
@@ -509,39 +673,47 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         nameAr: 'مصروفات البيع والتسويق وعمولات المبيعات',
         category: 'مصروفات',
         actual: inc.sellingMarketingExp,
-        defaultBudget: Math.round(inc.sellingMarketingExp * 0.95) || 180000,
+        defaultBudget: Math.round(inc.sellingMarketingExp * 0.95),
         defaultCostCenter: 'مركز تكلفة التسويق والمبيعات',
       },
       {
         code: 'R-04',
-        nameAr: 'المصروفات العمومية والإدارية والرواتب والإيجارات',
+        nameAr: 'المصروفات العمومية والإدارية والرواتب والإيجارات ومخصص الديون (R-04)',
         category: 'مصروفات',
         actual: inc.generalAdminExp,
-        defaultBudget: Math.round(inc.generalAdminExp * 0.94) || 450000,
+        defaultBudget: Math.round(inc.generalAdminExp * 0.94),
         defaultCostCenter: 'مركز تكلفة الإدارة العامة والموارد البشرية',
       },
       {
         code: 'R-05',
-        nameAr: 'مخصص الخسائر الائتمانية المتوقعة (IFRS 9 ECL)',
-        category: 'مصروفات',
-        actual: inc.otherExpenses,
-        defaultBudget: Math.round(inc.otherExpenses * 0.9) || 35000,
-        defaultCostCenter: 'الإدارة المالية والتحصيل',
-      },
-      {
-        code: 'R-06',
         nameAr: 'الإيرادات التشغيلية الأخرى والتعويضات',
         category: 'إيرادات',
         actual: inc.otherIncome,
-        defaultBudget: Math.round(inc.otherIncome * 1.1) || 60000,
+        defaultBudget: Math.round(inc.otherIncome * 1.1),
         defaultCostCenter: 'الإدارة العامة',
       },
       {
-        code: 'R-08',
+        code: 'R-06',
+        nameAr: 'المصروفات التشغيلية الأخرى وخسائر الانخفاض',
+        category: 'مصروفات',
+        actual: inc.otherExpenses,
+        defaultBudget: Math.round(inc.otherExpenses * 0.9),
+        defaultCostCenter: 'الإدارة المالية والتحصيل',
+      },
+      {
+        code: 'R-07',
         nameAr: 'تكاليف التمويل والعمولات البنكية وفوائد عقود الإيجار',
         category: 'مصروفات',
         actual: inc.financeCosts,
-        defaultBudget: Math.round(inc.financeCosts * 0.9) || 40000,
+        defaultBudget: Math.round(inc.financeCosts * 0.9),
+        defaultCostCenter: 'الإدارة المالية والخزينة',
+      },
+      {
+        code: 'R-08',
+        nameAr: 'إيرادات التمويل وعوائد الودائع والصكوك',
+        category: 'إيرادات',
+        actual: inc.financeIncome,
+        defaultBudget: Math.round(inc.financeIncome * 1.1),
         defaultCostCenter: 'الإدارة المالية والخزينة',
       },
       {
@@ -549,7 +721,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         nameAr: 'مصروف الزكاة الشرعية وضريبة الدخل',
         category: 'مصروفات',
         actual: inc.zakatAndTaxExpense,
-        defaultBudget: Math.round(inc.zakatAndTaxExpense) || 55000,
+        defaultBudget: Math.round(inc.zakatAndTaxExpense),
         defaultCostCenter: 'الإدارة المالية والزكاة',
       },
       {
@@ -557,7 +729,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         nameAr: 'مصروف الإهلاك والإطفاء للأصول الثابتة (IAS 16)',
         category: 'مصروفات',
         actual: inc.depreciationAmortization,
-        defaultBudget: Math.round(inc.depreciationAmortization) || 85000,
+        defaultBudget: Math.round(inc.depreciationAmortization),
         defaultCostCenter: 'مركز تكلفة الأصول والإيواء',
       },
     ];
@@ -606,7 +778,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
   const handlePostPayrollTemplate = () => {
     const total = tplPayrollSalaries + tplPayrollEosb;
     if (total <= 0) return;
-    const { updatedEntries, record } = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
+    const res = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
       activeCompanyId,
       {
         description: `قيد استحقاق وصرف مسير الرواتب والأجور الشهري (WPS) ومخصص نهاية الخدمة (IAS 19)`,
@@ -644,11 +816,19 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         ],
       }
     );
-    onEntriesUpdated(updatedEntries);
+    if (!res.ok || res.error) {
+      addNotification({
+        title: 'تعذر ترحيل قيد مسير الرواتب',
+        message: res.error || 'الفترة المالية مقفلة',
+        type: 'warning',
+      });
+      return;
+    }
+    onEntriesUpdated(res.updatedEntries);
     setJournalLog(enterpriseAccountingSuiteService.getJournalLog(activeCompanyId));
     addNotification({
       title: 'تم ترحيل قيد مسير الرواتب ومخصص نهاية الخدمة',
-      message: `تم ترحيل القيد (${record.entryNumber}) بإجمالي (${fmt(total)}) إلى ميزان المراجعة والقوائم المالية.`,
+      message: `تم ترحيل القيد (${res.record.entryNumber}) بإجمالي (${fmt(total)}) إلى ميزان المراجعة والقوائم المالية.`,
       type: 'success',
     });
   };
@@ -656,7 +836,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
   const handlePostMusanedSettlementTemplate = () => {
     if (tplMusanedContractVal <= 0) return;
     const vat15 = Math.round(tplMusanedContractVal * 0.15);
-    const { updatedEntries, record } = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
+    const res = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
       activeCompanyId,
       {
         description: `قيد تسوية عقود مساند المكتملة: إثبات الإيراد المكتسب (IFRS 15) وتكلفة الوكيل الخارجي وضريبة 15%`,
@@ -701,11 +881,19 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         ],
       }
     );
-    onEntriesUpdated(updatedEntries);
+    if (!res.ok || res.error) {
+      addNotification({
+        title: 'تعذر ترحيل قيد تسوية عقود مساند',
+        message: res.error || 'الفترة المالية مقفلة',
+        type: 'warning',
+      });
+      return;
+    }
+    onEntriesUpdated(res.updatedEntries);
     setJournalLog(enterpriseAccountingSuiteService.getJournalLog(activeCompanyId));
     addNotification({
       title: 'تم ترحيل قيد تسوية عقود مساند والوكلاء',
-      message: `تم ترحيل القيد (${record.entryNumber}) بإيراد (${fmt(tplMusanedContractVal)}) وتكلفة (${fmt(tplMusanedAgentCost)}) إلى الميزان والقوائم.`,
+      message: `تم ترحيل القيد (${res.record.entryNumber}) بإيراد (${fmt(tplMusanedContractVal)}) وتكلفة (${fmt(tplMusanedAgentCost)}) إلى الميزان والقوائم.`,
       type: 'success',
     });
   };
@@ -721,7 +909,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
       return;
     }
     const statutoryReserve10 = Math.round(netProfit * 0.1);
-    const { updatedEntries, record } = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
+    const res = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
       activeCompanyId,
       {
         description: `قيد توزيع إقفال السنة المالية: تحويل 10% من صافي الربح إلى الاحتياطي النظامي (E-02) من الأرباح المبقاة (E-03)`,
@@ -745,11 +933,19 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         ],
       }
     );
-    onEntriesUpdated(updatedEntries);
+    if (!res.ok || res.error) {
+      addNotification({
+        title: 'تعذر ترحيل قيد الاحتياطي النظامي',
+        message: res.error || 'الفترة المالية مقفلة',
+        type: 'warning',
+      });
+      return;
+    }
+    onEntriesUpdated(res.updatedEntries);
     setJournalLog(enterpriseAccountingSuiteService.getJournalLog(activeCompanyId));
     addNotification({
       title: 'تم ترحيل قيد الاحتياطي النظامي وإقفال السنة',
-      message: `تم تحويل 10% (${fmt(statutoryReserve10)}) إلى الاحتياطي النظامي بموجب القيد (${record.entryNumber}).`,
+      message: `تم تحويل 10% (${fmt(statutoryReserve10)}) إلى الاحتياطي النظامي بموجب القيد (${res.record.entryNumber}).`,
       type: 'success',
     });
   };
@@ -801,13 +997,14 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
         rows: computedAging.map((r) => ({
           'الكود': r.partyCode,
           'اسم العميل / المورد': r.partyName,
-          'النوع': r.partyType,
+          'النوع': r.displayPartyType,
+          'رمز البند المعياري': r.displayIfrsCode,
           '0 - 30 يوم': r.bucket0to30,
           '31 - 60 يوم': r.bucket31to60,
           '61 - 90 يوم (ضمان مساند)': r.bucket61to90,
           'أكثر من 90 يوماً': r.bucketOver90,
           'إجمالي الرصيد': r.total,
-          'مخصص الخسائر الائتمانية (ECL)': r.eclProvision,
+          'مخصص الخسائر الائتمانية (ECL - A-08)': r.eclProvision,
           'صافي القيمة القابلة للتحقق': r.netRealizable,
         })),
       };
@@ -1297,19 +1494,19 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
           <div className="flex items-center justify-between flex-wrap gap-3 border-b border-[#e0e0e0] pb-4">
             <div>
               <h4 className="text-base font-bold text-[#141414] m-0">
-                تحليل أعمار الذمم المدينة (A-08) والدائنة (L-04) ومصفوفة الخسائر الائتمانية المتوقعة (IFRS 9 ECL)
+                تحليل أعمار الذمم المدينة التجارية (A-07 / مخصص مقابل A-08) والدائنة (L-04) ومصفوفة الخسائر الائتمانية المتوقعة (IFRS 9 ECL)
               </h4>
               <p className="text-xs text-[#707070] mt-0.5">
-                يحسب مخصص الديون المشكوك في تحصيلها آلياً حسب فترات التأخر (0-30، 31-60، 61-90 ضمان مساند، +90 يوماً) ويرحل القيد للميزان
+                يحسب مخصص الديون المشكوك في تحصيلها آلياً حسب فترات التأخر (0-30، 31-60، 61-90 ضمان مساند، +90 يوماً) ويرحل القيد (مدين R-04-17 / دائن A-08)
               </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={() => handleAddAgingParty('A-08')}
+                onClick={() => handleAddAgingParty('A-07')}
                 className="px-3 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border border-[#e0e0e0] text-xs font-bold cursor-pointer"
               >
-                + إضافة عميل ذمم مدينة (A-08)
+                + إضافة عميل ذمم مدينة (A-07)
               </button>
               <button
                 type="button"
@@ -1381,7 +1578,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
                         className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-lg px-2 py-1 text-xs font-bold text-[#141414]"
                       />
                     </td>
-                    <td className="p-2 font-mono text-[11px]">{rec.ifrsCode}</td>
+                    <td className="p-2 font-mono text-[11px]">{rec.displayIfrsCode}</td>
                     <td className="p-2">
                       <input
                         type="number"
@@ -1416,7 +1613,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
                     </td>
                     <td className="p-2 font-mono font-bold">{fmt(rec.total)}</td>
                     <td className="p-2 font-mono font-bold bg-[#ffffff]">
-                      {rec.ifrsCode === 'A-08' ? fmt(rec.eclProvision) : '-'}
+                      {isReceivableAgingRecord(String(rec.ifrsCode)) ? fmt(rec.eclProvision) : '-'}
                     </td>
                     <td className="p-2 font-mono font-bold">{fmt(rec.netRealizable)}</td>
                   </tr>
@@ -1565,7 +1762,7 @@ export const EnterpriseAccountingModulesHub: React.FC<EnterpriseAccountingModule
                             : 'bg-[#141414] text-[#ffffff]'
                         }`}
                       >
-                        {row.isFavorable ? '✔ ضمن الموازنة / إيجابي' : '⚠ تجاوز الموازنة'}
+                        {row.isFavorable ? 'ضمن الموازنة / إيجابي' : 'تجاوز الموازنة'}
                       </span>
                     </td>
                   </tr>

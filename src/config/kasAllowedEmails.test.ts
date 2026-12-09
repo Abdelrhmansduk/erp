@@ -100,6 +100,8 @@ describe('KAS Official Email Whitelist & 9-Department / Standalone KAS Trade RBA
 
     for (const recUser of [safirStaff, followupStaff, marketingStaff, shelterStaff]) {
       expect(authService.isTabAuthorizedForUser(recUser, 'kas-suite')).toBe(false);
+      expect(authService.isTabAuthorizedForUser(recUser, 'kas-car-showroom')).toBe(false);
+      expect(authService.isTabAuthorizedForUser(recUser, 'kas-imal')).toBe(false);
       expect(authService.isTabAuthorizedForUser(recUser, 'kas-commercial')).toBe(false);
       expect(authService.isTabAuthorizedForUser(recUser, 'tenders-boq')).toBe(false);
       expect(authService.isTabAuthorizedForUser(recUser, 'kas-etmad')).toBe(false);
@@ -115,25 +117,37 @@ describe('KAS Official Email Whitelist & 9-Department / Standalone KAS Trade RBA
     const kasAccountant = buildProfileForKasEmail('m.alata.trade@kas.sa');
     const kasOfficeHelper = buildProfileForKasEmail('m.robel.trade@kas.sa');
 
-    // Trade Director sees both competitions & commercial divisions
+    // Trade Director sees competitions, Car Showroom, and Al-Imal divisions separately
     expect(authService.isTabAuthorizedForUser(kasTradeDirector, 'kas-suite')).toBe(true);
-    expect(authService.isTabAuthorizedForUser(kasTradeDirector, 'kas-commercial')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(kasTradeDirector, 'kas-car-showroom')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(kasTradeDirector, 'kas-imal')).toBe(true);
 
     // Procurement (.trade) sees KAS Competitions (`kas-suite`, `tenders-boq`, `kas-etmad`), NOT `.showroom`/`.imal` sales
     expect(authService.isTabAuthorizedForUser(kasProcurement, 'kas-suite')).toBe(true);
     expect(authService.isTabAuthorizedForUser(kasProcurement, 'tenders-boq')).toBe(true);
-    expect(authService.isTabAuthorizedForUser(kasProcurement, 'kas-commercial')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(kasProcurement, 'kas-car-showroom')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(kasProcurement, 'kas-imal')).toBe(false);
 
-    // Showroom & Imal see `kas-commercial`, inventory & ZATCA invoices, NOT `kas-suite` tenders
-    expect(authService.isTabAuthorizedForUser(kasShowroom, 'kas-commercial')).toBe(true);
+    // Car Showroom (.showroom) is completely separated from Al-Imal (.imal), and neither sees `kas-suite` tenders
+    expect(kasShowroom.default_tab).toBe('kas-car-showroom');
+    expect(authService.isTabAuthorizedForUser(kasShowroom, 'kas-car-showroom')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(kasShowroom, 'kas-imal')).toBe(false);
     expect(authService.isTabAuthorizedForUser(kasShowroom, 'kas-suite')).toBe(false);
-    expect(authService.isTabAuthorizedForUser(kasImal, 'kas-commercial')).toBe(true);
+
+    expect(kasImal.default_tab).toBe('kas-imal');
+    expect(authService.isTabAuthorizedForUser(kasImal, 'kas-imal')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(kasImal, 'kas-car-showroom')).toBe(false);
     expect(authService.isTabAuthorizedForUser(kasImal, 'tenders-boq')).toBe(false);
 
-    // KAS Accountant sees commercial accounting, ZATCA, KAS Suite & KAS Commercial
+    // Al-Imal Accountant (`a.aljarm.imal@kas.sa`) sees Al-Imal only, NOT Car Showroom; General Trade Accountant sees both
+    const kasImalAccountant = buildProfileForKasEmail('a.aljarm.imal@kas.sa');
+    expect(authService.isTabAuthorizedForUser(kasImalAccountant, 'kas-imal')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(kasImalAccountant, 'kas-car-showroom')).toBe(false);
+
     expect(authService.isTabAuthorizedForUser(kasAccountant, 'smacc-accounting')).toBe(true);
     expect(authService.isTabAuthorizedForUser(kasAccountant, 'kas-suite')).toBe(true);
-    expect(authService.isTabAuthorizedForUser(kasAccountant, 'kas-commercial')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(kasAccountant, 'kas-car-showroom')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(kasAccountant, 'kas-imal')).toBe(true);
 
     // KAS Office helper only accesses Employee Self-Service (`profile`), never `settings` or `kas-suite`
     expect(authService.isTabAuthorizedForUser(kasOfficeHelper, 'profile')).toBe(true);
@@ -255,10 +269,11 @@ describe('KAS Official Email Whitelist & 9-Department / Standalone KAS Trade RBA
 
     expect(authService.isTabAuthorizedForUser(mahmoud, 'kas-suite')).toBe(false);
 
-    // Ensure shared comms/utility tabs added to ats did not break KAS Trade isolation
+    // Ensure shared comms/utility tabs added to ats did not break KAS Trade or Imal/Showroom isolation
     const majedKas = buildProfileForKasEmail('m.alsaleh.imal@kas.sa');
     expect(authService.isTabAuthorizedForUser(majedKas, 'sent-messages')).toBe(true);
-    expect(authService.isTabAuthorizedForUser(majedKas, 'kas-commercial')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(majedKas, 'kas-imal')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(majedKas, 'kas-car-showroom')).toBe(false);
     expect(authService.isTabAuthorizedForUser(majedKas, 'transactions-followup')).toBe(false);
   });
 });

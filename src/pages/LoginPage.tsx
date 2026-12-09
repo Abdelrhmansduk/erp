@@ -151,12 +151,12 @@ const SYSTEM_PORTALS: Record<string, PortalDefinition> = {
     accentLightHex: '#0066ff',
     defaultUsername: 'h.hassan.safir@kas.sa',
     roleLabel: 'مدير عمليات الاستقدام ومساند',
-    targetTab: 'recruitment',
+    targetTab: 'recruitment-contracts',
     targetTitle: 'إدارة عقود الاستقدام الموحدة (مساند)',
     features: ['ربط فوري مع عقود مساند', 'تتبع التفييز والتذاكر والوصول', 'إدارة فترة الضمان 90 يوماً'],
     stats: [
-      { label: 'العقود النشطة', value: '1,420+' },
-      { label: 'نسبة الإنجاز', value: '98.4%' },
+      { label: 'الربط الحكومي', value: 'مساند الموحد' },
+      { label: 'الضمان النظامي', value: '90 يوماً' },
     ],
     quickRoles: [
       { label: 'مبيعات استقدام (السفير الماسي)', username: 'h.hassan.safir@kas.sa', roleTitle: 'مبيعات استقدام — السفير الماسي', tab: 'recruitment-contracts', title: 'إدارة عقود الاستقدام الموحدة' },
@@ -174,12 +174,12 @@ const SYSTEM_PORTALS: Record<string, PortalDefinition> = {
     accentLightHex: '#0066ff',
     defaultUsername: 'h.yousef.yaqoot@kas.sa',
     roleLabel: 'مدير عقود التأجير والتشغيل',
-    targetTab: 'rent',
+    targetTab: 'rent-contracts',
     targetTitle: 'إدارة عقود التأجير والتشغيل (الياقوت)',
     features: ['باقات تأجير مرنة بالساعة والشهر', 'توجيه السائقين والأسطول', 'مراقبة التحصيل والضمانات'],
     stats: [
-      { label: 'عقود التأجير', value: '890+' },
-      { label: 'نسبة التشغيل', value: '94.8%' },
+      { label: 'باقات التأجير', value: 'شهري وسنوي' },
+      { label: 'التشغيل المرن', value: 'أسطول وكوادر' },
     ],
     quickRoles: [
       { label: 'مبيعات ياقوت نجد', username: 'h.yousef.yaqoot@kas.sa', roleTitle: 'مبيعات التأجير والاستقدام — ياقوت نجد', tab: 'rent-contracts', title: 'إدارة عقود التأجير والتشغيل' },
@@ -201,8 +201,8 @@ const SYSTEM_PORTALS: Record<string, PortalDefinition> = {
     targetTitle: 'مسار التوظيف الذكي (ATS Pipeline)',
     features: ['بنك سير ذاتية ذكي ومفهرس', 'تقييم مرئي وصوتي للمرشحين', 'إصدار عروض العمل إلكترونياً'],
     stats: [
-      { label: 'السير المتاحة', value: '3,250+' },
-      { label: 'سرعة التسكين', value: '48 ساعة' },
+      { label: 'فرز المرشحين', value: 'بوابة ATS' },
+      { label: 'آلية الاعتماد', value: 'تقييم رقمي' },
     ],
     quickRoles: [
       { label: 'مبيعات استقدام (توباز)', username: 'a.eissa.topaz@kas.sa', roleTitle: 'مبيعات استقدام — توباز', tab: 'recruitment-contracts', title: 'إدارة عقود الاستقدام الموحدة' },
@@ -248,8 +248,8 @@ const SYSTEM_PORTALS: Record<string, PortalDefinition> = {
     targetTitle: 'بوابة مراكز الإيواء والتسكين (دار الرواد)',
     features: ['تسكين ذكي ومراقبة الطاقة الاستيعابية', 'سجل الرعاية الصحية والإعاشة', 'متابعة إجراءات الترحيل وتذاكر السفر'],
     stats: [
-      { label: 'نسبة الإشغال', value: '78%' },
-      { label: 'الامتثال النظامي', value: '100%' },
+      { label: 'الطاقة والتسكين', value: 'متابعة مباشرة' },
+      { label: 'الامتثال النظامي', value: 'معايير HRSD' },
     ],
     quickRoles: [
       { label: 'مشرفة سكن (دار الرواد)', username: 'r.aljbr.housing@kas.sa', roleTitle: 'مشرفة سكن', tab: 'shelter', title: 'بوابة مراكز الإيواء والتسكين' },
@@ -281,7 +281,7 @@ const MOBBIN_SECTOR_CHIPS: Array<{
     sublabel: 'a.alkinani.acc@kas.sa',
     email: 'a.alkinani.acc@kas.sa',
     portalTitle: 'تسجيل دخول الإدارة المالية.',
-    metric: '100% امتثال زاتكا',
+    metric: 'فوترة ZATCA المرحلية',
     icon: FileSpreadsheet,
   },
   {
@@ -290,7 +290,7 @@ const MOBBIN_SECTOR_CHIPS: Array<{
     sublabel: 'h.hassan.safir@kas.sa',
     email: 'h.hassan.safir@kas.sa',
     portalTitle: 'تسجيل دخول قطاع السفير الماسي.',
-    metric: '1,420+ عقد نشط',
+    metric: 'عقود الاستقدام ومساند',
     icon: Building2,
   },
   {
@@ -299,7 +299,7 @@ const MOBBIN_SECTOR_CHIPS: Array<{
     sublabel: 'h.yousef.yaqoot@kas.sa',
     email: 'h.yousef.yaqoot@kas.sa',
     portalTitle: 'تسجيل دخول قطاع ياقوت نجد.',
-    metric: '890+ عقد استقدام وتأجير',
+    metric: 'عقود التأجير والتشغيل',
     icon: Layers,
   },
   {
@@ -308,7 +308,7 @@ const MOBBIN_SECTOR_CHIPS: Array<{
     sublabel: 'a.eissa.topaz@kas.sa',
     email: 'a.eissa.topaz@kas.sa',
     portalTitle: 'تسجيل دخول قطاع توباز.',
-    metric: '3,250+ سيرة وعقد',
+    metric: 'التوظيف الذكي ATS',
     icon: Briefcase,
   },
   {
@@ -342,6 +342,7 @@ function getDefaultEmailForPortalCode(code?: string | null): string {
       return 'm.alsaleh.imal@kas.sa';
     case 'DAR':
     case 'SHELTER':
+    case 'EWAA':
       return 'r.aljbr.housing@kas.sa';
     case 'SAF':
       return 'h.hassan.safir@kas.sa';
@@ -357,7 +358,7 @@ function getInitialCompanyFilterForPortalCode(code?: string | null): string {
       : null;
   const norm = (code || hostCtx?.portalCode || '').trim().toUpperCase();
   if (['SAF', 'YAQ', 'TOP', 'KAS', 'DAR'].includes(norm)) return norm;
-  if (norm === 'SHELTER') return 'DAR';
+  if (norm === 'SHELTER' || norm === 'EWAA') return 'DAR';
   if (norm === 'ADMIN' || norm === 'ALL') return 'ALL';
   return 'ALL_COMPANIES';
 }
@@ -1497,10 +1498,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       {/* ═══════════════════════════════════════════════════════════════════════
           2. SPLIT LAYOUT: RIGHT = BRAND INTRODUCTION & FEATURES, LEFT = LOGIN CARD
       ═══════════════════════════════════════════════════════════════════════ */}
-      <main className={`w-full max-w-[1380px] mx-auto px-4 sm:px-10 py-8 sm:py-12 ${!privacyBannerDismissed ? 'pb-32 lg:pb-12' : ''} flex-1 flex items-center relative`}>
+      <main className={`w-full max-w-[1380px] mx-auto px-4 sm:px-10 py-6 sm:py-12 ${!privacyBannerDismissed ? 'pb-44 sm:pb-32 lg:pb-16' : ''} flex-1 flex items-center relative`}>
         <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-          {/* ─── RIGHT COLUMN (In RTL, First Child is on the RIGHT): التعريف بالمنصة + الإليستريشن التحليلي الكبير ─── */}
-          <div className="lg:col-span-8 relative py-6 lg:py-10 flex flex-col justify-center text-right">
+          {/* ─── RIGHT COLUMN (In RTL, First Child on Desktop; Second on Mobile so Login Card is immediately accessible): التعريف بالمنصة + الإليستريشن التحليلي الكبير ─── */}
+          <div className="order-2 lg:order-1 lg:col-span-8 relative py-4 lg:py-10 flex flex-col justify-center text-right">
             {/* Floating Top Right Accent Icon */}
             <div
               aria-hidden="true"
@@ -1512,7 +1513,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-center relative z-10">
               {/* Right Sub-Column: Brand Copy & 3 Checkmarks */}
               <div className="xl:col-span-6 space-y-3">
-                <h1 className="text-3xl sm:text-[42px] font-bold tracking-tight text-[#141414] m-0 leading-tight whitespace-nowrap">
+                <h1 className="text-2xl sm:text-[42px] font-bold tracking-tight text-[#141414] m-0 leading-tight sm:whitespace-nowrap">
                   خالد السليم <span className="text-[#adadad] font-light mx-1">|</span>{' '}
                   <span className="font-sans">Al-Sulaim</span>
                 </h1>
@@ -1545,19 +1546,19 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               </div>
 
               {/* Left Sub-Column (Right next to Login Card): Extra-Large Frameless IconScout Data Analysis Illustration */}
-              <div className="xl:col-span-6 flex items-center justify-center relative">
+              <div className="hidden sm:flex xl:col-span-6 items-center justify-center relative">
                 <BusinessIllustration
                   departmentId={detectedRouting.departmentId}
                   size="hero"
                   showBackground={false}
-                  className="!w-[340px] !h-[300px] sm:!w-[400px] sm:!h-[350px] xl:!w-[430px] xl:!h-[380px] drop-"
+                  className="!w-[340px] !h-[300px] sm:!w-[400px] sm:!h-[350px] xl:!w-[430px] xl:!h-[380px]"
                 />
               </div>
             </div>
           </div>
 
-          {/* ─── LEFT COLUMN (In RTL, Second Child is on the LEFT): بطاقة تسجيل الدخول ─── */}
-          <div className="lg:col-span-4 w-full max-w-[430px] mx-auto">
+          {/* ─── LEFT COLUMN (In RTL, Second Child on Desktop; First on Mobile): بطاقة تسجيل الدخول ─── */}
+          <div className="order-1 lg:order-2 lg:col-span-4 w-full max-w-[430px] mx-auto">
             {/* Top Return Link above the card */}
             <div className="flex items-center justify-start mb-3">
               <button
@@ -1666,7 +1667,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   onClick={() => {
                     void handleGoogleButtonClick();
                   }}
-                  className="w-full h-11 rounded-2xl bg-[#ffffff] hover:bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-bold flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs"
+                  className="w-full h-11 rounded-2xl bg-[#ffffff] hover:bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-bold flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -1693,7 +1694,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   type="button"
                   disabled={loading}
                   onClick={handleEmailButtonClick}
-                  className="w-full h-11 rounded-2xl bg-[#ffffff] hover:bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-bold flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs"
+                  className="w-full h-11 rounded-2xl bg-[#ffffff] hover:bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-bold flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
                 >
                   <Mail className="w-4 h-4 text-[#141414] shrink-0" />
                   <span>تسجيل الدخول عبر البريد الإلكتروني</span>
@@ -1715,14 +1716,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   >
                     <Fingerprint
                       className={`w-4 h-4 ${
-                        loginMethodTab === 'biometric' ? 'text-[#ffffff]' : 'text-[#0066ff]'
+                        loginMethodTab === 'biometric' ? 'text-[#ffffff]' : 'text-[#141414]'
                       }`}
                     />
                     <span>البصمة الرقمية</span>
                     {enrolledBioState.enrolled && (
                       <span
                         className={`w-2 h-2 rounded-full ${
-                          loginMethodTab === 'biometric' ? 'bg-[#ffffff]' : 'bg-[#0066ff]'
+                          loginMethodTab === 'biometric' ? 'bg-[#ffffff]' : 'bg-[#141414]'
                         }`}
                         title="بصمة مفعّلة لهذا الحساب على هذا الجهاز"
                       />
@@ -1783,7 +1784,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   aria-live="polite"
                   className="p-3.5 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] text-xs font-bold flex items-center gap-2"
                 >
-                  <CheckCircle2 className="w-4 h-4 text-[#0066ff] shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-[#141414] shrink-0" />
                   <span>{successMsg}</span>
                 </div>
               )}
@@ -2399,7 +2400,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="••••••••••••"
-                        className="w-full h-12 pl-10 pr-10 rounded-2xl bg-[#f3f3f3] focus:bg-[#ffffff] border border-transparent focus:border-[#141414] text-[#141414] placeholder:text-[#707070] text-sm font-medium text-left transition-all focus:outline-none"
+                        className="w-full h-12 pl-12 pr-10 rounded-2xl bg-[#f3f3f3] focus:bg-[#ffffff] border border-transparent focus:border-[#141414] text-[#141414] placeholder:text-[#707070] text-sm font-medium text-left transition-all focus:outline-none"
                       />
                       <Lock className="w-4 h-4 text-[#707070] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <button
@@ -2610,7 +2611,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                       <div className="text-[11px] font-mono text-[#707070] truncate dir-ltr text-right">
                         {gAcc.email} {gAcc.phone ? `• ${gAcc.phone}` : ''}
                       </div>
-                      <div className="text-[10px] text-[#0066ff] font-bold truncate">
+                      <div className="text-[10px] text-[#707070] font-bold truncate">
                         {gAcc.roleAr} • UID: {gAcc.uid.slice(0, 8)}...
                       </div>
                     </div>
@@ -2880,10 +2881,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           PRIVACY, TELEMETRY & CROSS-BORDER DATA STORAGE DISCLOSURE MODAL
       ═══════════════════════════════════════════════════════════════════════ */}
       {showPrivacyModal && (
-        <div className="fixed inset-0 z-[2000] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" dir="rtl" data-erp-modal-overlay="true" onClick={(e) => { if (e.target === e.currentTarget) setShowPrivacyModal(false); }}>
+        <div className="fixed inset-0 z-[2000] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" dir="rtl" data-erp-modal-overlay="true" onClick={(e) => { if (e.target === e.currentTarget) setShowPrivacyModal(false); }}>
           <div
             dir="rtl"
-            className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-3xl bg-[#ffffff] border border-[#e0e0e0] p-6 space-y-4 "
+            className="w-full max-w-2xl max-h-[85vh] max-h-[85dvh] overflow-y-auto rounded-3xl bg-[#ffffff] border border-[#e0e0e0] p-6 space-y-4 "
           >
             <div className="flex items-center justify-between border-b border-[#f0f0f0] pb-3">
               <div>

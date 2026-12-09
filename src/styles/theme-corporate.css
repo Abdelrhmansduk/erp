@@ -207,6 +207,10 @@
   color: var(--company-accent) !important;
 }
 
+:root[data-ui-theme='corporate-color'] .bg-\[\#141414\] [data-colored-icon='true'],
+:root[data-ui-theme='corporate-color'] .bg-\[\#141414\] svg,
+:root[data-ui-theme='corporate-color'] .bg-\[\#262626\] [data-colored-icon='true'],
+:root[data-ui-theme='corporate-color'] .bg-\[\#262626\] svg,
 :root[data-ui-theme='corporate-color'] button.bg-\[\#141414\] [data-colored-icon='true'],
 :root[data-ui-theme='corporate-color'] aside button.bg-\[\#141414\] svg {
   color: #ffffff !important;

@@ -320,11 +320,14 @@
   letter-spacing: 0px;
 }
 
+:where(.filter-input, .filter-select) {
+  padding: 0 14px;
+}
+
 .filter-input,
 .filter-select {
   height: 42px;
   min-height: 42px;
-  padding: 0 14px;
   border-radius: var(--rounded-sm);
   border: 2px solid transparent;
   background: #ffffff;
@@ -522,6 +525,15 @@
 
 button svg,
 a svg,
+label svg,
+span.inline-flex > svg,
+div.inline-flex > svg,
+.badge-pill svg,
+.pill-tag-mint svg,
+.pill-tag-shade svg,
+button i[class*="fa-"],
+a i[class*="fa-"],
+span i[class*="fa-"],
 .button-primary-pill svg,
 .button-white-pill svg,
 .button-outline-on-dark svg,
@@ -748,6 +760,10 @@ a svg,
 }
 
 /* 3. INPUTS & FORMS — 16px Radius, #f0f0f0 Field Fill, 2px #141414 Focus Ring */
+:where(.text-input, input.text-input, select.text-input, textarea.text-input) {
+  padding: 10px 14px;
+}
+
 .text-input, input.text-input, select.text-input, textarea.text-input {
   background-color: #f0f0f0;
   color: #141414;
@@ -755,7 +771,6 @@ a svg,
   font-size: 15px;
   font-weight: 456;
   line-height: 1.38;
-  padding: 10px 14px;
   border-radius: 16px;
   border: 2px solid transparent;
   outline: none;
@@ -1078,6 +1093,22 @@ button[data-dyn-state="completed"] {
   border-radius: 24px !important;
   box-shadow: none !important;
   color: #141414 !important;
+}
+
+/* Prevent ghosted white-on-light text & buttons inside normalized #f3f3f3 cinematic hero banners */
+html:not([data-erp-custom-palette="true"]):not([data-theme="dark"]) .content-body .card-feature-cinematic :is(h1, h2, h3, .display-sm) {
+  color: #141414 !important;
+}
+
+html:not([data-erp-custom-palette="true"]):not([data-theme="dark"]) .content-body .card-feature-cinematic button.text-white:not(.bg-\[\#141414\]):not(.bg-\[\#0066ff\]) {
+  background-color: #ffffff !important;
+  color: #141414 !important;
+  border-color: #e0e0e0 !important;
+}
+
+html:not([data-erp-custom-palette="true"]):not([data-theme="dark"]) .content-body .card-feature-cinematic button.text-white:not(.bg-\[\#141414\]):not(.bg-\[\#0066ff\]):hover {
+  background-color: #e8e8e8 !important;
+  border-color: #141414 !important;
 }
 
 /* Uniform Elevated #ffffff Mobbin KPI Cards inside Grids across all 9 Departments */
@@ -1564,6 +1595,7 @@ button[data-dyn-state="completed"] {
   inset: 0;
   z-index: 2100;
   background-color: rgba(20, 20, 20, 0.6);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
@@ -1578,6 +1610,7 @@ button[data-dyn-state="completed"] {
   border-radius: 24px !important;
   box-shadow: none !important;
   max-height: 90vh;
+  max-height: 90dvh;
   overflow-y: auto;
   width: 100%;
 }
@@ -1592,6 +1625,7 @@ div.fixed.inset-0[class*="z-[500]"] {
 /* Guarantee modal cards never clip vertically on small/medium screens and use 24px Mobbin radius */
 div.fixed.inset-0 > div:not(.fixed):not([class*="inset-0"]) {
   max-height: 90vh;
+  max-height: 90dvh;
   border-radius: 24px;
   box-shadow: none !important;
 }

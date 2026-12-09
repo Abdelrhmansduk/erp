@@ -149,6 +149,7 @@ export const SentMessagesPage: React.FC = () => {
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
+  const [ccExecutive, setCcExecutive] = useState<boolean>(false);
   const [emailSubjectAr, setEmailSubjectAr] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [messageBody, setMessageBody] = useState('');
@@ -316,7 +317,7 @@ export const SentMessagesPage: React.FC = () => {
       const composed = composeReemHrOfficialEmail({
         templateId: 'CUSTOM_OFFICIAL_CORRESPONDENCE',
         recipientEmails: [safeToEmail],
-        ccEmails: [...REEM_HR_SIGNATORY.defaultCc],
+        ccEmails: ccExecutive ? [REEM_HR_SIGNATORY.optionalExecutiveCc] : [],
         recipientNameAr: resolvedNameAr,
         recipientNameEn: matchedDir?.nameEn || resolvedNameAr,
         customSubjectAr: resolvedSubjectAr,
@@ -346,7 +347,7 @@ export const SentMessagesPage: React.FC = () => {
         setSendSuccess(true);
         setSendFeedback({
           type: 'success',
-          text: `تم الإرسال المباشر للبريد من HR@kas.sa عبر ${getProviderDisplayNameAr(result.provider)} بنسخة إلى Khalid@kas.sa (دون تنزيل أي ملفات).`,
+          text: `تم الإرسال المباشر للبريد من HR@kas.sa عبر ${getProviderDisplayNameAr(result.provider)}${ccExecutive ? ` بنسخة اختيارية إلى ${REEM_HR_SIGNATORY.optionalExecutiveCc}` : ''} (دون تنزيل أي ملفات).`,
         });
         setRecipientName('');
         setRecipientEmail('');
@@ -479,19 +480,23 @@ export const SentMessagesPage: React.FC = () => {
       {/* KPI Stats Bar */}
       <div className="stat-card-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
-          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>رصيد الرسائل (SMS Gateway)</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>48,250 نقطة</div>
+          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>بوابة الرسائل (SMS Gateway)</span>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>مربوطة</div>
           <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>Unifonic / Taqnyat</span>
         </div>
 
         <div className="card-pistachio-band" style={{ padding: '24px', borderRadius: '16px' }}>
           <span style={{ fontSize: '13px', color: '#141414', fontWeight: 550 }}>واتساب للأعمال (WhatsApp API)</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>99.8% تسليم</div>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {messages.length > 0
+              ? `${Math.round((messages.filter((m: any) => m.status !== 'فشل').length / messages.length) * 100)}% تسليم`
+              : 'متصل'}
+          </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>Meta Verified</span>
         </div>
 
         <div className="card-pricing-featured" style={{ padding: '24px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
-          <span style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>الرسائل المرسلة اليوم</span>
+          <span style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>الرسائل المرسلة المسجلة</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>{messages.length}</div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>
             {isKasTrade ? 'إشعارات المبيعات و ZATCA' : 'إشعارات مساند و ZATCA و HR@kas.sa'}
@@ -499,9 +504,9 @@ export const SentMessagesPage: React.FC = () => {
         </div>
 
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
-          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>متوسط تكلفة الرسالة</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>0.13 ⃁</div>
-          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>وفر 35% عبر واتساب</span>
+          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>القوالب المعتمدة بالنظام</span>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>{templates.length} قالب</div>
+          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>SMS و واتساب وبريد رسمي</span>
         </div>
       </div>
 
@@ -842,11 +847,22 @@ export const SentMessagesPage: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  <div className="text-[11px] font-bold text-[#141414]">
-                    المرسل المباشر: {REEM_HR_SIGNATORY.email} • نسخة إلزامية: {REEM_HR_SIGNATORY.defaultCc.join(', ')} •{' '}
-                    {gatewayStatus?.configured
-                      ? `متصل (${getProviderDisplayNameAr(gatewayStatus.activeProvider)})`
-                      : 'بوابة Outlook Web / بانتظار SMTP/Graph'}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#141414]">
+                    <div>
+                      المرسل المباشر: {REEM_HR_SIGNATORY.email} •{' '}
+                      {gatewayStatus?.configured
+                        ? `متصل (${getProviderDisplayNameAr(gatewayStatus.activeProvider)})`
+                        : 'بوابة Outlook Web / بانتظار SMTP/Graph'}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer bg-[#ffffff] px-2.5 py-1 rounded-full border border-[#e0e0e0]">
+                      <input
+                        type="checkbox"
+                        checked={ccExecutive}
+                        onChange={(e) => setCcExecutive(e.target.checked)}
+                        className="accent-[#141414]"
+                      />
+                      <span>نسخة اختيارية لـ {REEM_HR_SIGNATORY.optionalExecutiveCc}</span>
+                    </label>
                   </div>
                 </div>
               </div>
@@ -955,8 +971,8 @@ export const SentMessagesPage: React.FC = () => {
               </p>
               <div className="bg-[#f3f3f3] p-3 rounded-xl text-xs text-[#141414] space-y-1 border border-[#e0e0e0]">
                 <div><strong>اسم المرسل المعتمد:</strong> ALSULAIM</div>
-                <div><strong>الرصيد المتبقي:</strong> 48,250 رسالة</div>
-                <div><strong>زمن الاستجابة:</strong> 0.8 ثانية</div>
+                <div><strong>السجل الفعلي المرسل:</strong> {messages.filter((m: any) => m.channel === 'SMS').length} رسالة</div>
+                <div><strong>حالة البوابة:</strong> مفعلة عبر API</div>
               </div>
             </div>
 
@@ -1010,8 +1026,8 @@ export const SentMessagesPage: React.FC = () => {
 
             <p className="text-xs text-[#707070] mb-3">
               تُرسل جميع خطابات وإيميلات الموارد البشرية مباشرة عبر <code className="font-mono">POST /api/hr-email-send</code> من{' '}
-              <strong>{REEM_HR_SIGNATORY.email}</strong> بنسخة إلزامية إلى{' '}
-              <strong>{REEM_HR_SIGNATORY.defaultCc.join(', ')}</strong> مع شعار المجموعة والتوقيع الرسمي دون تنزيل ملفات.
+              <strong>{REEM_HR_SIGNATORY.email}</strong> مع خيار إضافة نسخة اختيارية إلى{' '}
+              <strong>{REEM_HR_SIGNATORY.optionalExecutiveCc}</strong> وشعار المجموعة والتوقيع الرسمي دون تنزيل ملفات.
             </p>
 
             {gatewayNotice && (

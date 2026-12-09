@@ -12,6 +12,8 @@
  *    print the active page at full 100% A4 width without floating widgets or chrome.
  */
 
+import { sanitizeHtmlMarkup } from './securitySanitizers';
+
 export const PRINT_STAGE_ID = 'erp-print-stage';
 export const BODY_STAGE_PRINT_ATTR = 'data-erp-stage-printing';
 export const ACTIVE_ROOT_ATTR = 'data-active-print-root';
@@ -44,6 +46,15 @@ declare global {
     __erpPrintIsolatorInstalled?: boolean;
     __erpPrintState?: ErpPrintWindowState;
   }
+}
+
+function escapeHtmlText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function isElementExcludedFromPrint(el: Element): boolean {
@@ -296,9 +307,9 @@ function stageTargetIntoPrintPortal(target: HTMLElement, doc: Document): HTMLEle
         iframeDoc.documentElement.getAttribute('dir') ||
         resolvedDir;
       bodyWrapper.setAttribute('dir', iframeDir);
-      bodyWrapper.innerHTML = iframeDoc.body.innerHTML;
+      bodyWrapper.innerHTML = sanitizeHtmlMarkup(iframeDoc.body.innerHTML);
       bodyWrapper
-        .querySelectorAll('.no-print, .print\\:hidden, [data-no-print="true"], .toolbar, script')
+        .querySelectorAll('.no-print, .print\\:hidden, [data-no-print="true"], .toolbar, script, link')
         .forEach((node) => node.remove());
       stage.appendChild(bodyWrapper);
     } else {
@@ -530,11 +541,13 @@ export function printSpecificElement(
  */
 export function printArbitraryHtml(htmlContent: string, docTitle = 'مصنف_كاس_طبق_الأصل'): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const safeTitle = escapeHtmlText(docTitle);
+  const safeHtml = sanitizeHtmlMarkup(htmlContent);
   const fullDoc = `<!DOCTYPE html>
 <html dir="rtl" lang="ar">
 <head>
   <meta charset="utf-8" />
-  <title>${docTitle}</title>
+  <title>${safeTitle}</title>
   <style>
     @page { size: A4 landscape; margin: 8mm; }
     body { margin: 0; padding: 12px; font-family: Arial, 'Tajawal', sans-serif; direction: rtl; background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -542,7 +555,7 @@ export function printArbitraryHtml(htmlContent: string, docTitle = 'مصنف_ك�
     tr { page-break-inside: avoid; break-inside: avoid; }
   </style>
 </head>
-<body>${htmlContent}</body>
+<body>${safeHtml}</body>
 </html>`;
   const w = window.open('', '_blank', 'width=1200,height=850');
   if (w && w.document) {
@@ -561,7 +574,7 @@ export function printArbitraryHtml(htmlContent: string, docTitle = 'مصنف_ك�
   }
   const container = document.createElement('div');
   container.setAttribute('data-print-orientation', 'landscape');
-  container.innerHTML = htmlContent;
+  container.innerHTML = safeHtml;
   document.body.appendChild(container);
   try {
     printSpecificElement(container, document);

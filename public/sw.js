@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v31-cv-eval-multisheet-i18n-20261202';
+const CACHE_NAME = 'khalid-erp-pwa-v55-housing-auth-hardening-20261206';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -79,81 +79,141 @@ self.addEventListener('fetch', (event) => {
     url.hostname === 'localhost' ||
     url.hostname === '127.0.0.1' ||
     url.pathname.startsWith('/api') ||
+    url.pathname.startsWith('/iclock/') ||
+    url.pathname.startsWith('/functions/') ||
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/node_modules/') ||
     url.protocol.startsWith('chrome-extension') ||
     url.origin !== self.location.origin ||
-    event.request.headers.get('Purpose') === 'prefetch' ||
-    event.request.headers.get('Sec-Purpose') === 'prefetch'
+    (event.request.headers.get('Purpose') || '').toLowerCase().includes('prefetch') ||
+    (event.request.headers.get('Sec-Purpose') || '').toLowerCase().includes('prefetch')
   ) {
     return;
   }
 
   if (event.request.destination === 'script' || event.request.destination === 'style') {
     event.respondWith(
-      fetch(event.request)
-        .then((networkResponse) => {
+      (async () => {
+        try {
+          const networkResponse = await fetch(event.request);
           if (networkResponse && networkResponse.status === 200) {
             const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
           }
-          return networkResponse;
-        })
-        .catch(() => caches.match(event.request))
+          if (networkResponse) return networkResponse;
+        } catch {
+          // Network aborted (e.g. external mailto: navigation) or offline — try cache below
+        }
+        const cached = await caches.match(event.request);
+        if (cached) return cached;
+        if (url.pathname.startsWith('/assets/')) {
+          return typeof Response.error === 'function'
+            ? Response.error()
+            : new Response('', { status: 504, statusText: 'Asset Chunk Fetch Failed' });
+        }
+        const isStyle = event.request.destination === 'style';
+        return new Response(isStyle ? '/* offline */' : '/* aborted */', {
+          status: 504,
+          headers: {
+            'Content-Type': isStyle
+              ? 'text/css; charset=utf-8'
+              : 'application/javascript; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      })()
     );
     return;
   }
 
   const isSpaRouteRequest =
     event.request.mode === 'navigate' ||
+    event.request.destination === 'document' ||
     (!url.pathname.includes('.') &&
+      !url.pathname.startsWith('/api/') &&
       (event.request.headers.get('Accept') || '').includes('text/html'));
 
   if (isSpaRouteRequest) {
     event.respondWith(
-      fetch(event.request)
-        .then((networkResponse) => {
+      (async () => {
+        try {
+          const networkResponse = await fetch(event.request);
           if (networkResponse && networkResponse.status === 200) {
             const cloneForRoute = networkResponse.clone();
             const cloneForShell = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, cloneForRoute);
-              cache.put('/index.html', cloneForShell);
-            });
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => {
+                cache.put(event.request, cloneForRoute);
+                cache.put('/index.html', cloneForShell);
+              })
+              .catch(() => {});
             return networkResponse;
           }
           if (networkResponse && networkResponse.status >= 500) {
-            return caches.match('/index.html').then((r) => r || caches.match('/') || networkResponse);
+            const cachedShell = (await caches.match('/index.html')) || (await caches.match('/'));
+            return cachedShell || networkResponse;
           }
-          return networkResponse;
-        })
-        .catch(() =>
-          caches
-            .match('/index.html')
-            .then((r) => r || caches.match('/') || new Response('<!doctype html><meta http-equiv="refresh" content="1;url=/">', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
-        )
+          if (networkResponse) return networkResponse;
+        } catch {
+          // Navigation aborted or offline — fall back to cached SPA shell
+        }
+        const fallbackShell =
+          (await caches.match(event.request)) ||
+          (await caches.match('/index.html')) ||
+          (await caches.match('/'));
+        return (
+          fallbackShell ||
+          new Response(
+            '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta http-equiv="refresh" content="1;url=/"><body></body></html>',
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          )
+        );
+      })()
     );
     return;
   }
 
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
+    (async () => {
+      const cachedResponse = await caches.match(event.request);
       if (cachedResponse) {
         return cachedResponse;
       }
-      return fetch(event.request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return networkResponse;
-        })
-        .catch(() =>
-          caches.match(event.request).then((r) => r || caches.match('/index.html') || caches.match('/'))
-        );
-    })
+      try {
+        const networkResponse = await fetch(event.request);
+        if (networkResponse && networkResponse.status === 200) {
+          const clone = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+        }
+        if (networkResponse) return networkResponse;
+      } catch {
+        // Request aborted or offline
+      }
+      const fallback = await caches.match(event.request);
+      if (fallback) return fallback;
+      if (!url.pathname.includes('.') && !url.pathname.startsWith('/api/')) {
+        const appShell = (await caches.match('/index.html')) || (await caches.match('/'));
+        if (appShell) return appShell;
+        if (
+          event.request.destination === 'document' ||
+          event.request.mode === 'navigate' ||
+          (event.request.headers.get('Accept') || '').includes('text/html')
+        ) {
+          return new Response(
+            '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta http-equiv="refresh" content="1;url=/"><body></body></html>',
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
+      }
+      if (url.pathname.startsWith('/assets/') && (url.pathname.endsWith('.js') || url.pathname.endsWith('.css'))) {
+        return typeof Response.error === 'function'
+          ? Response.error()
+          : new Response('', { status: 504, statusText: 'Asset Chunk Fetch Failed' });
+      }
+      return new Response(null, { status: 204 });
+    })()
   );
 });
 

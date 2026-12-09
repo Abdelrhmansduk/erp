@@ -1,5 +1,11 @@
 import { TrialBalanceEntry, ifrsFinancialEngineService } from './ifrsFinancialEngineService';
 import { decryptStoragePayload, encryptStoragePayload } from '../../utils/securitySanitizers';
+import { erpIndexedStorage } from '../storage/erpIndexedStorage';
+import { journalEngine } from './journalEngine';
+
+function roundSuite2(val: number): number {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
 
 // ============================================================================
 // 1. UNIFIED LIVE JOURNAL LEDGER LOG & DRILL-DOWN SERVICE
@@ -197,135 +203,9 @@ export const DEFAULT_IFRS_NOTES_DEFINITIONS: IfrsNoteDefinition[] = [
 // ============================================================================
 // DEFAULT SEED DATA GENERATORS
 // ============================================================================
-const getDefaultFixedAssets = (): FixedAssetRecord[] => [
-  {
-    id: 'fa-1',
-    assetCode: 'FA-1001',
-    assetName: 'مبنى ومقر مركز الإيواء النموذجي والتشغيل — الرياض',
-    category: 'مباني ومقرات إيواء',
-    assetAccountErpCode: '12102',
-    accumDepAccountErpCode: '12201',
-    ifrsAssetCode: 'A-01-02',
-    ifrsAccumCode: 'A-02-01',
-    purchaseDate: '2023-01-15',
-    cost: 1250000,
-    salvageValue: 150000,
-    usefulLifeYears: 20,
-    annualDepRatePct: 5,
-    openingAccumDep: 110000,
-    costCenter: 'مركز تكلفة الإيواء والتشغيل',
-    location: 'الرياض — المقر الرئيسي',
-    status: 'نشط بالخدمة',
-  },
-  {
-    id: 'fa-2',
-    assetCode: 'FA-1002',
-    assetName: 'أسطول حافلات وسيارات نقل الكوادر والعمالة (8 مركبات)',
-    category: 'أسطول سيارات وحافلات',
-    assetAccountErpCode: '12104',
-    accumDepAccountErpCode: '12203',
-    ifrsAssetCode: 'A-01-04',
-    ifrsAccumCode: 'A-02-03',
-    purchaseDate: '2024-03-01',
-    cost: 680000,
-    salvageValue: 80000,
-    usefulLifeYears: 5,
-    annualDepRatePct: 20,
-    openingAccumDep: 120000,
-    costCenter: 'مركز تكلفة الحركة والتنقلات',
-    location: 'الرياض / جدة / الدمام',
-    status: 'نشط بالخدمة',
-  },
-  {
-    id: 'fa-3',
-    assetCode: 'FA-1003',
-    assetName: 'خوادم وأنظمة حاسب آلي وشبكات ربط مساند و ZATCA',
-    category: 'أجهزة وشبكات تقنية',
-    assetAccountErpCode: '12105',
-    accumDepAccountErpCode: '12204',
-    ifrsAssetCode: 'A-01-05',
-    ifrsAccumCode: 'A-02-04',
-    purchaseDate: '2024-06-10',
-    cost: 240000,
-    salvageValue: 15000,
-    usefulLifeYears: 4,
-    annualDepRatePct: 25,
-    openingAccumDep: 56250,
-    costCenter: 'مركز تكلفة الإدارة العامة وتقنية المعلومات',
-    location: 'الرياض — الإدارة العامة',
-    status: 'نشط بالخدمة',
-  },
-  {
-    id: 'fa-4',
-    assetCode: 'FA-1004',
-    assetName: 'أثاث وتجهيزات مكتبية وغرف تسكين مركز الإيواء (120 سريراً)',
-    category: 'أثاث وتجهيزات مكتبية',
-    assetAccountErpCode: '12106',
-    accumDepAccountErpCode: '12204',
-    ifrsAssetCode: 'A-01-06',
-    ifrsAccumCode: 'A-02-04',
-    purchaseDate: '2024-02-01',
-    cost: 320000,
-    salvageValue: 20000,
-    usefulLifeYears: 6,
-    annualDepRatePct: 16.67,
-    openingAccumDep: 50000,
-    costCenter: 'مركز تكلفة الإيواء والتشغيل',
-    location: 'مركز الإيواء — الرياض',
-    status: 'نشط بالخدمة',
-  },
-];
+const getDefaultFixedAssets = (): FixedAssetRecord[] => [];
 
-const getDefaultAgingRecords = (): AgingPartyRecord[] => [
-  {
-    id: 'ag-1',
-    partyCode: 'CUST-101',
-    partyName: 'محفظة عقود مساند — دفعات تحت التحصيل والضمان',
-    partyType: 'عميل / ذمم مدينة (A-08)',
-    ifrsCode: 'A-08',
-    bucket0to30: 420000,
-    bucket31to60: 185000,
-    bucket61to90: 95000,
-    bucketOver90: 28000,
-    notes: 'تخضع لفترة ضمان الـ 90 يوماً في منصة مساند',
-  },
-  {
-    id: 'ag-2',
-    partyCode: 'CUST-102',
-    partyName: 'عملاء عقود تشغيل الكوادر لقطاع الأعمال (B2B)',
-    partyType: 'عميل / ذمم مدينة (A-08)',
-    ifrsCode: 'A-08',
-    bucket0to30: 310000,
-    bucket31to60: 115000,
-    bucket61to90: 42000,
-    bucketOver90: 15000,
-    notes: 'فواتير ضريبية شهرية موثقة ZATCA',
-  },
-  {
-    id: 'ag-3',
-    partyCode: 'VEND-201',
-    partyName: 'الوكلاء الخارجيون المعتمدون (الفلبين / إندونيسيا / سريلانكا / كينيا)',
-    partyType: 'مورد / وكيل خارجي (L-04)',
-    ifrsCode: 'L-04',
-    bucket0to30: 260000,
-    bucket31to60: 140000,
-    bucket61to90: 65000,
-    bucketOver90: 0,
-    notes: 'تُسدد بعد اجتياز الفحص الطبي وإصدار تذكرة الإركاب',
-  },
-  {
-    id: 'ag-4',
-    partyCode: 'VEND-202',
-    partyName: 'موردو الإعاشة والتموين الطبي والتأمين وشركات الطيران',
-    partyType: 'مورد / وكيل خارجي (L-04)',
-    ifrsCode: 'L-04',
-    bucket0to30: 145000,
-    bucket31to60: 55000,
-    bucket61to90: 18000,
-    bucketOver90: 0,
-    notes: 'توريدات دورية لمقر الإيواء والتشغيل',
-  },
-];
+const getDefaultAgingRecords = (): AgingPartyRecord[] => [];
 
 // ============================================================================
 // STORAGE KEYS & SERVICE API
@@ -340,6 +220,11 @@ const NOTES_TEXT_KEY = 'erp_ifrs_notes_custom_text_v1_';
 export const enterpriseAccountingSuiteService = {
   // 1. Journal Log
   getJournalLog(companyId: string): LiveJournalEntryRecord[] {
+    const cloudCached = erpIndexedStorage.getSync<LiveJournalEntryRecord[] | null>(
+      `${JOURNAL_LOG_KEY}${companyId}`,
+      null
+    );
+    if (Array.isArray(cloudCached) && cloudCached.length > 0) return cloudCached;
     try {
       const raw = decryptStoragePayload(localStorage.getItem(`${JOURNAL_LOG_KEY}${companyId}`));
       if (raw) {
@@ -349,47 +234,11 @@ export const enterpriseAccountingSuiteService = {
     } catch {
       // ignore
     }
-    return [
-      {
-        id: 'je-seed-1',
-        entryNumber: 'JV-2026-001',
-        date: '2026-01-15',
-        description: 'إثبات إيرادات عقود استقدام مساند المحصلة وضريبة القيمة المضافة 15%',
-        sourceModule: 'تسوية مساند / رواتب',
-        referenceDoc: 'MUSANED-BATCH-01',
-        totalAmount: 172500,
-        createdAt: '2026-01-15T10:00:00Z',
-        lines: [
-          { seq: 1, erpCode: '11102', accountName: 'البنك الأهلي السعودي - حساب جاري رئيسي', ifrsCode: 'A-10', debit: 172500, credit: 0, costCenter: 'مركز تكلفة الاستقدام ومساند' },
-          { seq: 150, erpCode: '41101', accountName: 'إيرادات عقود الاستقدام والتشغيل', ifrsCode: 'R-01', debit: 0, credit: 150000, costCenter: 'مركز تكلفة الاستقدام ومساند' },
-          { seq: 110, erpCode: '21301', accountName: 'ضريبة القيمة المضافة المستحقة (ZATCA 15%)', ifrsCode: 'L-05', debit: 0, credit: 22500, costCenter: 'مركز تكلفة الإدارة العامة' },
-        ],
-      },
-      {
-        id: 'je-seed-2',
-        entryNumber: 'JV-2026-002',
-        date: '2026-01-31',
-        description: 'استحقاق وصرف مسير الرواتب والأجور ومخصص مكافأة نهاية الخدمة (IAS 19)',
-        sourceModule: 'تسوية مساند / رواتب',
-        referenceDoc: 'WPS-JAN-2026',
-        totalAmount: 95000,
-        createdAt: '2026-01-31T14:00:00Z',
-        lines: [
-          { seq: 170, erpCode: '52101', accountName: 'رواتب وأجور وبدلات الكوادر الإدارية والتشغيلية', ifrsCode: 'R-04', debit: 85000, credit: 0, costCenter: 'مركز تكلفة الموارد البشرية' },
-          { seq: 175, erpCode: '52108', accountName: 'مصروف مكافأة نهاية الخدمة (IAS 19)', ifrsCode: 'R-04', debit: 10000, credit: 0, costCenter: 'مركز تكلفة الموارد البشرية' },
-          { seq: 1, erpCode: '11102', accountName: 'البنك الأهلي السعودي - حساب جاري رئيسي', ifrsCode: 'A-10', debit: 0, credit: 85000, costCenter: 'مركز تكلفة الموارد البشرية' },
-          { seq: 95, erpCode: '22201', accountName: 'مخصص مكافأة نهاية الخدمة للموظفين (EOSB)', ifrsCode: 'L-03', debit: 0, credit: 10000, costCenter: 'مركز تكلفة الموارد البشرية' },
-        ],
-      },
-    ];
+    return [];
   },
 
   saveJournalLog(companyId: string, log: LiveJournalEntryRecord[]): void {
-    try {
-      localStorage.setItem(`${JOURNAL_LOG_KEY}${companyId}`, encryptStoragePayload(JSON.stringify(log)));
-    } catch {
-      // ignore
-    }
+    erpIndexedStorage.setSync(`${JOURNAL_LOG_KEY}${companyId}`, log);
   },
 
   /**
@@ -402,6 +251,7 @@ export const enterpriseAccountingSuiteService = {
       description: string;
       sourceModule: LiveJournalEntryRecord['sourceModule'];
       referenceDoc?: string;
+      entryDate?: string;
       lines: Array<{
         ifrsTargetCode: string;
         fallbackAccountName: string;
@@ -411,13 +261,42 @@ export const enterpriseAccountingSuiteService = {
         specificSeq?: number;
       }>;
     }
-  ): { updatedEntries: TrialBalanceEntry[]; record: LiveJournalEntryRecord } {
+  ): {
+    ok: boolean;
+    error: string | null;
+    updatedEntries: TrialBalanceEntry[];
+    record: LiveJournalEntryRecord;
+  } {
+    const effectiveDate = (params.entryDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
     const currentEntries = ifrsFinancialEngineService.getTrialBalance(companyId as any);
+
+    if (journalEngine.isPeriodLocked(companyId as any, effectiveDate)) {
+      const ym = effectiveDate.slice(0, 7);
+      return {
+        ok: false,
+        error: `الفترة المحاسبية (${ym}) مقفلة نظامياً؛ لا يمكن ترحيل قيود إلى ميزان المراجعة في فترة مقفلة.`,
+        updatedEntries: currentEntries,
+        record: {
+          id: `je-locked-${Date.now()}`,
+          entryNumber: 'LOCKED',
+          date: effectiveDate,
+          description: params.description,
+          sourceModule: params.sourceModule,
+          referenceDoc: params.referenceDoc,
+          lines: [],
+          totalAmount: 0,
+          createdAt: new Date().toISOString(),
+        },
+      };
+    }
+
     const updatedEntries = currentEntries.map((r) => ({ ...r }));
     const resolvedLines: LiveJournalLine[] = [];
 
     params.lines.forEach((line) => {
-      if (line.debit <= 0 && line.credit <= 0) return;
+      const cleanDebit = roundSuite2(Math.max(0, Number(line.debit) || 0));
+      const cleanCredit = roundSuite2(Math.max(0, Number(line.credit) || 0));
+      if (cleanDebit <= 0 && cleanCredit <= 0) return;
 
       let targetRow = line.specificSeq
         ? updatedEntries.find((r) => r.seq === line.specificSeq)
@@ -443,16 +322,16 @@ export const enterpriseAccountingSuiteService = {
         updatedEntries.push(targetRow);
       }
 
-      targetRow.periodDebit = Math.max(0, Math.round((targetRow.periodDebit || 0) + line.debit));
-      targetRow.periodCredit = Math.max(0, Math.round((targetRow.periodCredit || 0) + line.credit));
+      targetRow.periodDebit = roundSuite2(Math.max(0, (Number(targetRow.periodDebit) || 0) + cleanDebit));
+      targetRow.periodCredit = roundSuite2(Math.max(0, (Number(targetRow.periodCredit) || 0) + cleanCredit));
 
       resolvedLines.push({
         seq: targetRow.seq,
         erpCode: targetRow.erpCode,
         accountName: targetRow.accountName,
         ifrsCode: line.ifrsTargetCode,
-        debit: Math.round(line.debit),
-        credit: Math.round(line.credit),
+        debit: cleanDebit,
+        credit: cleanCredit,
         costCenter: line.costCenter || 'الإدارة المالية العامة',
       });
     });
@@ -460,11 +339,11 @@ export const enterpriseAccountingSuiteService = {
     ifrsFinancialEngineService.saveTrialBalance(companyId as any, updatedEntries);
 
     const log = this.getJournalLog(companyId);
-    const totalAmount = resolvedLines.reduce((s, l) => s + l.debit, 0);
+    const totalAmount = roundSuite2(resolvedLines.reduce((s, l) => s + l.debit, 0));
     const record: LiveJournalEntryRecord = {
       id: `je-${Date.now()}`,
       entryNumber: `JV-2026-${String(log.length + 1).padStart(3, '0')}`,
-      date: new Date().toISOString().slice(0, 10),
+      date: effectiveDate,
       description: params.description,
       sourceModule: params.sourceModule,
       referenceDoc: params.referenceDoc || `REF-${Date.now().toString().slice(-5)}`,
@@ -480,13 +359,18 @@ export const enterpriseAccountingSuiteService = {
       window.dispatchEvent(new CustomEvent('erp-ifrs-live-sync', { detail: { companyId } }));
     }
 
-    return { updatedEntries, record };
+    return { ok: true, error: null, updatedEntries, record };
   },
 
   // 2. Fixed Assets
   getFixedAssets(companyId: string): FixedAssetRecord[] {
+    const cached = erpIndexedStorage.getSync<FixedAssetRecord[] | null>(
+      `${FIXED_ASSETS_KEY}${companyId}`,
+      null
+    );
+    if (Array.isArray(cached) && cached.length > 0) return cached;
     try {
-      const raw = localStorage.getItem(`${FIXED_ASSETS_KEY}${companyId}`);
+      const raw = decryptStoragePayload(localStorage.getItem(`${FIXED_ASSETS_KEY}${companyId}`));
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -498,17 +382,18 @@ export const enterpriseAccountingSuiteService = {
   },
 
   saveFixedAssets(companyId: string, assets: FixedAssetRecord[]): void {
-    try {
-      localStorage.setItem(`${FIXED_ASSETS_KEY}${companyId}`, JSON.stringify(assets));
-    } catch {
-      // ignore
-    }
+    erpIndexedStorage.setSync(`${FIXED_ASSETS_KEY}${companyId}`, assets);
   },
 
   // 3. Aging & ECL
   getAgingRecords(companyId: string): AgingPartyRecord[] {
+    const cached = erpIndexedStorage.getSync<AgingPartyRecord[] | null>(
+      `${AGING_RECORDS_KEY}${companyId}`,
+      null
+    );
+    if (Array.isArray(cached) && cached.length > 0) return cached;
     try {
-      const raw = localStorage.getItem(`${AGING_RECORDS_KEY}${companyId}`);
+      const raw = decryptStoragePayload(localStorage.getItem(`${AGING_RECORDS_KEY}${companyId}`));
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -520,16 +405,17 @@ export const enterpriseAccountingSuiteService = {
   },
 
   saveAgingRecords(companyId: string, records: AgingPartyRecord[]): void {
-    try {
-      localStorage.setItem(`${AGING_RECORDS_KEY}${companyId}`, JSON.stringify(records));
-    } catch {
-      // ignore
-    }
+    erpIndexedStorage.setSync(`${AGING_RECORDS_KEY}${companyId}`, records);
   },
 
   getEclRates(companyId: string): EclBucketRates {
+    const cached = erpIndexedStorage.getSync<EclBucketRates | null>(
+      `${ECL_RATES_KEY}${companyId}`,
+      null
+    );
+    if (cached && typeof cached === 'object') return cached;
     try {
-      const raw = localStorage.getItem(`${ECL_RATES_KEY}${companyId}`);
+      const raw = decryptStoragePayload(localStorage.getItem(`${ECL_RATES_KEY}${companyId}`));
       if (raw) return JSON.parse(raw);
     } catch {
       // ignore
@@ -543,17 +429,18 @@ export const enterpriseAccountingSuiteService = {
   },
 
   saveEclRates(companyId: string, rates: EclBucketRates): void {
-    try {
-      localStorage.setItem(`${ECL_RATES_KEY}${companyId}`, JSON.stringify(rates));
-    } catch {
-      // ignore
-    }
+    erpIndexedStorage.setSync(`${ECL_RATES_KEY}${companyId}`, rates);
   },
 
   // 4. Budget Lines
   getBudgetOverrides(companyId: string): Record<string, { budget: number; costCenter: string; notes: string }> {
+    const cached = erpIndexedStorage.getSync<Record<string, { budget: number; costCenter: string; notes: string }> | null>(
+      `${BUDGET_LINES_KEY}${companyId}`,
+      null
+    );
+    if (cached && typeof cached === 'object') return cached;
     try {
-      const raw = localStorage.getItem(`${BUDGET_LINES_KEY}${companyId}`);
+      const raw = decryptStoragePayload(localStorage.getItem(`${BUDGET_LINES_KEY}${companyId}`));
       if (raw) return JSON.parse(raw);
     } catch {
       // ignore
@@ -565,17 +452,18 @@ export const enterpriseAccountingSuiteService = {
     companyId: string,
     overrides: Record<string, { budget: number; costCenter: string; notes: string }>
   ): void {
-    try {
-      localStorage.setItem(`${BUDGET_LINES_KEY}${companyId}`, JSON.stringify(overrides));
-    } catch {
-      // ignore
-    }
+    erpIndexedStorage.setSync(`${BUDGET_LINES_KEY}${companyId}`, overrides);
   },
 
   // 5. Custom Notes Text
   getCustomNotesText(companyId: string): Record<number, string> {
+    const cached = erpIndexedStorage.getSync<Record<number, string> | null>(
+      `${NOTES_TEXT_KEY}${companyId}`,
+      null
+    );
+    if (cached && typeof cached === 'object') return cached;
     try {
-      const raw = localStorage.getItem(`${NOTES_TEXT_KEY}${companyId}`);
+      const raw = decryptStoragePayload(localStorage.getItem(`${NOTES_TEXT_KEY}${companyId}`));
       if (raw) return JSON.parse(raw);
     } catch {
       // ignore
@@ -584,11 +472,7 @@ export const enterpriseAccountingSuiteService = {
   },
 
   saveCustomNotesText(companyId: string, map: Record<number, string>): void {
-    try {
-      localStorage.setItem(`${NOTES_TEXT_KEY}${companyId}`, JSON.stringify(map));
-    } catch {
-      // ignore
-    }
+    erpIndexedStorage.setSync(`${NOTES_TEXT_KEY}${companyId}`, map);
   },
 };
 

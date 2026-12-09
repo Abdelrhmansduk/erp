@@ -48,8 +48,7 @@ export const SMACC_MENU_STRUCTURE: SmaccMenuItem[] = [
     title: 'الأعدادات',
     icon: Settings,
     children: [
-      { id: 'general-settings', title: 'إعدادات النظام العامة', route: 'smacc-hr-settings' },
-      { id: 'numbering-settings', title: 'الترقيم التلقائي والتفويضات', route: 'smacc-hr-settings' },
+      { id: 'general-settings', title: 'إعدادات النظام والترقيم التلقائي', route: 'smacc-hr-settings' },
       { id: 'branch-settings', title: 'الفروع والشركات التابعة', route: 'branch-departments' },
       { id: 'users-permissions', title: 'إدارة المستخدمين والصلاحيات', route: 'users' },
       { id: 'master-constants', title: 'الثوابت والقواميس الموحدة', route: 'master-constants' },
@@ -61,18 +60,22 @@ export const SMACC_MENU_STRUCTURE: SmaccMenuItem[] = [
     icon: DollarSign,
     children: [
       { id: 'chart-of-accounts', title: '1. دليل الحسابات الشجري', route: 'smacc-accounting' },
-      { id: 'cost-centers', title: '2. شجرة ودليل مراكز التكلفة', route: 'smacc-accounting' },
-      { id: 'journal-entries', title: '3. قيود اليومية العامة والاعتماد', route: 'smacc-accounting' },
-      { id: 'receipt-vouchers', title: '4. سندات القبض (نقدي/بنكي)', route: 'smacc-accounting' },
-      { id: 'payment-vouchers', title: '5. سندات الصرف والتحويلات', route: 'smacc-accounting' },
-      { id: 'account-ledger', title: '6. كشف حساب تفصيلي', route: 'smacc-accounting' },
-      { id: 'trial-balance', title: '7. ميزان المراجعة بالأرصدة', route: 'smacc-accounting' },
-      { id: 'income-statement', title: '8. قائمة الدخل والأرباح والخسائر', route: 'smacc-accounting' },
-      { id: 'balance-sheet', title: '9. قائمة المركز المالي (الميزانية)', route: 'smacc-accounting' },
-      { id: 'fiscal-closing', title: '10. إقفال السنـة والربط المالي', route: 'smacc-accounting' },
-      { id: 'hr-accruals', title: '11. المخصصات الشهرية ومراكز التكلفة (IAS 19)', route: 'hr-accruals' },
-      { id: 'hr-cards-rollover', title: '12. البطاقات المؤسسية وترحيل وتسييل الإجازات', route: 'hr-cards-rollover' },
-      { id: 'hr-arrears-b2b', title: '13. الأثر الرجعي والمسيرات الإضافية ودفعات البنوك B2B', route: 'hr-arrears-b2b' },
+      { id: 'cost-centers', title: '2. شجرة ودليل مراكز التكلفة', route: 'smacc-cost' },
+      { id: 'journal-entries', title: '3. قيود اليومية العامة والاعتماد', route: 'smacc-gl' },
+      { id: 'receipt-vouchers', title: '4. سندات القبض والخزينة (نقدي/بنكي)', route: 'smacc-cash' },
+      { id: 'payment-vouchers', title: '5. سندات الصرف والتحويلات', route: 'payment-vouchers' },
+      { id: 'smacc-ar', title: '6. كشف ذمم العملاء والمدينين (AR)', route: 'smacc-ar' },
+      { id: 'smacc-ap', title: '7. كشف ذمم الموردين والوكلاء (AP)', route: 'smacc-ap' },
+      { id: 'account-ledger', title: '8. دفتر الأستاذ العام التفصيلي', route: 'general-ledger' },
+      { id: 'trial-balance', title: '9. ميزان المراجعة بالأرصدة', route: 'smacc-reports' },
+      { id: 'income-statement', title: '10. قائمة الدخل والأرباح والخسائر', route: 'income-statement' },
+      { id: 'balance-sheet', title: '11. قائمة المركز المالي (الميزانية)', route: 'balance-sheet' },
+      { id: 'fiscal-closing', title: '12. إقفال السنة والربط المالي', route: 'period-closing' },
+      { id: 'ifrs-engine', title: '13. محرك القوائم والفحوصات IFRS', route: 'ifrs-engine' },
+      { id: 'financial-ratios', title: '14. النسب المالية وخطة التحسين', route: 'financial-ratios' },
+      { id: 'hr-accruals', title: '15. المخصصات الشهرية ومراكز التكلفة (IAS 19)', route: 'hr-accruals' },
+      { id: 'hr-cards-rollover', title: '16. البطاقات المؤسسية وترحيل وتسييل الإجازات', route: 'hr-cards-rollover' },
+      { id: 'hr-arrears-b2b', title: '17. الأثر الرجعي والمسيرات الإضافية ودفعات البنوك B2B', route: 'hr-arrears-b2b' },
     ]
   },
   {
@@ -80,9 +83,7 @@ export const SMACC_MENU_STRUCTURE: SmaccMenuItem[] = [
     title: 'الأصول الثابته',
     icon: Building2,
     children: [
-      { id: 'assets-register', title: 'سجل ومستندات الأصول الثابتة', route: 'smacc-inventory-assets' },
-      { id: 'depreciation-schedule', title: 'جدول إهلاكات الأصول الدورية', route: 'smacc-inventory-assets' },
-      { id: 'asset-disposals', title: 'إضافات واستبعادات الأصول', route: 'smacc-inventory-assets' },
+      { id: 'assets-register', title: 'سجل ومستندات وإهلاكات الأصول الثابتة', route: 'smacc-inventory-assets' },
     ]
   },
   {
@@ -90,10 +91,7 @@ export const SMACC_MENU_STRUCTURE: SmaccMenuItem[] = [
     title: 'المخزون',
     icon: Package,
     children: [
-      { id: 'item-catalog', title: 'دليل الأصناف والمنتجات', route: 'smacc-inventory-assets' },
-      { id: 'stock-movements', title: 'حركات المخزون والتحويلات', route: 'smacc-inventory-assets' },
-      { id: 'inventory-audit', title: 'تسويات وقوائم الجرد الدوري', route: 'smacc-inventory-assets' },
-      { id: 'stock-vouchers', title: 'أذونات الصرف والإضافة', route: 'smacc-inventory-assets' },
+      { id: 'item-catalog', title: 'دليل الأصناف وحركات وأذونات المخزون', route: 'smacc-inventory' },
     ]
   },
   {
@@ -102,10 +100,10 @@ export const SMACC_MENU_STRUCTURE: SmaccMenuItem[] = [
     icon: Users,
     children: [
       { id: 'employee-directory', title: 'سجل الموظفين والملفات الإدارية', route: 'smacc-hr-settings' },
-      { id: 'payroll-processing', title: 'مسير الرواتب والمستحقات', route: 'smacc-hr-settings' },
       { id: 'attendance-leaves', title: 'الحضور والانصراف والإجازات', route: 'attendances' },
-      { id: 'advances-custodies', title: 'السلفيات والعهد المالية', route: 'custodies' },
-      { id: 'eosb-calc', title: 'مكافأة نهاية الخدمة والتسويات', route: 'smacc-hr-settings' },
+      { id: 'petty-cash-custodies', title: 'العهد النقدية المؤقتة والمستديمة', route: 'petty-cash' },
+      { id: 'advances-custodies', title: 'العهد العينية والأصول المسلمة', route: 'custodies' },
+      { id: 'financial-requests-link', title: 'الطلبات المالية وأوامر الصرف', route: 'financial-requests' },
       { id: 'hr-accruals-link', title: 'المخصصات الشهرية ومراكز التكلفة (IAS 19)', route: 'hr-accruals' },
       { id: 'hr-cards-rollover-link', title: 'البطاقات المؤسسية وترحيل وتسييل الإجازات', route: 'hr-cards-rollover' },
       { id: 'hr-arrears-b2b-link', title: 'الأثر الرجعي والمسيرات الإضافية ودفعات البنوك B2B', route: 'hr-arrears-b2b' },
@@ -120,7 +118,8 @@ export const SMACC_MENU_STRUCTURE: SmaccMenuItem[] = [
       { id: 'external-agencies', title: 'مكاتب ووكلاء الاستقدام الخارجي', route: 'external-offices' },
       { id: 'musaned-portal', title: 'بوابة عقود منصة مساند', route: 'recruitment-contracts' },
       { id: 'clients-suppliers', title: 'دليل العملاء والموردين', route: 'clients' },
-      { id: 'sales-reps', title: 'إدارة البائعين ومحصلي المبيعات', route: 'smacc-modules' },
+      { id: 'sales-reps', title: 'إدارة البائعين ومحصلي المبيعات', route: 'sales-collectors' },
+      { id: 'ecommerce-stores', title: 'المتاجر والقنوات الرقمية', route: 'smacc-modules' },
     ]
   }
 ];
@@ -260,7 +259,7 @@ export const SmaccNavigationSidebar: React.FC<SmaccNavigationSidebarProps> = ({
           <span className="font-semibold text-[#141414]">جاهز ومطابق 100%</span>
         </div>
         <div className="text-[10px] text-[#707070] text-center mt-1">
-          حقوق الطبع © 2026 بحر العرب لأنظمة المعلومات
+          حقوق الطبع والنشر 2026 بحر العرب لأنظمة المعلومات
         </div>
       </div>
     </aside>

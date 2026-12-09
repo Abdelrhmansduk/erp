@@ -15,14 +15,45 @@
 /*__KAS_VOICE_AGENT_GATEWAY__*/
 
 const SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload',
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com https://apis.google.com https://www.gstatic.com; script-src-elem 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com https://apis.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.kas-erp.com wss://*.kas-erp.com https://challenges.cloudflare.com https://cloudflareinsights.com https://static.cloudflareinsights.com https://*.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://accounts.google.com https://*.ingest.de.sentry.io https://*.sentry.io http://127.0.0.1:11434 http://localhost:11434; frame-src 'self' https://challenges.cloudflare.com https://accounts.google.com https://*.firebaseapp.com blob:; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=(self), payment=(), usb=()',
   'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+  'Cross-Origin-Resource-Policy': 'same-site',
   'X-Permitted-Cross-Domain-Policies': 'none',
 };
+
+const EDGE_EXCLUDED_EMAILS = new Set([
+  'o.saeed.hospitality@kas.sa',
+  'o.saeed.hospitality@kas-erp.com',
+  'mustafa.marketing@kas.sa',
+  'mustafa.marketing@kas-erp.com',
+]);
+
+const EDGE_ADMIN_EMAILS = new Set([
+  'khalid@kas.sa',
+  'a.salif.dev@kas.sa',
+  'm.alqahtani@kas.sa',
+  'm.alshammari@kas.sa',
+  'h.alsalim@kas.sa',
+  'hani@kas.sa',
+]);
+
+const EDGE_SHARED_CORPORATE_SENDERS = new Set([
+  'hr@kas.sa',
+  'hr@kas-erp.com',
+  'shelter@kas.sa',
+  'followup@kas.sa',
+]);
+
+const SENTRY_ALLOWED_HOST_DEFAULT = 'o4511880996323328.ingest.de.sentry.io';
+const SENTRY_ALLOWED_PROJECT_DEFAULT = '4511891719127120';
+const MAX_SENTRY_ENVELOPE_BYTES = 512 * 1024;
+const KAS_EDGE_SESSION_COOKIE = 'kas_edge_session';
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
@@ -42,6 +73,7 @@ function textResponse(body, status = 200, extraHeaders = {}) {
     headers: {
       'Content-Type': 'text/plain; charset=utf-8',
       'Cache-Control': 'no-store, no-cache, must-revalidate',
+      ...SECURITY_HEADERS,
       ...extraHeaders,
     },
   });
@@ -61,6 +93,8 @@ function resolveTenantSlug(hostname) {
     kas: 'kas',
     dar: 'dar',
     shelter: 'dar',
+    ewaa: 'ewaa',
+    housing: 'ewaa',
     agents: 'external-agencies',
     agency: 'external-agencies',
   };
@@ -103,28 +137,64 @@ async function forwardPunchesToSupabase(env, serialNumber, companyId, punches) {
     return false;
   }
   try {
-    const rows = punches.map((p) => ({
-      id: `ADMS-${serialNumber}-${p.pin}-${p.punchTime.replace(/[^0-9]/g, '')}`,
-      company_id: companyId,
-      device_sn: serialNumber,
-      employee_pin: p.pin,
-      punch_time: p.punchTime,
-      punch_state: p.statusCode === '1' ? 'OUT' : 'IN',
-      verify_mode: p.verifyMode,
-      raw_line: p.rawLine,
-      created_at: new Date().toISOString(),
-    }));
+    const nowIso = new Date().toISOString();
+    const punchStateMap = {
+      '0': 'CHECK_IN',
+      '1': 'CHECK_OUT',
+      '2': 'BREAK_OUT',
+      '3': 'BREAK_IN',
+      '4': 'OVERTIME_IN',
+      '5': 'OVERTIME_OUT',
+    };
+    const rows = await Promise.all(
+      punches.map(async (p) => {
+        const rawTs = String(p.punchTime || '').trim().replace(' ', 'T');
+        const tsIso =
+          rawTs && (rawTs.includes('Z') || rawTs.includes('+'))
+            ? rawTs
+            : rawTs
+              ? `${rawTs}+03:00`
+              : nowIso;
+        const hashBytes = new Uint8Array(
+          await crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(`${companyId}|${serialNumber}|${p.pin}|${tsIso}`)
+          )
+        );
+        const dedupHash = Array.from(hashBytes)
+          .slice(0, 12)
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        return {
+          id: `adms-${dedupHash}`,
+          company_id: companyId,
+          device_sn: serialNumber,
+          employee_pin: p.pin,
+          punch_timestamp: tsIso,
+          punch_state: punchStateMap[String(p.statusCode || '0')] || 'CHECK_IN',
+          verify_mode: p.verifyMode || 'FINGERPRINT',
+          dedup_hash: dedupHash,
+          synced_to_attendance: false,
+          raw_payload: p.rawLine || '',
+          received_at: nowIso,
+          created_at: nowIso,
+        };
+      })
+    );
 
-    const resp = await fetch(`${env.SUPABASE_URL}/rest/v1/hr_adms_punch_events`, {
-      method: 'POST',
-      headers: {
-        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-        'Content-Type': 'application/json',
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: JSON.stringify(rows),
-    });
+    const resp = await fetch(
+      `${env.SUPABASE_URL}/rest/v1/hr_adms_punch_events?on_conflict=company_id,dedup_hash`,
+      {
+        method: 'POST',
+        headers: {
+          apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=ignore-duplicates,return=minimal',
+        },
+        body: JSON.stringify(rows),
+      }
+    );
     return resp.ok;
   } catch {
     return false;
@@ -325,10 +395,580 @@ export function isAllowedAiOrigin(origin) {
   const o = String(origin || '');
   return (
     o === 'https://kas-erp.com' ||
+    o === 'https://kas-erp.kas-erp.workers.dev' ||
     /^https:\/\/[a-z0-9-]+\.kas-erp\.com$/i.test(o) ||
     /^https:\/\/[a-z0-9-]+\.kas-erp\.workers\.dev$/i.test(o) ||
     /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(o)
   );
+}
+
+function edgeBytesToBase64Url(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function edgeBase64UrlToBytes(b64Url) {
+  const clean = String(b64Url || '').replace(/-/g, '+').replace(/_/g, '/');
+  const pad = (4 - (clean.length % 4)) % 4;
+  const bin = atob(clean + '='.repeat(pad));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+async function edgeSha256Base64Url(str) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return edgeBytesToBase64Url(new Uint8Array(digest));
+}
+
+function resolveAllowedCorsOrigin(request, url) {
+  const reqOrigin = String(request.headers.get('Origin') || '').trim();
+  if (reqOrigin && isAllowedAiOrigin(reqOrigin)) {
+    return reqOrigin;
+  }
+  const urlOrigin = url?.origin || 'https://kas-erp.com';
+  return isAllowedAiOrigin(urlOrigin) ? urlOrigin : 'https://kas-erp.com';
+}
+
+function cryptoCorsHeaders(origin) {
+  const safeOrigin = isAllowedAiOrigin(origin) ? origin : 'https://kas-erp.com';
+  return {
+    'Access-Control-Allow-Origin': safeOrigin,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, DPoP, X-Device-Jkt, X-KAS-Session-Token',
+    'Access-Control-Max-Age': '600',
+    Vary: 'Origin',
+  };
+}
+
+function getEdgeSessionHmacSecret(env) {
+  return String(
+    env?.EDGE_SESSION_SECRET ||
+      env?.ERP_FIELD_MASTER_KEY ||
+      env?.SUPABASE_SERVICE_ROLE_KEY ||
+      env?.SUPABASE_SECRET_KEY ||
+      ''
+  ).trim();
+}
+
+function parseCookieHeader(request, cookieName) {
+  const rawCookie = request.headers.get('Cookie') || '';
+  if (!rawCookie) return '';
+  for (const part of rawCookie.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === cookieName) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
+function timingSafeStrEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function signEdgeSessionToken(secret, payloadObj) {
+  if (!secret) return '';
+  const enc = new TextEncoder();
+  const payloadB64 = edgeBytesToBase64Url(enc.encode(JSON.stringify(payloadObj)));
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', hmacKey, enc.encode(payloadB64));
+  return `v1.${payloadB64}.${edgeBytesToBase64Url(new Uint8Array(sigBuf))}`;
+}
+
+async function verifyEdgeSessionToken(secret, token) {
+  if (!secret || typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return null;
+  try {
+    const enc = new TextEncoder();
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const sigBuf = await crypto.subtle.sign('HMAC', hmacKey, enc.encode(parts[1]));
+    const expectedSig = edgeBytesToBase64Url(new Uint8Array(sigBuf));
+    if (!timingSafeStrEqual(expectedSig, parts[2])) return null;
+    const payload = JSON.parse(new TextDecoder().decode(edgeBase64UrlToBytes(parts[1])));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload?.email || typeof payload?.exp !== 'number' || payload.exp <= nowSec) {
+      return null;
+    }
+    const cleanEmail = String(payload.email).trim().toLowerCase();
+    if (EDGE_EXCLUDED_EMAILS.has(cleanEmail)) return null;
+    return {
+      email: cleanEmail,
+      companyId: payload.companyId ? String(payload.companyId) : null,
+      jkt: payload.jkt ? String(payload.jkt) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function buildKasEdgeSessionCookie(env, requestUrl, { email, companyId = null, jkt = null, ttlSeconds = 28800 }) {
+  const secret = getEdgeSessionHmacSecret(env);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!secret || !cleanEmail || EDGE_EXCLUDED_EMAILS.has(cleanEmail)) return '';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const token = await signEdgeSessionToken(secret, {
+    email: cleanEmail,
+    companyId: companyId || null,
+    jkt: jkt || null,
+    iat: nowSec,
+    exp: nowSec + ttlSeconds,
+  });
+  if (!token) return '';
+  const isHttps = !String(requestUrl || '').startsWith('http://');
+  return `${KAS_EDGE_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; ${isHttps ? 'Secure; ' : ''}SameSite=Lax; Max-Age=${ttlSeconds}`;
+}
+
+function clearKasEdgeSessionCookie(requestUrl) {
+  const isHttps = !String(requestUrl || '').startsWith('http://');
+  return `${KAS_EDGE_SESSION_COOKIE}=; Path=/; HttpOnly; ${isHttps ? 'Secure; ' : ''}SameSite=Lax; Max-Age=0`;
+}
+
+/**
+ * Verifies either:
+ *  1) A valid Supabase JWT (`Authorization: Bearer <jwt>` or `DPoP <jwt>`) checked against `${SUPABASE_URL}/auth/v1/user`
+ *  2) An HMAC-signed `kas_edge_session` cookie or `X-KAS-Session-Token` issued after verified authentication.
+ */
+export async function requireAuthorizedKasSession(request, env) {
+  const authHeader = String(request.headers.get('Authorization') || '').trim();
+  const bearerMatch = authHeader.match(/^(?:Bearer|DPoP)\s+([^\s]+)$/i);
+  if (authHeader && !bearerMatch) {
+    return { authorized: false, status: 401, error: 'invalid_authorization_header' };
+  }
+
+  if (bearerMatch) {
+    const jwt = bearerMatch[1].trim();
+    if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(jwt)) {
+      return { authorized: false, status: 401, error: 'malformed_bearer_jwt' };
+    }
+    const supabaseUrl = String(env?.SUPABASE_URL || env?.SUPABASE_UPSTREAM_URL || env?.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+    const apikey =
+      env?.SUPABASE_SERVICE_ROLE_KEY ||
+      env?.SUPABASE_SECRET_KEY ||
+      env?.SUPABASE_ANON_KEY ||
+      env?.VITE_SUPABASE_ANON_KEY ||
+      env?.SUPABASE_PUBLISHABLE_KEY ||
+      '';
+    if (!supabaseUrl || !apikey) {
+      return { authorized: false, status: 503, error: 'auth_verification_unavailable' };
+    }
+    try {
+      const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
+        headers: { Authorization: `Bearer ${jwt}`, apikey },
+      });
+      if (!res.ok) {
+        return { authorized: false, status: 401, error: 'invalid_or_expired_jwt' };
+      }
+      const user = await res.json().catch(() => null);
+      const email = String(user?.email || '').trim().toLowerCase();
+      if (!user?.id || !email || EDGE_EXCLUDED_EMAILS.has(email)) {
+        return { authorized: false, status: 403, error: 'unauthorized_corporate_account' };
+      }
+      return {
+        authorized: true,
+        method: 'supabase_jwt',
+        email,
+        companyId: user.app_metadata?.company_id ? String(user.app_metadata.company_id) : null,
+        jkt: null,
+        accessToken: jwt,
+        user,
+      };
+    } catch {
+      return { authorized: false, status: 401, error: 'jwt_verification_failed' };
+    }
+  }
+
+  const secret = getEdgeSessionHmacSecret(env);
+  const candidateToken =
+    String(request.headers.get('X-KAS-Session-Token') || '').trim() ||
+    parseCookieHeader(request, KAS_EDGE_SESSION_COOKIE);
+  if (secret && candidateToken) {
+    const verified = await verifyEdgeSessionToken(secret, candidateToken);
+    if (verified) {
+      return {
+        authorized: true,
+        method: 'edge_session_cookie',
+        email: verified.email,
+        companyId: verified.companyId,
+        jkt: verified.jkt,
+        accessToken: '',
+      };
+    }
+  }
+
+  return { authorized: false, status: 401, error: 'unauthorized_kas_session' };
+}
+
+function edgeDeskQrFnvHashHex(input) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch;
+    h2 = Math.imul(h2, 2246822507);
+  }
+  return (
+    (h1 >>> 0).toString(16).toUpperCase().padStart(8, '0') +
+    (h2 >>> 0).toString(16).toUpperCase().padStart(8, '0')
+  );
+}
+
+function extractEdgeDeskQrPayload(rawInput) {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return '';
+  if (raw.toUpperCase().startsWith('KAS-DESK-QR|')) return raw;
+  try {
+    if (raw.startsWith('http://') || raw.startsWith('https://') || raw.includes('desk_qr=')) {
+      const parsed = raw.startsWith('http')
+        ? new URL(raw)
+        : new URL(raw.startsWith('/') ? `https://kas-erp.com${raw}` : `https://kas-erp.com/?${raw}`);
+      const q = parsed.searchParams.get('desk_qr');
+      if (q) return decodeURIComponent(q).trim();
+    }
+  } catch {
+    // ignore parse failure
+  }
+  return raw;
+}
+
+function computeEdgeRollingDesktopQrToken({ challengeId, challengeSecret, employeeKey, nowMs, slotOffset = 0 }) {
+  const windowMs = 15 * 1000;
+  const baseSlot = Math.floor(nowMs / windowMs);
+  const slot = baseSlot + (slotOffset || 0);
+  const elapsedInWindowSec = Math.floor((nowMs % windowMs) / 1000);
+  const secondsRemaining = Math.max(1, 15 - elapsedInWindowSec);
+
+  const empLower = String(employeeKey || '').toLowerCase();
+  const fullSig = edgeDeskQrFnvHashHex(
+    `KAS-DESK-ROLL|${challengeId}|${challengeSecret}|${empLower}|${slot}`
+  );
+  const signature = fullSig.slice(0, 10);
+  const unlockHex = edgeDeskQrFnvHashHex(
+    `KAS-POST-SCAN-UNLOCK|${challengeId}|${challengeSecret}|${empLower}|${slot}`
+  );
+  const postScanUnlockCode = String((parseInt(unlockHex.slice(0, 8), 16) % 900000) + 100000);
+  return { slot, secondsRemaining, signature, postScanUnlockCode };
+}
+
+const recentInIsolateDpopJtis = new Set();
+
+/**
+ * Verifies an RFC 9449 `DPoP` (`dpop+jwt`, `ES256` / `ECDSA P-256`) proof header,
+ * enforces HTTP method + URI path binding, ±120s timestamp window, and `jti` anti-replay.
+ */
+export async function verifyEdgeDpopProof({
+  dpopHeader,
+  method,
+  requestUrl,
+  expectedAccessToken = '',
+  kv = null,
+  nowEpochSeconds = Math.floor(Date.now() / 1000),
+}) {
+  const raw = String(dpopHeader || '').trim();
+  if (!raw) {
+    return { ok: false, status: 401, error: 'missing_dpop_proof' };
+  }
+  const parts = raw.split('.');
+  if (parts.length !== 3) {
+    return { ok: false, status: 401, error: 'malformed_dpop_jwt' };
+  }
+
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(new TextDecoder().decode(edgeBase64UrlToBytes(parts[0])));
+    payload = JSON.parse(new TextDecoder().decode(edgeBase64UrlToBytes(parts[1])));
+  } catch {
+    return { ok: false, status: 401, error: 'invalid_dpop_json' };
+  }
+
+  if (
+    header?.typ !== 'dpop+jwt' ||
+    header?.alg !== 'ES256' ||
+    header?.jwk?.kty !== 'EC' ||
+    header?.jwk?.crv !== 'P-256' ||
+    typeof header?.jwk?.x !== 'string' ||
+    typeof header?.jwk?.y !== 'string' ||
+    header?.jwk?.d
+  ) {
+    return { ok: false, status: 401, error: 'invalid_dpop_header_or_jwk' };
+  }
+
+  const expectedMethod = String(method || 'POST').toUpperCase();
+  if (String(payload?.htm || '').toUpperCase() !== expectedMethod) {
+    return { ok: false, status: 401, error: 'dpop_htm_mismatch' };
+  }
+
+  try {
+    const reqU = new URL(requestUrl, 'https://kas-erp.com');
+    const htuU = new URL(String(payload?.htu || ''), 'https://kas-erp.com');
+    if (htuU.pathname !== reqU.pathname) {
+      return { ok: false, status: 401, error: 'dpop_htu_mismatch' };
+    }
+  } catch {
+    return { ok: false, status: 401, error: 'invalid_dpop_htu' };
+  }
+
+  const iat = Number(payload?.iat);
+  if (!Number.isFinite(iat) || Math.abs(nowEpochSeconds - iat) > 120) {
+    return { ok: false, status: 401, error: 'dpop_iat_expired_or_skewed' };
+  }
+
+  const jti = typeof payload?.jti === 'string' ? payload.jti.trim() : '';
+  if (jti.length < 12 || jti.length > 128) {
+    return { ok: false, status: 401, error: 'invalid_dpop_jti' };
+  }
+
+  if (expectedAccessToken) {
+    const expectedAth = await edgeSha256Base64Url(expectedAccessToken);
+    if (payload?.ath !== expectedAth) {
+      return { ok: false, status: 401, error: 'dpop_ath_mismatch' };
+    }
+  }
+
+  let pubKey;
+  try {
+    pubKey = await crypto.subtle.importKey(
+      'jwk',
+      {
+        kty: 'EC',
+        crv: 'P-256',
+        x: header.jwk.x,
+        y: header.jwk.y,
+      },
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+  } catch {
+    return { ok: false, status: 401, error: 'invalid_ecdsa_public_key' };
+  }
+
+  const sigBytes = edgeBase64UrlToBytes(parts[2]);
+  const signingInputBytes = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+  const validSig = await crypto.subtle.verify(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    pubKey,
+    sigBytes,
+    signingInputBytes
+  );
+  if (!validSig) {
+    return { ok: false, status: 401, error: 'dpop_signature_invalid' };
+  }
+
+  // Anti-replay enforcement (in-isolate memory + Cloudflare KV)
+  if (recentInIsolateDpopJtis.has(jti)) {
+    return { ok: false, status: 401, error: 'dpop_replay_detected' };
+  }
+  if (kv && typeof kv.get === 'function') {
+    const seen = await kv.get(`dpop:jti:${jti}`).catch(() => null);
+    if (seen) {
+      return { ok: false, status: 401, error: 'dpop_replay_detected' };
+    }
+    if (typeof kv.put === 'function') {
+      await kv.put(`dpop:jti:${jti}`, '1', { expirationTtl: 300 }).catch(() => {});
+    }
+  }
+  if (recentInIsolateDpopJtis.size >= 512) {
+    const oldest = recentInIsolateDpopJtis.values().next().value;
+    if (oldest) recentInIsolateDpopJtis.delete(oldest);
+  }
+  recentInIsolateDpopJtis.add(jti);
+
+  const canonicalJwk = `{"crv":"P-256","kty":"EC","x":"${header.jwk.x}","y":"${header.jwk.y}"}`;
+  const jkt = await edgeSha256Base64Url(canonicalJwk);
+  return { ok: true, status: 200, jkt, jti, iat };
+}
+
+function normalizeBlindIndexInput(rawVal) {
+  return String(rawVal ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '');
+}
+
+async function importHkdfMasterKey(masterSecretStr) {
+  const enc = new TextEncoder();
+  const digest = await crypto.subtle.digest('SHA-256', enc.encode(masterSecretStr));
+  return crypto.subtle.importKey('raw', digest, 'HKDF', false, ['deriveKey']);
+}
+
+async function deriveTenantFieldAesKey(hkdfKey, tenantScope, fieldKey) {
+  const enc = new TextEncoder();
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: enc.encode('KAS-ERP-FIELD-VAULT-V2'),
+      info: enc.encode(`enc|${tenantScope}|${fieldKey}`),
+    },
+    hkdfKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function deriveTenantFieldBlindHmacKey(hkdfKey, tenantScope, fieldKey) {
+  const enc = new TextEncoder();
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: enc.encode('KAS-ERP-BLIND-INDEX-V2'),
+      info: enc.encode(`bidx|${tenantScope}|${fieldKey}`),
+    },
+    hkdfKey,
+    { name: 'HMAC', hash: 'SHA-256', length: 256 },
+    false,
+    ['sign']
+  );
+}
+
+/**
+ * Executes Edge Envelope Field Encryption (`HKDF-SHA256` + `AES-256-GCM`) and
+ * deterministic `HMAC-SHA256` Blind Indexing (`BIDX:<32hex>`) per tenant & field.
+ */
+export async function handleEdgeFieldVaultAction({
+  masterSecret,
+  action,
+  companyId,
+  fields,
+}) {
+  if (!masterSecret || String(masterSecret).trim().length < 16) {
+    return { ok: false, status: 503, error: 'field_vault_master_key_not_configured' };
+  }
+  const cleanCompany = String(companyId || 'SAF')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '');
+  if (!cleanCompany || cleanCompany.length > 24) {
+    return { ok: false, status: 400, error: 'invalid_company_id' };
+  }
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+    return { ok: false, status: 400, error: 'invalid_fields_map' };
+  }
+  const entries = Object.entries(fields);
+  if (entries.length === 0 || entries.length > 50) {
+    return { ok: false, status: 400, error: 'fields_count_out_of_bounds' };
+  }
+
+  const hkdfKey = await importHkdfMasterKey(String(masterSecret));
+  const enc = new TextEncoder();
+  const results = {};
+
+  if (action === 'protect') {
+    for (const [rawFieldName, rawVal] of entries) {
+      const fieldKey = String(rawFieldName).trim().toLowerCase().slice(0, 64);
+      const plainStr = String(rawVal ?? '');
+      if (plainStr.length > 16384) {
+        return { ok: false, status: 413, error: `field_too_large:${fieldKey}` };
+      }
+
+      const aesKey = await deriveTenantFieldAesKey(hkdfKey, cleanCompany, fieldKey);
+      const hmacKey = await deriveTenantFieldBlindHmacKey(hkdfKey, cleanCompany, fieldKey);
+
+      const iv = new Uint8Array(12);
+      crypto.getRandomValues(iv);
+      const aad = enc.encode(`kas-fv2|${cleanCompany}|${fieldKey}`);
+      const ctBuf = await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
+        aesKey,
+        enc.encode(plainStr)
+      );
+
+      const normalizedSearch = normalizeBlindIndexInput(plainStr);
+      const macBuf = await crypto.subtle.sign('HMAC', hmacKey, enc.encode(normalizedSearch));
+      const macHex = [...new Uint8Array(macBuf)]
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+        .slice(0, 32);
+
+      results[rawFieldName] = {
+        ciphertext: `KASV2:GCM:${cleanCompany}:${edgeBytesToBase64Url(iv)}:${edgeBytesToBase64Url(new Uint8Array(ctBuf))}`,
+        blindIndex: `BIDX:${macHex}`,
+      };
+    }
+    return { ok: true, status: 200, companyId: cleanCompany, results };
+  }
+
+  if (action === 'reveal') {
+    for (const [rawFieldName, rawCipher] of entries) {
+      const fieldKey = String(rawFieldName).trim().toLowerCase().slice(0, 64);
+      const cipherStr = String(rawCipher ?? '').trim();
+      if (!cipherStr.startsWith('KASV2:GCM:')) {
+        return { ok: false, status: 400, error: `invalid_ciphertext_prefix:${fieldKey}` };
+      }
+      const parts = cipherStr.split(':');
+      if (parts.length !== 5) {
+        return { ok: false, status: 400, error: `malformed_ciphertext:${fieldKey}` };
+      }
+      const [, , cipherTenant, ivB64Url, ctB64Url] = parts;
+      if (cipherTenant !== cleanCompany) {
+        return { ok: false, status: 403, error: `cross_tenant_decryption_denied:${fieldKey}` };
+      }
+
+      try {
+        const aesKey = await deriveTenantFieldAesKey(hkdfKey, cleanCompany, fieldKey);
+        const iv = edgeBase64UrlToBytes(ivB64Url);
+        const ct = edgeBase64UrlToBytes(ctB64Url);
+        const aad = enc.encode(`kas-fv2|${cleanCompany}|${fieldKey}`);
+        const ptBuf = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
+          aesKey,
+          ct
+        );
+        results[rawFieldName] = {
+          plaintext: new TextDecoder().decode(ptBuf),
+        };
+      } catch {
+        return { ok: false, status: 400, error: `decryption_or_auth_tag_failed:${fieldKey}` };
+      }
+    }
+    return { ok: true, status: 200, companyId: cleanCompany, results };
+  }
+
+  if (action === 'blind_index') {
+    for (const [rawFieldName, rawVal] of entries) {
+      const fieldKey = String(rawFieldName).trim().toLowerCase().slice(0, 64);
+      const hmacKey = await deriveTenantFieldBlindHmacKey(hkdfKey, cleanCompany, fieldKey);
+      const normalizedSearch = normalizeBlindIndexInput(rawVal);
+      const macBuf = await crypto.subtle.sign('HMAC', hmacKey, enc.encode(normalizedSearch));
+      const macHex = [...new Uint8Array(macBuf)]
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+        .slice(0, 32);
+      results[rawFieldName] = { blindIndex: `BIDX:${macHex}` };
+    }
+    return { ok: true, status: 200, companyId: cleanCompany, results };
+  }
+
+  return { ok: false, status: 400, error: 'unsupported_vault_action' };
 }
 
 export function sanitizeAiMessages(messages) {
@@ -363,22 +1003,31 @@ const STUDIO_VOICE_DIRS = {
   noura: { voiceId: '69afeaaf', dir: '/audio/noura' },
 };
 
-async function fetchStaticStudioClip(env, url, persona, text) {
+async function fetchStaticStudioClip(env, url, persona, text, rawText = '') {
   if (!env.ASSETS) return null;
   const candidates = [];
-  const exact = CORE_VOICE_CLIPS[persona]?.[text];
-  if (exact) candidates.push(exact);
+  const textVariants = [...new Set([rawText, text].map((t) => (typeof t === 'string' ? t.trim() : '')).filter(Boolean))];
+
+  for (const variant of textVariants) {
+    const exact = CORE_VOICE_CLIPS[persona]?.[variant];
+    if (exact) candidates.push(exact);
+  }
 
   const meta = STUDIO_VOICE_DIRS[persona];
   if (meta) {
-    for (const step of [16, 8, 6]) {
-      const hash = await sha1Hex(`${meta.voiceId}|${step}|${text}`);
-      candidates.push(`${meta.dir}/${hash}.mp3`);
-      candidates.push(`/audio/voicestudio-cache/${hash}.mp3`);
+    for (const variant of textVariants) {
+      for (const step of [16, 8, 6]) {
+        const hash = await sha1Hex(`${meta.voiceId}|${step}|${variant}`);
+        candidates.push(`${meta.dir}/${hash}.mp3`);
+        candidates.push(`/audio/voicestudio-cache/${hash}.mp3`);
+      }
     }
   }
 
+  const seenPaths = new Set();
   for (const assetPath of candidates) {
+    if (seenPaths.has(assetPath)) continue;
+    seenPaths.add(assetPath);
     try {
       const assetRes = await env.ASSETS.fetch(new Request(new URL(assetPath, url).toString()));
       if (assetRes.ok && (assetRes.headers.get('Content-Type') || '').includes('audio')) {
@@ -460,20 +1109,24 @@ async function handleVoiceTts(request, env, ctx, url) {
 
   const persona = body?.persona === 'faris' ? 'faris' : 'noura';
   const text = typeof body?.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
+  const rawText =
+    typeof body?.rawText === 'string'
+      ? body.rawText.replace(/\s+/g, ' ').trim().slice(0, AI_LIMITS.maxTtsChars)
+      : '';
   if (!text || text.length > AI_LIMITS.maxTtsChars) {
     return jsonResponse({ ok: false, error: 'invalid_text' }, 400, cors);
   }
 
   const audioHeaders = (engine) => ({
+    ...SECURITY_HEADERS,
     ...cors,
     'Content-Type': 'audio/mpeg',
     'Cache-Control': 'private, max-age=86400',
-    'X-Content-Type-Options': 'nosniff',
     'X-TTS-Engine': engine,
   });
 
   // Tier 1: pre-recorded Salim (salim_1) / Noura studio clips (core + 102 SHA-1 studio cache MP3s)
-  const studioStream = await fetchStaticStudioClip(env, url, persona, text);
+  const studioStream = await fetchStaticStudioClip(env, url, persona, text, rawText);
   if (studioStream) {
     return new Response(studioStream, { status: 200, headers: audioHeaders('studio-clip') });
   }
@@ -671,6 +1324,10 @@ export default {
 
     // 3. Live ADMS Punches Reader for ERP Frontend (/api/biometric-live-punches)
     if (path === '/api/biometric-live-punches' && request.method === 'GET') {
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+      }
       const sn = (url.searchParams.get('sn') || '').trim().toUpperCase();
       if (!env.EDGE_DB) {
         return jsonResponse({ ok: true, count: 0, rawAttlogText: '', punches: [] });
@@ -708,6 +1365,10 @@ export default {
 
     // 4. Queue Remote ADMS Command to ZKTeco UA760 (/api/biometric-adms-command)
     if (path === '/api/biometric-adms-command' && request.method === 'POST') {
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+      }
       if (!env.EDGE_DB) {
         return jsonResponse({ ok: false, error: 'EDGE_DB not bound' }, 503);
       }
@@ -739,6 +1400,10 @@ export default {
 
     // 5. Cloud Biometric Device Status Endpoint (/api/biometric-scan)
     if (path === '/api/biometric-scan' && request.method === 'POST') {
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+      }
       try {
         const body = await request.json().catch(() => ({}));
         const devices = Array.isArray(body?.devices) ? body.devices : [];
@@ -821,6 +1486,10 @@ export default {
 
     // 5b. Cloud Signage Network & Kiosk Relay Scanner (/api/signage-scan)
     if (path === '/api/signage-scan') {
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+      }
       try {
         let reqScreens = [];
         let companyCode = 'SAF';
@@ -893,19 +1562,24 @@ export default {
 
     // 6. Edge Transactional Email Gateway via Resend (/api/hr-send-email, /api/hr-email-send & /api/hr-mail-status)
     if ((path === '/api/hr-mail-status' || path === '/api/hr-email-send') && request.method === 'GET') {
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+      }
       const hasResend = Boolean(env.RESEND_API_KEY);
       return jsonResponse({
         ok: true,
         configured: hasResend,
         activeProvider: hasResend ? 'resend' : 'none',
         provider: hasResend ? 'resend' : 'none',
-        fromEmail: env.RESEND_FROM_EMAIL || 'HR@kas.sa',
+        fromEmail: 'HR@kas.sa',
         fromName: 'Reem Al-Sulaim - HR',
-        mandatoryCc: 'Khalid@kas.sa',
-        smtpHost: 'smtp.office365.com',
+        mandatoryCc: '',
+        optionalExecutiveCc: '',
+        smtpHost: '',
         smtpPort: 587,
         smtpSecure: false,
-        smtpUser: 'HR@kas.sa',
+        smtpUser: '',
         hasSmtpPassword: false,
         hasGraphCredentials: false,
         hasResendKey: hasResend,
@@ -915,19 +1589,31 @@ export default {
     }
 
     if ((path === '/api/hr-send-email' || path === '/api/hr-email-send') && request.method === 'POST') {
+      const reqOrigin = String(request.headers.get('Origin') || '').trim();
+      if (reqOrigin && !isAllowedAiOrigin(reqOrigin)) {
+        return jsonResponse({ ok: false, error: 'forbidden_origin' }, 403);
+      }
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse(
+          { ok: false, error: session.error, errorAr: 'يرجى تسجيل الدخول بحساب مؤسسي موثق لإرسال البريد.' },
+          session.status || 401
+        );
+      }
       try {
         const body = await request.json().catch(() => ({}));
         const hasResend = Boolean(env.RESEND_API_KEY);
         const gatewayStatus = {
           configured: hasResend,
           activeProvider: hasResend ? 'resend' : 'none',
-          fromEmail: env.RESEND_FROM_EMAIL || 'HR@kas.sa',
+          fromEmail: 'HR@kas.sa',
           fromName: 'Reem Al-Sulaim - HR',
-          mandatoryCc: 'Khalid@kas.sa',
-          smtpHost: 'smtp.office365.com',
+          mandatoryCc: '',
+          optionalExecutiveCc: '',
+          smtpHost: '',
           smtpPort: 587,
           smtpSecure: false,
-          smtpUser: 'HR@kas.sa',
+          smtpUser: '',
           hasSmtpPassword: false,
           hasGraphCredentials: false,
           hasResendKey: hasResend,
@@ -940,8 +1626,10 @@ export default {
         }
 
         if (body?.action === 'verify' || body?.action === 'configure') {
-          const runtimeKey = String(body?.config?.resendApiKey || env.RESEND_API_KEY || '').trim();
-          const okVerify = Boolean(runtimeKey);
+          if (!EDGE_ADMIN_EMAILS.has(session.email) && session.companyId !== 'all') {
+            return jsonResponse({ ok: false, error: 'admin_required' }, 403);
+          }
+          const okVerify = hasResend;
           return jsonResponse({
             ok: okVerify,
             provider: okVerify ? 'resend' : 'none',
@@ -957,29 +1645,90 @@ export default {
           });
         }
 
-        const toList = Array.isArray(body?.toEmails)
-          ? body.toEmails
-          : Array.isArray(body?.to)
-            ? body.to
-            : body?.to
-              ? [String(body.to)]
-              : body?.recipientEmail
-                ? [String(body.recipientEmail)]
-                : [];
-        const ccList = Array.isArray(body?.ccEmails)
-          ? body.ccEmails
-          : Array.isArray(body?.cc)
-            ? body.cc
-            : undefined;
-        const subject = String(body?.subject || 'إشعار رسمي — مجموعة خالد السليم القابضة');
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        const sanitizeEmailList = (arr, cap) =>
+          (Array.isArray(arr) ? arr : [])
+            .map((e) => String(e || '').trim().replace(/[\r\n]/g, ''))
+            .filter((e) => emailRegex.test(e) && !EDGE_EXCLUDED_EMAILS.has(e.toLowerCase()))
+            .slice(0, cap);
+
+        const toList = sanitizeEmailList(
+          Array.isArray(body?.toEmails)
+            ? body.toEmails
+            : Array.isArray(body?.to)
+              ? body.to
+              : body?.to
+                ? [body.to]
+                : body?.recipientEmail
+                  ? [body.recipientEmail]
+                  : [],
+          50
+        );
+        const ccList = sanitizeEmailList(
+          Array.isArray(body?.ccEmails)
+            ? body.ccEmails
+            : Array.isArray(body?.cc)
+              ? body.cc
+              : [],
+          20
+        );
+        const subject = String(body?.subject || 'إشعار رسمي — مجموعة خالد السليم القابضة')
+          .replace(/[\r\n]/g, ' ')
+          .slice(0, 300);
         const rawHtml = String(
           body?.htmlBody ||
             body?.cidHtmlBody ||
             body?.html ||
             `<pre dir="rtl">${body?.plainTextBody || body?.text || body?.bodyText || ''}</pre>`
         );
-        const html = rawHtml.replace(/cid:kas-group-logo@kas\.sa/gi, `${url.origin}/logo.png`);
-        const fromAddr = env.RESEND_FROM_EMAIL || 'KAS Holding HR <HR@kas-erp.com>';
+        const html = rawHtml.replace(
+          /cid:kas-group-logo@kas\.sa/gi,
+          `${url.origin}/logos/khalid-alsulaim-trading-group.png`
+        );
+
+        const requestedSenderEmail = String(body?.senderEmail || body?.replyTo || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[\r\n]/g, '');
+        if (requestedSenderEmail) {
+          const isSelf = requestedSenderEmail === session.email;
+          const isAllowedSharedAlias =
+            session.email.endsWith('@kas.sa') &&
+            EDGE_SHARED_CORPORATE_SENDERS.has(requestedSenderEmail);
+          const isPrivilegedAdmin = EDGE_ADMIN_EMAILS.has(session.email) && requestedSenderEmail.endsWith('@kas.sa');
+          if (!isSelf && !isAllowedSharedAlias && !isPrivilegedAdmin) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: 'sender_email_policy_denied',
+                errorAr: 'رفض أمني: يجب أن يطابق عنوان المرسل هوية الحساب الموثق أو البريد المؤسسي المصرح به.',
+              },
+              403
+            );
+          }
+        }
+
+        const effectiveSenderEmail = requestedSenderEmail || session.email || 'HR@kas-erp.com';
+        const requestedSenderName = String(body?.senderName || '')
+          .replace(/[<>"\r\n]/g, '')
+          .trim()
+          .slice(0, 120);
+        const senderLocalPart = effectiveSenderEmail
+          .split('@')[0]
+          .replace(/[^a-zA-Z0-9._+-]/g, '')
+          .toLowerCase();
+        const verifiedSenderAddr = senderLocalPart
+          ? `${senderLocalPart}@kas-erp.com`
+          : 'HR@kas-erp.com';
+        const fromAddr = senderLocalPart
+          ? `${requestedSenderName || 'KAS Holding Group'} <${verifiedSenderAddr}>`
+          : env.RESEND_FROM_EMAIL || 'KAS Holding HR <HR@kas-erp.com>';
+
+        const replyToSet = new Set([verifiedSenderAddr]);
+        if (effectiveSenderEmail && emailRegex.test(effectiveSenderEmail)) {
+          replyToSet.add(effectiveSenderEmail);
+        }
+        const replyToList = [...replyToSet];
 
         if (toList.length === 0) {
           return jsonResponse({ ok: false, error: 'Missing recipient email', errorAr: 'عنوان البريد الإلكتروني للمستلم مطلوب.' }, 400);
@@ -989,20 +1738,24 @@ export default {
           return jsonResponse(
             {
               ok: false,
+              fallbackToDraft: true,
               code: 'MAIL_GATEWAY_NOT_CONFIGURED',
               errorAr: 'بوابة الإرسال السحابي المباشر في وضع الاستعداد؛ سيتم فتح المسودة الرسمية الجاهزة.',
             },
-            428
+            200
           );
         }
 
         const resendAttachments = Array.isArray(body?.attachments)
           ? body.attachments
-              .filter((att) => att && att.filename && att.base64Content)
-              .map((att) => ({
-                filename: String(att.filename),
-                content: String(att.base64Content),
-              }))
+              .map((att) => {
+                const fname = att?.filename || att?.fileName;
+                const b64 = att?.base64Content || att?.content;
+                return fname && b64
+                  ? { filename: String(fname), content: String(b64) }
+                  : null;
+              })
+              .filter(Boolean)
           : undefined;
 
         const resendResp = await fetch('https://api.resend.com/emails', {
@@ -1013,8 +1766,9 @@ export default {
           },
           body: JSON.stringify({
             from: fromAddr,
+            reply_to: replyToList,
             to: toList,
-            cc: ccList,
+            cc: ccList && ccList.length > 0 ? ccList : undefined,
             subject,
             html,
             text: body?.plainTextBody ? String(body.plainTextBody) : undefined,
@@ -1052,11 +1806,12 @@ export default {
           return jsonResponse(
             {
               ok: false,
+              fallbackToDraft: true,
               code: 'MAIL_GATEWAY_NOT_CONFIGURED',
               status: providerStatus,
               errorAr: resendJson?.message || 'تعذر الإرسال عبر بوابة السحابة؛ سيتم التوجيه إلى المسودة المباشرة.',
             },
-            428
+            200
           );
         }
 
@@ -1088,8 +1843,8 @@ export default {
       }
     }
 
-    // 7b. Live Cloudflare Edge Security & Telemetry Context (/api/edge-context)
-    if (path === '/api/edge-context' && request.method === 'GET') {
+    // 7b. Live Cloudflare Edge Security & Device IP/Browser Telemetry (/api/edge-context & /api/device-telemetry)
+    if ((path === '/api/edge-context' || path === '/api/device-telemetry') && request.method === 'GET') {
       const host = url.hostname.toLowerCase();
       const isStaging =
         host === 'staging.kas-erp.com' ||
@@ -1097,30 +1852,181 @@ export default {
         host.endsWith('.workers.dev');
       const zeroTrustEmail =
         request.headers.get('Cf-Access-Authenticated-User-Email') || null;
+      const rawForwarded = (request.headers.get('X-Forwarded-For') || '')
+        .split(',')[0]
+        .trim();
+      const clientIp =
+        (request.headers.get('CF-Connecting-IP') || '').trim() ||
+        (request.headers.get('True-Client-IP') || '').trim() ||
+        rawForwarded ||
+        (request.headers.get('X-Real-IP') || '').trim() ||
+        '0.0.0.0';
+      const ipVersion = clientIp.includes(':') ? 'IPv6' : 'IPv4';
+      const userAgent = request.headers.get('User-Agent') || '';
+
       return jsonResponse({
         ok: true,
         provider: 'cloudflare-pages-pro',
         domain: host,
         environment: isStaging ? 'staging' : 'production',
         timestamp: new Date().toISOString(),
+        clientIp,
+        ipVersion,
+        userAgent,
+        clientHints: {
+          secChUa: request.headers.get('Sec-CH-UA') || null,
+          secChUaPlatform: request.headers.get('Sec-CH-UA-Platform') || null,
+          secChUaMobile: request.headers.get('Sec-CH-UA-Mobile') || null,
+        },
         network: {
+          clientIp,
+          ipVersion,
           colo: cf.colo || 'EDGE',
           country: cf.country || 'SA',
           city: cf.city || null,
+          region: cf.region || null,
+          timezone: cf.timezone || null,
           httpProtocol: cf.httpProtocol || 'HTTP/3',
           tlsVersion: cf.tlsVersion || 'TLSv1.3',
           tlsCipher: cf.tlsCipher || null,
           asn: cf.asn || null,
+          asOrganization: cf.asOrganization || null,
         },
         security: {
           zeroTrustActive: Boolean(zeroTrustEmail),
           zeroTrustUser: zeroTrustEmail,
           turnstileEnforced: Boolean(env.TURNSTILE_SECRET_KEY),
-          supabaseProxyReady: Boolean(env.SUPABASE_UPSTREAM_URL || env.VITE_SUPABASE_URL),
+          supabaseProxyReady: Boolean(env.SUPABASE_URL || env.SUPABASE_UPSTREAM_URL || env.VITE_SUPABASE_URL),
           wafManaged: true,
           hstsPreload: true,
+          postQuantumTls: true,
+          dpopBoundSessions: true,
+          edgeFieldVaultReady: Boolean(env.ERP_FIELD_MASTER_KEY),
         },
       });
+    }
+
+    // 7b-crypto. Next-Gen Cryptography Gateway (/api/crypto/verify-dpop & /api/crypto/field-vault)
+    if (path === '/api/crypto/verify-dpop' || path === '/api/crypto/field-vault') {
+      const reqOrigin = String(request.headers.get('Origin') || '').trim();
+      const isSameOriginFetch =
+        String(request.headers.get('Sec-Fetch-Site') || '').toLowerCase() === 'same-origin';
+      if (reqOrigin ? !isAllowedAiOrigin(reqOrigin) : !isSameOriginFetch && !request.headers.get('Authorization')) {
+        return jsonResponse({ ok: false, error: 'origin_not_allowed' }, 403);
+      }
+      const corsOrigin = reqOrigin && isAllowedAiOrigin(reqOrigin) ? reqOrigin : url.origin;
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: cryptoCorsHeaders(corsOrigin) });
+      }
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, cryptoCorsHeaders(corsOrigin));
+      }
+
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse(
+          { ok: false, error: session.error || 'unauthorized' },
+          session.status || 401,
+          cryptoCorsHeaders(corsOrigin)
+        );
+      }
+
+      const dpopCheck = await verifyEdgeDpopProof({
+        dpopHeader: request.headers.get('DPoP') || '',
+        method: request.method,
+        requestUrl: url.toString(),
+        expectedAccessToken: session.accessToken || '',
+        kv: env.EDGE_KV,
+      });
+      if (!dpopCheck.ok) {
+        return jsonResponse(
+          { ok: false, error: dpopCheck.error },
+          dpopCheck.status || 401,
+          cryptoCorsHeaders(corsOrigin)
+        );
+      }
+
+      if (session.jkt && session.jkt !== dpopCheck.jkt) {
+        return jsonResponse(
+          { ok: false, error: 'dpop_session_jkt_mismatch' },
+          401,
+          cryptoCorsHeaders(corsOrigin)
+        );
+      }
+
+      if (path === '/api/crypto/verify-dpop') {
+        if (env.EDGE_KV && session.email) {
+          await env.EDGE_KV.put(`dpop:enrolled:${session.email}`, dpopCheck.jkt, {
+            expirationTtl: 60 * 60 * 24 * 30,
+          }).catch(() => {});
+        }
+        return jsonResponse(
+          {
+            ok: true,
+            verified: true,
+            algorithm: 'ES256',
+            jkt: dpopCheck.jkt,
+            jti: dpopCheck.jti,
+            replayProtected: Boolean(env.EDGE_KV),
+          },
+          200,
+          cryptoCorsHeaders(corsOrigin)
+        );
+      }
+
+      if (!session.accessToken && env.EDGE_KV && session.email) {
+        const enrolledJkt = await env.EDGE_KV.get(`dpop:enrolled:${session.email}`).catch(() => null);
+        if (enrolledJkt && enrolledJkt !== dpopCheck.jkt) {
+          return jsonResponse(
+            { ok: false, error: 'unrecognized_device_dpop_jkt' },
+            401,
+            cryptoCorsHeaders(corsOrigin)
+          );
+        }
+      }
+
+      try {
+        const body = await request.json().catch(() => ({}));
+        const requestedCompany = String(body?.companyId || 'SAF')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9_-]/g, '');
+        if (
+          session.companyId &&
+          session.companyId.toLowerCase() !== 'all' &&
+          requestedCompany !== session.companyId.toUpperCase()
+        ) {
+          return jsonResponse(
+            { ok: false, error: 'cross_tenant_vault_access_denied' },
+            403,
+            cryptoCorsHeaders(corsOrigin)
+          );
+        }
+        const isLocalHost =
+          (url.hostname === 'localhost' || url.hostname === '127.0.0.1') &&
+          env.ENVIRONMENT !== 'production';
+        const masterSecret =
+          env.ERP_FIELD_MASTER_KEY ||
+          (isLocalHost ? 'kas-dev-local-only-ephemeral-vault-seed-2026' : '');
+        const vaultOut = await handleEdgeFieldVaultAction({
+          masterSecret,
+          action: body?.action,
+          companyId: body?.companyId,
+          fields: body?.fields,
+        });
+        const { status, ...respBody } = vaultOut;
+        return jsonResponse(
+          { ...respBody, dpopJkt: dpopCheck.jkt },
+          status || 200,
+          cryptoCorsHeaders(corsOrigin)
+        );
+      } catch (err) {
+        return jsonResponse(
+          { ok: false, error: err instanceof Error ? err.message : 'vault_error' },
+          500,
+          cryptoCorsHeaders(corsOrigin)
+        );
+      }
     }
 
     // 7c. Cloudflare Turnstile Server-Side Edge Verification (/api/turnstile-verify)
@@ -1249,8 +2155,433 @@ export default {
       return handleAiChat(request, env, ctx);
     }
 
+    // 7f-office-scene. Wide-Angle Office Environment & Monitor Scene AI Verifier (/api/hr-verify-office-scene)
+    if (path === '/api/hr-verify-office-scene' && request.method === 'POST') {
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+      }
+      try {
+        const body = await request.json().catch(() => ({}));
+        const imageDataUrl = typeof body?.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+        const checkMode = body?.mode === 'PHONE_SCANNING_MONITOR' ? 'PHONE_SCANNING_MONITOR' : 'EMPLOYEE_WIDE';
+
+        if (!imageDataUrl.startsWith('data:image/') || imageDataUrl.length > 6 * 1024 * 1024) {
+          return jsonResponse({ ok: false, error: 'invalid_image' }, 400);
+        }
+
+        if (!env.AI || typeof env.AI.run !== 'function') {
+          return jsonResponse({
+            ok: true,
+            aiEvaluated: false,
+            isOfficeEnvironment: true,
+            environmentType: 'OFFICE',
+            personVisible: true,
+            monitorVisible: checkMode === 'PHONE_SCANNING_MONITOR',
+            confidence: 80,
+            detectedObjectsAr: checkMode === 'PHONE_SCANNING_MONITOR'
+              ? ['شاشة كمبيوتر مكتبي', 'مكتب عمل']
+              : ['مكتب عمل', 'بيئة عمل داخلية'],
+            verdictAr: 'تم توثيق لقطة الكاميرا العريضة بنجاح',
+          });
+        }
+
+        const scenePrompt =
+          checkMode === 'PHONE_SCANNING_MONITOR'
+            ? [
+                'افحص هذه الصورة الملتقطة بكاميرا هاتف موظف أثناء مسح باركود الحضور من شاشة كمبيوتر الشركة المكتبي.',
+                'تحقق مما إذا كانت الصورة تُظهر شاشة كمبيوتر حقيقية أو سطح مكتب/أثاث مكتبي، وليست غرفة نوم أو سرير سكن.',
+                'أعد النتيجة بصيغة JSON فقط بدون أي نص إضافي:',
+                '{"isOfficeEnvironment":true,"environmentType":"OFFICE","personVisible":false,"monitorVisible":true,"confidence":90,"detectedObjectsAr":["شاشة كمبيوتر","مكتب عمل"],"verdictAr":"تم التحقق من وجود شاشة كمبيوتر الشركة وبيئة المكتب"}',
+                'إذا ظهر سرير نوم أو وسائد أو غرفة نوم منزلية اجعل isOfficeEnvironment=false و environmentType="RESIDENTIAL_BEDROOM".',
+              ].join('\n')
+            : [
+                'افحص هذه اللقطة العريضة من كاميرا الحضور والانصراف في شركة (حيث يوجد سكن للموظفين في نفس المبنى).',
+                'تحقق من أمرين: (1) وجود الشخص، (2) هل الخلفية بيئة مكتبية حقيقية (مكتب، كرسي مكتبي دوار، شاشة كمبيوتر، ملفات، قواطع مكتبية، إضاءة مكتب) أم غرفة سكن/نوم (سرير، فراش، وسادة، كنب منزلي، غرفة نوم)؟',
+                'أعد النتيجة بصيغة JSON فقط بدون أي نص إضافي:',
+                '{"isOfficeEnvironment":true,"environmentType":"OFFICE","personVisible":true,"monitorVisible":false,"confidence":92,"detectedObjectsAr":["مكتب عمل","كرسي مكتبي"],"verdictAr":"بيئة مكتبية معتمدة — تم رصد عناصر مكتبية في الخلفية"}',
+                'قيم environmentType المسموحة: "OFFICE" أو "RESIDENTIAL_BEDROOM" أو "UNCLEAR". إذا كانت غرفة نوم أو سرير واضح اجعل isOfficeEnvironment=false.',
+              ].join('\n');
+
+        let rawContent = '';
+        try {
+          const scoutRes = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: scenePrompt },
+                  { type: 'image_url', image_url: { url: imageDataUrl } },
+                ],
+              },
+            ],
+            temperature: 0.1,
+            max_tokens: 350,
+          });
+          rawContent =
+            scoutRes?.response ||
+            scoutRes?.choices?.[0]?.message?.content ||
+            '';
+        } catch {
+          // fallback to llama-3.2-11b-vision-instruct
+          const commaIdx = imageDataUrl.indexOf(',');
+          if (commaIdx > 0) {
+            const binary = atob(imageDataUrl.slice(commaIdx + 1));
+            const bytes = new Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+            const vRes = await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', {
+              prompt: scenePrompt,
+              image: bytes,
+              max_tokens: 350,
+            });
+            rawContent = vRes?.response || vRes?.description || '';
+          }
+        }
+
+        const jsonMatch = String(rawContent || '').match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          const envType =
+            parsed?.environmentType === 'RESIDENTIAL_BEDROOM'
+              ? 'RESIDENTIAL_BEDROOM'
+              : parsed?.environmentType === 'OFFICE'
+                ? 'OFFICE'
+                : 'UNCLEAR';
+          const isOffice =
+            envType === 'RESIDENTIAL_BEDROOM'
+              ? false
+              : Boolean(parsed?.isOfficeEnvironment ?? true);
+          return jsonResponse({
+            ok: true,
+            aiEvaluated: true,
+            isOfficeEnvironment: isOffice,
+            environmentType: envType,
+            personVisible: Boolean(parsed?.personVisible ?? true),
+            monitorVisible: Boolean(parsed?.monitorVisible),
+            confidence: Number(parsed?.confidence || 85),
+            detectedObjectsAr: Array.isArray(parsed?.detectedObjectsAr)
+              ? parsed.detectedObjectsAr.slice(0, 6).map(String)
+              : [],
+            verdictAr: String(
+              parsed?.verdictAr ||
+                (isOffice
+                  ? 'بيئة مكتبية معتمدة — تم التحقق من خلفية المكتب'
+                  : 'تنبيه: الخلفية تبدو غرفة سكن وليست مكتب عمل')
+            ),
+          });
+        }
+
+        return jsonResponse({
+          ok: true,
+          aiEvaluated: false,
+          isOfficeEnvironment: true,
+          environmentType: 'UNCLEAR',
+          personVisible: true,
+          monitorVisible: false,
+          confidence: 70,
+          detectedObjectsAr: ['توثيق كاميرا عريضة'],
+          verdictAr: 'تم التقاط وتوثيق إطار الكاميرا العريضة للمراجعة',
+        });
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err) }, 500);
+      }
+    }
+
+    // 7f-vision. HR Candidate Sheet & CV Image Vision Extractor (/api/hr-extract-candidates-vision)
+    if (path === '/api/hr-extract-candidates-vision' && request.method === 'POST') {
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+      }
+      try {
+        const body = await request.json().catch(() => ({}));
+        const imageDataUrl = typeof body?.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+        if (!imageDataUrl.startsWith('data:image/') || imageDataUrl.length > 7 * 1024 * 1024) {
+          return jsonResponse({ ok: false, error: 'invalid_image' }, 400);
+        }
+        if (!env.AI || typeof env.AI.run !== 'function') {
+          return jsonResponse({ ok: false, error: 'ai_not_configured' }, 503);
+        }
+        const visionPrompt = [
+          'استخرج جميع بيانات المرشحين أو المتقدمين أو الأسماء الموجودة في هذه الصورة بدقة كاملة (سواء كانت جدول أسماء، لقطة شاشة، أو سيرة ذاتية فردية).',
+          'أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي على الشكل التالي:',
+          '{"candidates":[{"candidateName":"","phone":"","email":"","jobTitle":"","department":"","nationality":"","nationalId":"","notes":""}]}',
+        ].join('\n');
+
+        try {
+          const scoutRes = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: visionPrompt },
+                  { type: 'image_url', image_url: { url: imageDataUrl } },
+                ],
+              },
+            ],
+            temperature: 0.1,
+            max_tokens: 1400,
+          });
+          const text =
+            scoutRes?.response ||
+            scoutRes?.choices?.[0]?.message?.content ||
+            '';
+          if (typeof text === 'string' && text.trim()) {
+            return jsonResponse({ ok: true, content: text.trim(), model: 'cloudflare-ai:llama-4-scout' });
+          }
+        } catch {
+          // fallback to llama-3.2-11b-vision-instruct
+        }
+
+        const commaIdx = imageDataUrl.indexOf(',');
+        if (commaIdx > 0) {
+          const binary = atob(imageDataUrl.slice(commaIdx + 1));
+          const bytes = new Array(binary.length);
+          for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+          const vRes = await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', {
+            prompt: visionPrompt,
+            image: bytes,
+            max_tokens: 1200,
+          });
+          const vText = vRes?.response || vRes?.description || '';
+          if (typeof vText === 'string' && vText.trim()) {
+            return jsonResponse({ ok: true, content: vText.trim(), model: 'cloudflare-ai:llama-3.2-vision' });
+          }
+        }
+        return jsonResponse({ ok: false, error: 'vision_empty' }, 502);
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err) }, 500);
+      }
+    }
+
+    // 7f-desk-qr. Server-Side Desktop-to-Phone Rolling QR Bridge (/api/desk-qr/verify-scan & /api/desk-qr/confirm)
+    // Allows phone camera landing pages to verify & confirm rolling 15-second QR challenges via service_role
+    // even when Supabase public `anon` RLS is locked down.
+    if (path === '/api/desk-qr/verify-scan' || path === '/api/desk-qr/confirm') {
+      const reqOrigin = String(request.headers.get('Origin') || '').trim();
+      if (reqOrigin && !isAllowedAiOrigin(reqOrigin)) {
+        return jsonResponse({ ok: false, error: 'forbidden_origin' }, 403);
+      }
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: cryptoCorsHeaders(resolveAllowedCorsOrigin(request, url)) });
+      }
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405);
+      }
+
+      const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+      const minute = Math.floor(Date.now() / 60000);
+      const ipHash = (await sha256Hex(`deskqr|${ip}`)).slice(0, 24);
+      const allowed = await bumpCounter(env, `rl:deskqr:${ipHash}:${minute}`, 1, 30, 120);
+      if (!allowed) {
+        return jsonResponse(
+          { ok: false, error: 'rate_limited', reasonAr: 'محاولات متعددة — يرجى الانتظار دقيقة.' },
+          429
+        );
+      }
+
+      const supabaseUrl = String(env.SUPABASE_URL || env.SUPABASE_UPSTREAM_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+      const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || '';
+      if (!supabaseUrl || !serviceKey) {
+        return jsonResponse(
+          { ok: false, error: 'desk_qr_bridge_unconfigured', reasonAr: 'خدمة التحقق السحابية غير مهيأة.' },
+          503
+        );
+      }
+
+      const body = await request.json().catch(() => ({}));
+      const nowMs = Date.now();
+
+      if (path === '/api/desk-qr/verify-scan') {
+        const rawInput = body?.qrPayload || body?.deskQr || body?.rawQrOrUrl || '';
+        const payload = extractEdgeDeskQrPayload(rawInput);
+        if (!payload.toUpperCase().startsWith('KAS-DESK-QR|')) {
+          return jsonResponse(
+            { ok: false, reasonAr: 'صيغة الباركود الممسوح غير صالحة لفتح كمبيوتر الشركة.' },
+            400
+          );
+        }
+        const parts = payload.split('|');
+        const cId = String(parts[2] || '').trim();
+        const qrEmpKey = String(parts[3] || '').trim().toLowerCase();
+        const scannedSlot = Number(parts[4] || 0);
+        const scannedSig = String(parts[5] || '').trim().toUpperCase();
+        if (!cId || !scannedSig) {
+          return jsonResponse(
+            { ok: false, reasonAr: 'بيانات الباركود غير مكتملة.' },
+            400
+          );
+        }
+
+        const qResp = await fetch(
+          `${supabaseUrl}/rest/v1/hr_desktop_qr_attendance_challenges?id=eq.${encodeURIComponent(cId)}&select=*&limit=1`,
+          { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+        );
+        if (!qResp.ok) {
+          return jsonResponse({ ok: false, reasonAr: 'تعذر التحقق من جلسة الباركود على الخادم.' }, 502);
+        }
+        const rows = await qResp.json().catch(() => []);
+        const target = Array.isArray(rows) && rows[0] ? rows[0] : null;
+        if (!target) {
+          return jsonResponse(
+            {
+              ok: false,
+              reasonAr: 'لم يتم العثور على جلسة باركود نشطة على كمبيوتر المكتب لهذا الرمز — حدّث الباركود على الكمبيوتر.',
+            },
+            404
+          );
+        }
+        if (qrEmpKey && String(target.employee_key || '').toLowerCase() !== qrEmpKey) {
+          return jsonResponse(
+            { ok: false, reasonAr: 'رفض أمني: رمز الموظف في الباركود غير متطابق مع الجلسة النشطة.' },
+            403
+          );
+        }
+        if (new Date(target.expires_at).getTime() < nowMs || target.status === 'EXPIRED') {
+          return jsonResponse(
+            {
+              ok: false,
+              reasonAr: 'انتهت صلاحية جلسة الباركود على الكمبيوتر — اضغط تجديد الجلسة على الكمبيوتر وامسح مجدداً.',
+            },
+            410
+          );
+        }
+
+        const matchedSlot = [0, -1, 1, -2, 2].some((offset) => {
+          const expected = computeEdgeRollingDesktopQrToken({
+            challengeId: target.id,
+            challengeSecret: target.challenge_secret,
+            employeeKey: target.employee_key,
+            nowMs,
+            slotOffset: offset,
+          });
+          return expected.slot === scannedSlot && expected.signature === scannedSig;
+        });
+        if (!matchedSlot) {
+          return jsonResponse(
+            {
+              ok: false,
+              reasonAr: 'انتهت نافذة هذا الباركود (15 ثانية) — وجّه كاميرا الهاتف نحو الباركود الحالي على الشاشة.',
+            },
+            403
+          );
+        }
+
+        const currentTok = computeEdgeRollingDesktopQrToken({
+          challengeId: target.id,
+          challengeSecret: target.challenge_secret,
+          employeeKey: target.employee_key,
+          nowMs,
+        });
+        return jsonResponse({
+          ok: true,
+          challenge: target,
+          postScanUnlockCode: currentTok.postScanUnlockCode,
+          secondsRemaining: currentTok.secondsRemaining,
+        });
+      }
+
+      // POST /api/desk-qr/confirm
+      const challengeId = String(body?.challengeId || '').trim();
+      const proofQr = extractEdgeDeskQrPayload(body?.qrPayload || '');
+      const proofSecret = String(body?.challengeSecret || '').trim();
+      if (!challengeId) {
+        return jsonResponse({ ok: false, reasonAr: 'معرّف جلسة الباركود مفقود.' }, 400);
+      }
+
+      const qResp = await fetch(
+        `${supabaseUrl}/rest/v1/hr_desktop_qr_attendance_challenges?id=eq.${encodeURIComponent(challengeId)}&select=*&limit=1`,
+        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+      );
+      if (!qResp.ok) {
+        return jsonResponse({ ok: false, reasonAr: 'تعذر الوصول لجلسة الباركود.' }, 502);
+      }
+      const rows = await qResp.json().catch(() => []);
+      const target = Array.isArray(rows) && rows[0] ? rows[0] : null;
+      if (!target) {
+        return jsonResponse({ ok: false, reasonAr: 'جلسة الباركود غير موجودة.' }, 404);
+      }
+      if (new Date(target.expires_at).getTime() < nowMs || target.status === 'EXPIRED') {
+        return jsonResponse({ ok: false, reasonAr: 'انتهت صلاحية جلسة الباركود.' }, 410);
+      }
+
+      let proofValid = false;
+      if (proofSecret && timingSafeStrEqual(proofSecret, String(target.challenge_secret || ''))) {
+        proofValid = true;
+      } else if (proofQr.toUpperCase().startsWith('KAS-DESK-QR|')) {
+        const parts = proofQr.split('|');
+        const scannedSlot = Number(parts[4] || 0);
+        const scannedSig = String(parts[5] || '').trim().toUpperCase();
+        proofValid = [0, -1, 1, -2, 2].some((offset) => {
+          const expected = computeEdgeRollingDesktopQrToken({
+            challengeId: target.id,
+            challengeSecret: target.challenge_secret,
+            employeeKey: target.employee_key,
+            nowMs,
+            slotOffset: offset,
+          });
+          return expected.slot === scannedSlot && expected.signature === scannedSig;
+        });
+      }
+      if (!proofValid) {
+        return jsonResponse({ ok: false, reasonAr: 'رفض أمني: إثبات الجلسة غير صالح لتأكيد المسح.' }, 403);
+      }
+
+      const authoritativePhoneIp =
+        (request.headers.get('CF-Connecting-IP') || '').trim() ||
+        String(body?.phoneIp || '').trim() ||
+        '0.0.0.0';
+      const snapDataUrl =
+        typeof body?.snapshotDataUrl === 'string' &&
+        body.snapshotDataUrl.startsWith('data:image/') &&
+        body.snapshotDataUrl.length <= 180_000
+          ? body.snapshotDataUrl
+          : undefined;
+      const patch = {
+        status: 'VERIFIED',
+        verified_at: new Date(nowMs).toISOString(),
+        phone_ip: authoritativePhoneIp,
+        phone_device_info: String(body?.phoneDeviceInfo || '').slice(0, 180) || null,
+        phone_fingerprint: String(body?.phoneFingerprint || '').slice(0, 120) || null,
+        office_snapshot_hash: String(body?.officeSnapshotHash || 'PHONE-QR-DIRECT-SCAN').slice(0, 128),
+        ...(snapDataUrl ? { office_snapshot_data_url: snapDataUrl } : {}),
+        office_scene_verdict_ar:
+          String(body?.officeSceneVerdictAr || 'تم مسح باركود كمبيوتر الشركة من كاميرا الهاتف بنجاح').slice(0, 240),
+        office_scene_objects: Array.isArray(body?.officeSceneObjects)
+          ? body.officeSceneObjects.slice(0, 8).map(String)
+          : ['مسح QR من الهاتف', 'كود دخول معتمد'],
+      };
+
+      const patchResp = await fetch(
+        `${supabaseUrl}/rest/v1/hr_desktop_qr_attendance_challenges?id=eq.${encodeURIComponent(challengeId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify(patch),
+        }
+      );
+      if (!patchResp.ok) {
+        return jsonResponse({ ok: false, reasonAr: 'تعذر تحديث حالة جلسة الباركود على الخادم.' }, 502);
+      }
+      return jsonResponse({
+        ok: true,
+        challenge: { ...target, ...patch },
+      });
+    }
+
     // 7h. Marketing Group Websites & EveryApp-Style Modular Gateway (/api/marketing-sites/*)
     if (path.startsWith('/api/marketing-sites/')) {
+      if (path === '/api/marketing-sites/seo-audit' && request.method === 'POST') {
+        const session = await requireAuthorizedKasSession(request, env);
+        if (!session.authorized) {
+          return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+        }
+      }
       // eslint-disable-next-line no-undef
       if (typeof handleMarketingSitesGateway !== 'function') {
         return jsonResponse({ ok: false, error: 'Marketing sites gateway not bundled' }, 503);
@@ -1262,14 +2593,19 @@ export default {
         method: request.method,
         pathname: path,
         origin: url.origin,
+        requestOrigin: request.headers.get('Origin') || '',
         body: parsedBody,
         country: cf.country || 'SA',
         supabaseUrl: env.SUPABASE_URL || env.VITE_SUPABASE_URL,
         serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY,
         assetsFetcher: env.ASSETS,
       });
-      if (out.rawBody !== undefined) {
-        return new Response(out.rawBody, { status: out.status, headers: out.headers || {} });
+      const isNullBody = [101, 204, 205, 304].includes(out.status);
+      if (out.rawBody !== undefined || isNullBody) {
+        return new Response(isNullBody ? null : out.rawBody, {
+          status: out.status,
+          headers: { ...SECURITY_HEADERS, ...(out.headers || {}) },
+        });
       }
       return jsonResponse(out.jsonBody || {}, out.status, out.headers || {});
     }
@@ -1288,12 +2624,30 @@ export default {
         const result = await kasSessionBridge({
           supabaseUrl: env.SUPABASE_URL || env.VITE_SUPABASE_URL,
           serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY,
+          anonKey: env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || '',
           // eslint-disable-next-line no-undef
           hashes: KAS_EMPLOYEE_PASSWORD_HASHES,
+          // eslint-disable-next-line no-undef
+          employeeMeta: typeof KAS_EMPLOYEE_METADATA !== 'undefined' ? KAS_EMPLOYEE_METADATA : {},
           email: body?.email,
           password: body?.password,
+          action: body?.action,
+          googleEmail: body?.googleEmail,
+          firebaseIdToken: body?.firebaseIdToken,
+          firebaseProjectId: env.VITE_FIREBASE_PROJECT_ID || 'kassr-platform-sa-e3e4a',
+          authHeader: request.headers.get('Authorization') || '',
         });
-        return jsonResponse(result.body, result.status);
+        const extraHeaders = {};
+        if (result.status === 200 && result.body?.ok) {
+          const sessionEmail = String(result.body?.email || body?.email || '').trim().toLowerCase();
+          const cookieStr = await buildKasEdgeSessionCookie(env, request.url, {
+            email: sessionEmail,
+            companyId: result.body?.company_id || null,
+            jkt: request.headers.get('X-Device-Jkt') || null,
+          });
+          if (cookieStr) extraHeaders['Set-Cookie'] = cookieStr;
+        }
+        return jsonResponse(result.body, result.status, extraHeaders);
       } catch (err) {
         return jsonResponse({ ok: false, error: String(err) }, 500);
       }
@@ -1328,7 +2682,14 @@ export default {
           resendApiKey: env.RESEND_API_KEY || '',
           resendFromEmail: env.RESEND_FROM_EMAIL || 'KAS Holding Security <HR@kas-erp.com>',
         });
-        return jsonResponse(out.body || {}, out.status || 200);
+        const extraHeaders = {};
+        if (path === '/api/webauthn/login/verify' && out.status === 200 && out.body?.verified) {
+          const cookieStr = await buildKasEdgeSessionCookie(env, request.url, {
+            email: out.body?.email || parsedBody?.email,
+          });
+          if (cookieStr) extraHeaders['Set-Cookie'] = cookieStr;
+        }
+        return jsonResponse(out.body || {}, out.status || 200, extraHeaders);
       } catch (err) {
         return jsonResponse({ ok: false, error: String(err) }, 500);
       }
@@ -1336,6 +2697,15 @@ export default {
 
     // 7j. Recruitment AI Voice & WhatsApp Cloud Gateway (/api/voice-agent/* — Unifonic Voice + Meta WhatsApp)
     if (path.startsWith('/api/voice-agent/')) {
+      if (
+        path === '/api/voice-agent/unifonic/outbound-dial' ||
+        path === '/api/voice-agent/whatsapp/send-cards'
+      ) {
+        const session = await requireAuthorizedKasSession(request, env);
+        if (!session.authorized) {
+          return jsonResponse({ ok: false, error: session.error }, session.status || 401);
+        }
+      }
       // eslint-disable-next-line no-undef
       if (typeof handleRecruitmentVoiceGateway !== 'function') {
         return jsonResponse({ ok: false, error: 'Voice agent gateway not bundled' }, 503);
@@ -1372,6 +2742,7 @@ export default {
           serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY,
           unifonicAppSid: env.UNIFONIC_APP_SID || '',
           unifonicVoiceSecret: env.UNIFONIC_VOICE_SECRET || '',
+          requireWebhookSecrets: true,
           callerIds: {
             SAF: env.UNIFONIC_CALLER_ID_SAF || '',
             TOP: env.UNIFONIC_CALLER_ID_TOP || '',
@@ -1408,18 +2779,21 @@ export default {
       ).replace(/\/+$/, '');
       const subPath = path.slice('/api/supabase-proxy'.length) || '/';
       const upstreamUrl = `${supabaseOrigin}${subPath}${url.search}`;
+      const allowedCorsOrigin = resolveAllowedCorsOrigin(request, url);
 
       if (request.method === 'OPTIONS') {
         return new Response(null, {
           status: 204,
           headers: {
-            'Access-Control-Allow-Origin': request.headers.get('Origin') || url.origin,
+            ...SECURITY_HEADERS,
+            'Access-Control-Allow-Origin': allowedCorsOrigin,
             'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS',
             'Access-Control-Allow-Headers':
               request.headers.get('Access-Control-Request-Headers') ||
               'authorization, apikey, content-type, x-client-info, prefer, range, accept-profile, content-profile',
             'Access-Control-Expose-Headers': 'Content-Range, Range-Unit, Preference-Applied, X-Supabase-Api-Version',
             'Access-Control-Max-Age': '86400',
+            Vary: 'Origin',
           },
         });
       }
@@ -1453,7 +2827,8 @@ export default {
         }
       });
 
-      const fallbackAnonKey = env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || '';
+      const fallbackAnonKey =
+        env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || '';
       if (!upstreamHeaders.has('apikey') && fallbackAnonKey) {
         upstreamHeaders.set('apikey', fallbackAnonKey);
       }
@@ -1462,9 +2837,10 @@ export default {
       const reqBody = hasBody ? await request.arrayBuffer() : undefined;
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8500);
+      const timeoutMs = hasBody || request.method === 'DELETE' ? 25000 : 12000;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const upstreamResp = await fetch(upstreamUrl, {
+        let upstreamResp = await fetch(upstreamUrl, {
           method: request.method,
           headers: upstreamHeaders,
           body: reqBody,
@@ -1472,8 +2848,30 @@ export default {
           signal: controller.signal,
         });
 
+        // Auto-retry once on transient upstream 429 / 502 / 503 / 504
+        if (
+          upstreamResp.status === 429 ||
+          upstreamResp.status === 502 ||
+          upstreamResp.status === 503 ||
+          upstreamResp.status === 504
+        ) {
+          await new Promise((r) => setTimeout(r, 350));
+          upstreamResp = await fetch(upstreamUrl, {
+            method: request.method,
+            headers: upstreamHeaders,
+            body: reqBody,
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+        }
+
         const respHeaders = new Headers(upstreamResp.headers);
-        respHeaders.set('Access-Control-Allow-Origin', request.headers.get('Origin') || url.origin);
+        for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+          if (k === 'Content-Security-Policy' && subPath.startsWith('/storage/v1/object/')) continue;
+          if (!respHeaders.has(k)) respHeaders.set(k, v);
+        }
+        respHeaders.set('Access-Control-Allow-Origin', allowedCorsOrigin);
+        respHeaders.set('Vary', 'Origin');
         respHeaders.set(
           'Access-Control-Expose-Headers',
           'Content-Range, Range-Unit, Preference-Applied, X-Supabase-Api-Version, Location, ETag'
@@ -1483,7 +2881,31 @@ export default {
           respHeaders.set('Cache-Control', 'no-store');
         }
 
-        return new Response(upstreamResp.body, {
+        if (
+          upstreamResp.ok &&
+          request.method === 'POST' &&
+          (subPath.startsWith('/auth/v1/token') || subPath.startsWith('/auth/v1/verify'))
+        ) {
+          const clonedJson = await upstreamResp.clone().json().catch(() => null);
+          const tokEmail = String(clonedJson?.user?.email || '').trim().toLowerCase();
+          if (tokEmail && !EDGE_EXCLUDED_EMAILS.has(tokEmail)) {
+            const cookieStr = await buildKasEdgeSessionCookie(env, request.url, {
+              email: tokEmail,
+              companyId: clonedJson?.user?.app_metadata?.company_id || null,
+            });
+            if (cookieStr) respHeaders.append('Set-Cookie', cookieStr);
+          }
+        } else if (request.method === 'POST' && subPath.startsWith('/auth/v1/logout')) {
+          respHeaders.append('Set-Cookie', clearKasEdgeSessionCookie(request.url));
+        }
+
+        const isNullBodyStatus =
+          upstreamResp.status === 101 ||
+          upstreamResp.status === 204 ||
+          upstreamResp.status === 205 ||
+          upstreamResp.status === 304;
+
+        return new Response(isNullBodyStatus ? null : upstreamResp.body, {
           status: upstreamResp.status,
           statusText: upstreamResp.statusText,
           headers: respHeaders,
@@ -1501,49 +2923,78 @@ export default {
       }
     }
 
-    // 7g. First-Party Sentry Envelope Tunnel (/api/sentry-tunnel — eliminates ERR_QUIC_PROTOCOL_ERROR & timeouts)
+    // 7g. First-Party Sentry Envelope Tunnel (/api/sentry-tunnel — pinned strictly to KAS Sentry project)
     if (path === '/api/sentry-tunnel') {
+      const allowedCorsOrigin = resolveAllowedCorsOrigin(request, url);
       if (request.method === 'OPTIONS') {
-        return new Response(null, { status: 204 });
-      }
-      if (request.method === 'POST') {
-        try {
-          const envelopeBytes = await request.arrayBuffer();
-          ctx.waitUntil(
-            (async () => {
-              try {
-                const headSlice = new TextDecoder().decode(envelopeBytes.slice(0, 1024));
-                const firstNewline = headSlice.indexOf('\n');
-                const headerJson = JSON.parse(firstNewline > 0 ? headSlice.slice(0, firstNewline) : headSlice);
-                const dsnStr = String(headerJson?.dsn || '');
-                if (!dsnStr) return;
-                const dsnUrl = new URL(dsnStr);
-                if (!dsnUrl.hostname.endsWith('.sentry.io')) return;
-                const projectId = dsnUrl.pathname.replace(/^\/+|\/+$/g, '');
-                if (!projectId || !/^\d+$/.test(projectId)) return;
-                const sentryTarget = `https://${dsnUrl.hostname}/api/${projectId}/envelope/`;
-                const ctrl = new AbortController();
-                const t = setTimeout(() => ctrl.abort(), 3500);
-                await fetch(sentryTarget, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/x-sentry-envelope' },
-                  body: envelopeBytes,
-                  signal: ctrl.signal,
-                }).finally(() => clearTimeout(t));
-              } catch {
-                // Swallow telemetry forwarding errors silently
-              }
-            })()
-          );
-        } catch {
-          // Ignore malformed envelope
-        }
-        return new Response('{}', {
-          status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+        return new Response(null, {
+          status: 204,
+          headers: {
+            ...SECURITY_HEADERS,
+            'Access-Control-Allow-Origin': allowedCorsOrigin,
+            'Access-Control-Allow-Methods': 'POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+            Vary: 'Origin',
+          },
         });
       }
-      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, {
+          Allow: 'POST, OPTIONS',
+        });
+      }
+      const declaredLen = Number(request.headers.get('Content-Length') || 0);
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_SENTRY_ENVELOPE_BYTES) {
+        return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+      }
+
+      const envelopeBytes = await request.arrayBuffer();
+      if (envelopeBytes.byteLength > MAX_SENTRY_ENVELOPE_BYTES) {
+        return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+      }
+
+      const allowedHost = String(env.SENTRY_ALLOWED_HOST || SENTRY_ALLOWED_HOST_DEFAULT).toLowerCase();
+      const allowedProjectId = String(env.SENTRY_ALLOWED_PROJECT_ID || SENTRY_ALLOWED_PROJECT_DEFAULT).trim();
+      let sentryTarget = '';
+      try {
+        const headSlice = new TextDecoder().decode(envelopeBytes.slice(0, 2048));
+        const firstNewline = headSlice.indexOf('\n');
+        const headerJson = JSON.parse(firstNewline > 0 ? headSlice.slice(0, firstNewline) : headSlice);
+        const dsnStr = String(headerJson?.dsn || '');
+        if (!dsnStr) {
+          return jsonResponse({ ok: false, error: 'missing_sentry_dsn' }, 400);
+        }
+        const dsnUrl = new URL(dsnStr);
+        const projectId = dsnUrl.pathname.replace(/^\/+|\/+$/g, '');
+        if (
+          dsnUrl.protocol !== 'https:' ||
+          dsnUrl.hostname.toLowerCase() !== allowedHost ||
+          projectId !== allowedProjectId
+        ) {
+          return jsonResponse({ ok: false, error: 'sentry_dsn_not_allowed' }, 403);
+        }
+        sentryTarget = `https://${allowedHost}/api/${allowedProjectId}/envelope/`;
+      } catch {
+        return jsonResponse({ ok: false, error: 'invalid_sentry_envelope' }, 400);
+      }
+
+      ctx.waitUntil(
+        (async () => {
+          try {
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), 3500);
+            await fetch(sentryTarget, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-sentry-envelope' },
+              body: envelopeBytes,
+              signal: ctrl.signal,
+            }).finally(() => clearTimeout(t));
+          } catch {
+            // Swallow telemetry forwarding errors silently
+          }
+        })()
+      );
+      return jsonResponse({}, 200);
     }
 
     // 7h. First-Party Edge-Cached Fonts & Icon Stylesheet Proxy (/api/cdn/* — eliminates Google Fonts / CDNJS timeouts)
@@ -1595,16 +3046,20 @@ export default {
           resp = new Response(cssText, {
             status: 200,
             headers: {
+              ...SECURITY_HEADERS,
               'Content-Type': 'text/css; charset=utf-8',
               'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
-              'Access-Control-Allow-Origin': '*',
+              'Access-Control-Allow-Origin': resolveAllowedCorsOrigin(request, url),
+              Vary: 'Origin',
             },
           });
         } else {
           const outHeaders = new Headers();
+          for (const [k, v] of Object.entries(SECURITY_HEADERS)) outHeaders.set(k, v);
           outHeaders.set('Content-Type', upstream.headers.get('Content-Type') || 'application/octet-stream');
           outHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
-          outHeaders.set('Access-Control-Allow-Origin', '*');
+          outHeaders.set('Access-Control-Allow-Origin', resolveAllowedCorsOrigin(request, url));
+          outHeaders.set('Vary', 'Origin');
           resp = new Response(upstream.body, { status: 200, headers: outHeaders });
         }
 
@@ -1617,10 +3072,14 @@ export default {
         if (isGoogleCss || path.endsWith('.css')) {
           return new Response('/* edge-font-fallback */', {
             status: 200,
-            headers: { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public, max-age=300' },
+            headers: {
+              ...SECURITY_HEADERS,
+              'Content-Type': 'text/css; charset=utf-8',
+              'Cache-Control': 'public, max-age=300',
+            },
           });
         }
-        return new Response(null, { status: 204 });
+        return new Response(null, { status: 204, headers: SECURITY_HEADERS });
       } finally {
         clearTimeout(timer);
       }
@@ -1636,7 +3095,7 @@ export default {
       const assetResponse = await env.ASSETS.fetch(request);
       const headers = new Headers(assetResponse.headers);
       for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
-        if (!headers.has(k)) headers.set(k, v);
+        headers.set(k, v);
       }
       const tenantSlug = resolveTenantSlug(url.hostname);
       if (tenantSlug) {
@@ -1649,12 +3108,21 @@ export default {
       } else if (
         (headers.get('Content-Type') || '').includes('text/html') ||
         path === '/' ||
-        path === '/index.html'
+        path === '/index.html' ||
+        path === '/sw.js'
       ) {
         headers.set('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        headers.set('Pragma', 'no-cache');
+        headers.set('Expires', '0');
       }
 
-      return new Response(assetResponse.body, {
+      const isNullBodyStatus =
+        assetResponse.status === 101 ||
+        assetResponse.status === 204 ||
+        assetResponse.status === 205 ||
+        assetResponse.status === 304;
+
+      return new Response(isNullBodyStatus ? null : assetResponse.body, {
         status: assetResponse.status,
         statusText: assetResponse.statusText,
         headers,
@@ -1662,5 +3130,166 @@ export default {
     }
 
     return jsonResponse({ status: 'kas-erp-edge-worker-ready', domain: url.hostname });
+  },
+
+  async email(message, env, ctx) {
+    try {
+      const rawBuf = await new Response(message.raw).arrayBuffer();
+      const cappedBytes = new Uint8Array(rawBuf.slice(0, 262144));
+      const rawMime = new TextDecoder('utf-8', { fatal: false }).decode(cappedBytes);
+
+      const decodeMimeWord = (str) =>
+        String(str || '').replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (_, _charset, enc, data) => {
+          try {
+            if (enc.toUpperCase() === 'B') {
+              const bin = atob(data.replace(/\s+/g, ''));
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+            }
+            const qp = data.replace(/_/g, ' ').replace(/=([0-9A-Fa-f]{2})/g, (__, hex) =>
+              String.fromCharCode(parseInt(hex, 16))
+            );
+            const bytes = new Uint8Array(qp.length);
+            for (let i = 0; i < qp.length; i++) bytes[i] = qp.charCodeAt(i);
+            return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+          } catch {
+            return data;
+          }
+        });
+
+      const headerEndIdx = rawMime.search(/\r?\n\r?\n/);
+      const rawHeaders = headerEndIdx > 0 ? rawMime.slice(0, headerEndIdx) : rawMime.slice(0, 4096);
+      const unfoldedHeaders = rawHeaders.replace(/\r?\n[ \t]+/g, ' ');
+      const rawBodySection = headerEndIdx > 0 ? rawMime.slice(headerEndIdx).replace(/^\r?\n\r?\n/, '') : '';
+
+      const readHeader = (name) => {
+        const re = new RegExp(`^${name}:\\s*(.+)$`, 'im');
+        const m = unfoldedHeaders.match(re);
+        return m ? decodeMimeWord(m[1].trim()) : '';
+      };
+
+      const subject = readHeader('Subject') || message.headers?.get('subject') || 'مراسلة خارجية واردة';
+      const fromHeader = readHeader('From') || message.from || '';
+      const msgIdHeader = readHeader('Message-ID') || `cf-inbound-${crypto.randomUUID()}`;
+      const senderNameMatch = fromHeader.match(/^"?([^"<]+)"?\s*<[^>]+>/);
+      const senderName = (senderNameMatch ? senderNameMatch[1].trim() : '') || message.from || 'جهة خارجية';
+
+      const attachmentNames = [];
+      for (const m of rawMime.matchAll(/filename\*?=(?:"([^"]+)"|([^;\r\n]+))/gi)) {
+        const fname = decodeMimeWord((m[1] || m[2] || '').trim());
+        if (fname && !attachmentNames.includes(fname)) attachmentNames.push(fname);
+      }
+
+      const decodeTransferPart = (partHeaders, partContent) => {
+        const cteMatch = partHeaders.match(/Content-Transfer-Encoding:\s*([^\r\n;]+)/i);
+        const cte = (cteMatch ? cteMatch[1].trim() : '').toLowerCase();
+        if (cte === 'base64') {
+          try {
+            const bin = atob(partContent.replace(/[^A-Za-z0-9+/=]/g, ''));
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+          } catch {
+            return partContent;
+          }
+        }
+        if (cte === 'quoted-printable') {
+          const softStripped = partContent.replace(/=\r?\n/g, '');
+          const rawChars = softStripped.replace(/=([0-9A-Fa-f]{2})/g, (_, hex) =>
+            String.fromCharCode(parseInt(hex, 16))
+          );
+          const bytes = new Uint8Array(rawChars.length);
+          for (let i = 0; i < rawChars.length; i++) bytes[i] = rawChars.charCodeAt(i);
+          return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        }
+        return partContent;
+      };
+
+      let extractedBody = '';
+      const boundaryMatch = unfoldedHeaders.match(/boundary=(?:"([^"]+)"|([^;\r\n\s]+))/i);
+      if (boundaryMatch) {
+        const boundary = boundaryMatch[1] || boundaryMatch[2];
+        const parts = rawBodySection.split(`--${boundary}`);
+        let htmlFallback = '';
+        for (const p of parts) {
+          const pSplit = p.search(/\r?\n\r?\n/);
+          if (pSplit < 0) continue;
+          const pHead = p.slice(0, pSplit);
+          const pBody = p.slice(pSplit).replace(/^\r?\n\r?\n/, '').replace(/\r?\n--\s*$/, '');
+          if (/Content-Type:\s*text\/plain/i.test(pHead) && !/Content-Disposition:\s*attachment/i.test(pHead)) {
+            extractedBody = decodeTransferPart(pHead, pBody).trim();
+            if (extractedBody) break;
+          } else if (/Content-Type:\s*text\/html/i.test(pHead) && !htmlFallback) {
+            htmlFallback = decodeTransferPart(pHead, pBody)
+              .replace(/<style[\s\S]*?<\/style>/gi, '')
+              .replace(/<script[\s\S]*?<\/script>/gi, '')
+              .replace(/<br\s*\/?>/gi, '\n')
+              .replace(/<\/p>/gi, '\n')
+              .replace(/<[^>]+>/g, '')
+              .trim();
+          }
+        }
+        if (!extractedBody) extractedBody = htmlFallback;
+      } else {
+        const decodedSingle = decodeTransferPart(unfoldedHeaders, rawBodySection);
+        extractedBody = /Content-Type:\s*text\/html/i.test(unfoldedHeaders)
+          ? decodedSingle.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+          : decodedSingle.trim();
+      }
+
+      const cleanBody = (extractedBody || '(رسالة واردة بدون نص مقروء)').slice(0, 12000);
+      const supabaseUrl = (env.SUPABASE_URL || env.SUPABASE_UPSTREAM_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+      const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || '';
+
+      if (supabaseUrl && serviceKey) {
+        const nowIso = new Date().toISOString();
+        const refNo = `INB-${new Date().getFullYear()}-${Date.now().toString().slice(-5)}`;
+        const record = {
+          id: `INB-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`,
+          reference_no: refNo,
+          company_id: 'ALL',
+          direction: 'INBOUND_EXTERNAL',
+          sender_name: senderName,
+          sender_title: 'مراسلة خارجية واردة',
+          sender_email: String(message.from || '').toLowerCase(),
+          resend_envelope_from: String(message.to || '').toLowerCase(),
+          to_emails: [String(message.to || '').toLowerCase()],
+          cc_emails: [],
+          recipient_label: `وارد خارجي إلى ${message.to}`,
+          subject,
+          body_text: cleanBody,
+          attachment_names: attachmentNames,
+          provider: 'cloudflare-email-routing',
+          message_id: msgIdHeader,
+          status: 'وارد خارجي مستلم',
+          created_at: nowIso,
+          updated_at: nowIso,
+          payload: {
+            fromHeader,
+            toAddress: message.to,
+            receivedAt: nowIso,
+          },
+        };
+
+        await fetch(`${supabaseUrl}/rest/v1/corporate_internal_mailbox`, {
+          method: 'POST',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify(record),
+        }).catch(() => {});
+      }
+
+      // Forward backup copy to verified destination if configured in Cloudflare Email Routing
+      if (typeof message.forward === 'function') {
+        ctx.waitUntil(message.forward('a.salif.dev@kas.sa').catch(() => {}));
+      }
+    } catch {
+      // Never bounce inbound mail on parser edge cases
+    }
   },
 };

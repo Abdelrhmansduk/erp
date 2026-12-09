@@ -4,6 +4,8 @@ import type { NavItem } from '../types';
 import { useAuthContext } from '../contexts/AuthContext';
 import { useCompany } from '../contexts/CompanyContext';
 import { authService } from '../services/authService';
+import { hasActiveSupabaseAuthSession } from '../services/supabaseClient';
+import { SUPABASE_SESSION_READY_EVENT } from '../services/supabaseSessionBridge';
 import {
   useModuleVisibilityStore,
   resolveUserVisibilityAccess,
@@ -34,8 +36,16 @@ export function useModuleVisibility() {
 
   useEffect(() => {
     if (!user || remoteLoadStarted) return;
-    remoteLoadStarted = true;
-    void loadRemoteRules();
+    const triggerRemoteLoad = () => {
+      if (remoteLoadStarted || !hasActiveSupabaseAuthSession()) return;
+      remoteLoadStarted = true;
+      void loadRemoteRules();
+    };
+    triggerRemoteLoad();
+    window.addEventListener(SUPABASE_SESSION_READY_EVENT, triggerRemoteLoad);
+    return () => {
+      window.removeEventListener(SUPABASE_SESSION_READY_EVENT, triggerRemoteLoad);
+    };
   }, [user, loadRemoteRules]);
 
   const companyScope = useMemo<VisibilityScope | null>(() => {

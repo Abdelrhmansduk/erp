@@ -184,11 +184,11 @@ export function DataTable<T extends { id: string | number }>({
           gap: '12px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: '1 1 220px', minWidth: 0 }}>
+          <div style={{ position: 'relative', display: 'flex', alignItems: 'center', flex: '1 1 200px', maxWidth: '280px', minWidth: 0 }}>
             <i
               className="fa-solid fa-magnifying-glass"
-              style={{ position: 'absolute', right: '14px', color: '#707070', fontSize: '13px' }}
+              style={{ position: 'absolute', right: '14px', color: '#707070', fontSize: '13px', pointerEvents: 'none' }}
             ></i>
             <input
               type="text"
@@ -199,7 +199,7 @@ export function DataTable<T extends { id: string | number }>({
                 paddingLeft: '32px',
                 height: '38px',
                 minHeight: '38px',
-                width: '260px',
+                width: '100%',
                 fontSize: '13px',
               }}
               placeholder={searchPlaceholder}

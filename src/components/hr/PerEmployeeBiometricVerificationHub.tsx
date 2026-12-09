@@ -19,6 +19,7 @@ import {
   AlertCircle,
   Clock,
   UserCheck,
+  Globe,
 } from 'lucide-react';
 import { printSpecificElement } from '../../utils/printManager';
 import {
@@ -510,8 +511,8 @@ export const PerEmployeeBiometricVerificationHub: React.FC<
             </div>
           </div>
 
-          {/* Individual Check-In / Check-Out Camera Evidence & Biometric Status */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Individual Check-In / Check-Out Camera Evidence, Biometric Status & Registered Device IP */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="p-3.5 rounded-[18px] bg-[#f3f3f3] border border-[#e0e0e0] space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[#707070] font-semibold">البصمة الحيوية للموظف</span>
@@ -574,6 +575,24 @@ export const PerEmployeeBiometricVerificationHub: React.FC<
                   alt={`لقطة خروج ${prof.fullName}`}
                   className="w-full h-20 object-cover rounded-[12px] border border-[#e0e0e0] mt-1"
                 />
+              )}
+            </div>
+
+            <div className="p-3.5 rounded-[18px] bg-[#f3f3f3] border border-[#e0e0e0] space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#707070] font-semibold">IP الجهاز المسجل والمتصفح</span>
+                <Globe className="w-4 h-4 text-[#141414]" />
+              </div>
+              <div className="text-xs font-mono font-bold text-[#141414]" dir="ltr">
+                {prof.lastIpAddress || 'يُسجل تلقائياً عند البصمة'}
+              </div>
+              <div className="text-[11px] font-medium text-[#525252] leading-snug">
+                {prof.lastDeviceInfo || prof.lastBrowserInfo || 'لم يُربط جهاز بعد'}
+              </div>
+              {prof.registeredDeviceFingerprint && (
+                <div className="text-[10px] font-mono text-[#707070]">
+                  معرف الجهاز: {prof.registeredDeviceFingerprint}
+                </div>
               )}
             </div>
           </div>

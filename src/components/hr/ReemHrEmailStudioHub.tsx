@@ -422,6 +422,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
   }, []);
 
   const selectedTemplate = useMemo(() => findTemplate(templateId), [findTemplate, templateId]);
+  const [ccExecutive, setCcExecutive] = useState<boolean>(false);
 
   const handleSelectTemplate = (nextId: ReemHrTemplateId) => {
     const tpl = findTemplate(nextId);
@@ -588,7 +589,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
     return composeReemHrOfficialEmail({
       templateId,
       recipientEmails: effectiveTo,
-      ccEmails: [...REEM_HR_SIGNATORY.defaultCc],
+      ccEmails: ccExecutive ? [REEM_HR_SIGNATORY.optionalExecutiveCc] : [],
       recipientNameAr: recipientNameAr.trim() || undefined,
       recipientNameEn: recipientNameEn.trim() || undefined,
       customSubjectAr: customSubjectAr.trim() || undefined,
@@ -615,6 +616,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
     referenceUrl,
     attachedFiles,
     includeReemSignature,
+    ccExecutive,
   ]);
 
   const sanitizedPreviewHtml = useMemo(
@@ -740,7 +742,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
           priority: 'actionable',
           companyId: effectiveCompanyId,
           title: 'تم تفعيل بوابة الإرسال المباشر (HR@kas.sa)',
-          message: `البوابة النشطة: ${getProviderDisplayNameAr(res.status.activeProvider)} • المرسل: ${res.status.fromEmail} • النسخة الثابتة: ${res.status.mandatoryCc}.`,
+          message: `البوابة النشطة: ${getProviderDisplayNameAr(res.status.activeProvider)} • المرسل: ${res.status.fromEmail} • نسخة الإدارة العليا: اختيارية.`,
         });
       } else {
         setGwFeedback({
@@ -794,12 +796,14 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
         onEmailDispatched?.();
         const attInfo =
           attachedFiles.length > 0 ? ` مع إرسال (${attachedFiles.length}) مرفق فعلياً` : '';
+        const ccInfo =
+          composed.ccEmails.length > 0 ? ` مع نسخة لـ ${composed.ccEmails.join(', ')}` : '';
         notificationPopupEngine.show({
           type: 'hr',
           priority: 'actionable',
           companyId: effectiveCompanyId,
           title: `تم الإرسال المباشر بنجاح (${result.referenceNo})`,
-          message: `أُرسلت الرسالة مباشرة عبر ${getProviderDisplayNameAr(result.provider)} من ${REEM_HR_SIGNATORY.email} إلى (${composed.toEmails.length}) مستلم مع نسخة لـ ${REEM_HR_SIGNATORY.defaultCc[0]}${attInfo} بدون تحميل أي ملفات.`,
+          message: `أُرسلت الرسالة مباشرة عبر ${getProviderDisplayNameAr(result.provider)} من ${REEM_HR_SIGNATORY.email} إلى (${composed.toEmails.length}) مستلم${ccInfo}${attInfo} بدون تحميل أي ملفات.`,
         });
         return;
       }
@@ -838,7 +842,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
       priority: 'actionable',
       companyId: effectiveCompanyId,
       title: 'تم فتح المراسلة مباشرة في Outlook Web دون تحميل ملفات',
-      message: `تم تمرير المستلمين ونسخة الإدارة العليا (${REEM_HR_SIGNATORY.defaultCc[0]}) والتوقيع الكامل إلى بوابة outlook.office.com، مع نسخ القالب الغني بالشعار للحافظة (اضغط Ctrl+V للصق البطاقة المنسقة).`,
+      message: `تم تمرير المستلمين${composed.ccEmails.length > 0 ? ` ونسخة (${composed.ccEmails.join(', ')})` : ''} والتوقيع الكامل إلى بوابة outlook.office.com، مع نسخ القالب الغني بالشعار للحافظة (اضغط Ctrl+V للصق البطاقة المنسقة).`,
     });
   };
 
@@ -855,7 +859,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
         desktopLaunch.mode === 'eml_native'
           ? 'تم فتح المسودة الكاملة (HTML + الشعار + المرفقات) في Outlook لسطح المكتب'
           : 'تم فتح المراسلة الكاملة في تطبيق Outlook لسطح المكتب',
-      message: `فُتحت نافذة المراسلة في تطبيق Outlook بكامل المحتوى العربي والإنجليزي والتوقيع الرسمي ونسخة ${REEM_HR_SIGNATORY.defaultCc[0]}، مع نسخ القالب الغني بالشعار للحافظة.`,
+      message: `فُتحت نافذة المراسلة في تطبيق Outlook بكامل المحتوى العربي والإنجليزي والتوقيع الرسمي${composed.ccEmails.length > 0 ? ` ونسخة ${composed.ccEmails.join(', ')}` : ''}، مع نسخ القالب الغني بالشعار للحافظة.`,
     });
   };
 
@@ -1044,8 +1048,8 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
               </h2>
               <p className="text-xs md:text-sm text-[#adadad] leading-relaxed">
                 إرسال وتعميم المراسلات والقرارات الوظيفية والإنذارات النظامية مباشرة عبر{' '}
-                <span className="text-[#ffffff] font-semibold">{REEM_HR_SIGNATORY.groupNameEn}</span> مع إشراف مباشر بنسخة ثابتة لـ{' '}
-                <span className="text-[#ffffff] font-mono">{REEM_HR_SIGNATORY.defaultCc[0]}</span> دون الحاجة لتنزيل أي ملفات.
+                <span className="text-[#ffffff] font-semibold">{REEM_HR_SIGNATORY.groupNameEn}</span> مع إمكانية إضافة نسخة اختيارية للإدارة العليا{' '}
+                <span className="text-[#ffffff] font-mono">({REEM_HR_SIGNATORY.optionalExecutiveCc})</span> دون الحاجة لتنزيل أي ملفات.
               </p>
             </div>
           </div>
@@ -1085,11 +1089,11 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
             </div>
           </div>
           <div className="rounded-[16px] bg-[#262626] p-3.5">
-            <div className="text-[11px] text-[#adadad]">النسخة التنفيذية الثابتة (CC)</div>
+            <div className="text-[11px] text-[#adadad]">نسخة الإدارة العليا (CC — اختياري)</div>
             <div className="text-sm font-bold font-mono text-[#ffffff] mt-1">
-              {REEM_HR_SIGNATORY.defaultCc[0]}
+              {ccExecutive ? REEM_HR_SIGNATORY.optionalExecutiveCc : 'غير مفعلة (اختياري)'}
             </div>
-            <div className="text-[11px] text-[#adadad] mt-0.5">خالد عبدالعزيز السليم — المدير</div>
+            <div className="text-[11px] text-[#adadad] mt-0.5">تُضاف عند التحديد فقط</div>
           </div>
           <div className="rounded-[16px] bg-[#262626] p-3.5">
             <div className="text-[11px] text-[#adadad]">الدليل الرسمي للمجموعة</div>
@@ -1194,12 +1198,17 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
                   </span>
                 </div>
                 <div className="border-t border-[#e0e0e0] pt-2 flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-[#707070] font-semibold">نسخة (CC):</span>
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#141414]">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#141414]" />
-                    <span className="font-mono">{REEM_HR_SIGNATORY.defaultCc[0]}</span>
-                    <span>(خالد عبدالعزيز السليم — المدير)</span>
-                  </span>
+                  <span className="text-[#707070] font-semibold">نسخة اختيارية (CC):</span>
+                  <label className="inline-flex items-center gap-2 font-bold text-[#141414] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ccExecutive}
+                      onChange={(e) => setCcExecutive(e.target.checked)}
+                      className="accent-[#141414]"
+                    />
+                    <span className="font-mono">{REEM_HR_SIGNATORY.optionalExecutiveCc}</span>
+                    <span className="text-[#707070] font-normal">(اختياري — خالد عبدالعزيز السليم)</span>
+                  </label>
                 </div>
               </div>
 

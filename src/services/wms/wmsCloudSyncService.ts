@@ -2,7 +2,14 @@
  * KAS Enterprise WMS — Cloud Synchronization, Atomic PostgreSQL RPC,
  * Supabase Storage Attachments (`wms-attachments`), and Realtime Multi-User Sync Service
  */
-import { supabase, isSupabaseConfigured, isDummySupabase, isSupabaseRealtimeAvailable } from '../supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  isSupabaseRealtimeAvailable,
+  hasActiveSupabaseAuthSession,
+} from '../supabaseClient';
 import {
   WmsAbcClass,
   WmsAuditLog,
@@ -99,8 +106,10 @@ function canUseCloudSync(): boolean {
   return (
     isSupabaseConfigured &&
     !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
     typeof import.meta !== 'undefined' &&
-    import.meta.env?.MODE !== 'test'
+    import.meta.env?.MODE !== 'test' &&
+    hasActiveSupabaseAuthSession()
   );
 }
 
@@ -768,13 +777,36 @@ export const wmsCloudSyncService = {
   async syncWmsVoucherToSupabase(
     companyId: WmsCompanyId,
     voucher: WmsStockVoucher,
-    allowNegativeStock = false
+    allowNegativeStock = false,
+    affectedQuants?: WmsStockQuant[]
   ): Promise<{ ok: boolean; queued: boolean; error?: string }> {
     if (!canUseCloudSync()) {
       return { ok: true, queued: false };
     }
 
     const headerPayload = { ...voucher, allowNegativeStock };
+    const today = new Date().toISOString().slice(0, 10);
+    const lineRows = (voucher.lines || []).map((l, idx) => ({
+      id: l.id || `VL-${voucher.id}-${idx + 1}`,
+      company_id: companyId,
+      voucher_id: voucher.id,
+      item_id: l.itemId,
+      sku: l.sku || '',
+      item_name: l.itemName || '',
+      entered_qty: num(l.enteredQty),
+      entered_uom: l.enteredUom || 'حبة',
+      uom_factor: num(l.uomFactor, 1),
+      base_qty: num(l.baseQty),
+      unit_cost: num(l.unitCost),
+      total_cost: num(l.totalCost),
+      serial_numbers: Array.isArray(l.serialNumbers) ? l.serialNumbers : [],
+      lot_number: l.lotNumber || null,
+      expiry_date: isoDateOrNull(l.expiryDate),
+      condition_status: l.conditionStatus || 'سليم',
+      custody_id: l.custodyId || null,
+      notes: l.notes || null,
+    }));
+
     try {
       const { error } = await supabase.rpc('wms_post_voucher_atomic', {
         p_company_id: companyId,
@@ -783,14 +815,14 @@ export const wmsCloudSyncService = {
       });
 
       if (error) {
-        // Fallback direct upsert if session is running via custom app auth
+        // Fallback direct upsert for header + lines + affected quants if RPC is unavailable
         const { error: upsertErr } = await supabase.from('wms_stock_vouchers').upsert({
           id: voucher.id,
           company_id: companyId,
           voucher_no: voucher.voucherNo,
           voucher_type: voucher.voucherType,
           status: voucher.status,
-          voucher_date: voucher.voucherDate,
+          voucher_date: isoDateOrNull(voucher.voucherDate) || today,
           warehouse_id: voucher.warehouseId,
           target_warehouse_id: voucher.targetWarehouseId || null,
           beneficiary_entity: voucher.beneficiaryEntity || null,
@@ -811,10 +843,46 @@ export const wmsCloudSyncService = {
           enqueuePendingOp({
             companyId,
             kind: 'VOUCHER_ATOMIC',
-            payload: { voucher: headerPayload, lines: voucher.lines },
+            payload: { voucher: headerPayload, lines: voucher.lines, quants: affectedQuants },
           });
           lastSyncError = upsertErr.message;
           return { ok: false, queued: true, error: upsertErr.message };
+        }
+
+        if (lineRows.length > 0) {
+          const { error: linesErr } = await supabase.from('wms_voucher_lines').upsert(lineRows);
+          if (linesErr) {
+            enqueuePendingOp({
+              companyId,
+              kind: 'VOUCHER_ATOMIC',
+              payload: { voucher: headerPayload, lines: voucher.lines, quants: affectedQuants },
+            });
+            lastSyncError = linesErr.message;
+            return { ok: false, queued: true, error: linesErr.message };
+          }
+        }
+
+        if (affectedQuants && affectedQuants.length > 0) {
+          const quantRows = affectedQuants.map((q) => ({
+            id: `QNT-${q.itemId}-${q.warehouseId}`,
+            company_id: companyId,
+            item_id: q.itemId,
+            warehouse_id: q.warehouseId,
+            location_code: q.locationCode || null,
+            on_hand_qty: num(q.onHandQty),
+            reserved_qty: Math.max(0, num(q.reservedQty)),
+            updated_at: q.updatedAt || new Date().toISOString(),
+          }));
+          const { error: quantsErr } = await supabase.from('wms_stock_quants').upsert(quantRows);
+          if (quantsErr) {
+            enqueuePendingOp({
+              companyId,
+              kind: 'VOUCHER_ATOMIC',
+              payload: { voucher: headerPayload, lines: voucher.lines, quants: affectedQuants },
+            });
+            lastSyncError = quantsErr.message;
+            return { ok: false, queued: true, error: quantsErr.message };
+          }
         }
       }
 
@@ -825,7 +893,7 @@ export const wmsCloudSyncService = {
       enqueuePendingOp({
         companyId,
         kind: 'VOUCHER_ATOMIC',
-        payload: { voucher: headerPayload, lines: voucher.lines },
+        payload: { voucher: headerPayload, lines: voucher.lines, quants: affectedQuants },
       });
       lastSyncError = errMsg(err, 'Offline sync queued');
       return { ok: false, queued: true, error: lastSyncError || undefined };
@@ -872,7 +940,7 @@ export const wmsCloudSyncService = {
     }
   },
 
-  /** Sync Procurement records (Vendors, POs, Supplier Invoices, RTV Debit Notes) */
+  /** Sync Procurement records (Vendors, POs, Supplier Invoices, RTV Debit Notes, Landed Costs) */
   async syncProcurementToSupabase(
     companyId: WmsCompanyId,
     payload: {
@@ -882,11 +950,11 @@ export const wmsCloudSyncService = {
       rtvDebitNotes?: WmsRtvDebitNote[];
       landedCosts?: WmsLandedCostRecord[];
     }
-  ): Promise<void> {
-    if (!canUseCloudSync()) return;
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!canUseCloudSync()) return { ok: true };
     try {
       if (payload.vendors?.length) {
-        await supabase.from('wms_vendors').upsert(
+        const { error } = await supabase.from('wms_vendors').upsert(
           payload.vendors.map((v) => ({
             id: v.id,
             company_id: companyId,
@@ -904,9 +972,10 @@ export const wmsCloudSyncService = {
             status: v.status,
           }))
         );
+        if (error) throw new Error(`wms_vendors: ${error.message}`);
       }
       if (payload.purchaseOrders?.length) {
-        await supabase.from('wms_purchase_orders').upsert(
+        const { error } = await supabase.from('wms_purchase_orders').upsert(
           payload.purchaseOrders.map((po) => ({
             id: po.id,
             company_id: companyId,
@@ -927,9 +996,10 @@ export const wmsCloudSyncService = {
             notes: po.notes || null,
           }))
         );
+        if (error) throw new Error(`wms_purchase_orders: ${error.message}`);
       }
       if (payload.supplierInvoices?.length) {
-        await supabase.from('wms_supplier_invoices').upsert(
+        const { error } = await supabase.from('wms_supplier_invoices').upsert(
           payload.supplierInvoices.map((inv) => ({
             id: inv.id,
             company_id: companyId,
@@ -952,9 +1022,10 @@ export const wmsCloudSyncService = {
             notes: inv.notes || null,
           }))
         );
+        if (error) throw new Error(`wms_supplier_invoices: ${error.message}`);
       }
       if (payload.rtvDebitNotes?.length) {
-        await supabase.from('wms_rtv_returns').upsert(
+        const { error } = await supabase.from('wms_rtv_returns').upsert(
           payload.rtvDebitNotes.map((r) => ({
             id: r.id,
             company_id: companyId,
@@ -974,9 +1045,30 @@ export const wmsCloudSyncService = {
             notes: r.notes || null,
           }))
         );
+        if (error) throw new Error(`wms_rtv_returns: ${error.message}`);
       }
-    } catch {
-      // Non-blocking best-effort sync
+      if (payload.landedCosts?.length) {
+        const { error } = await supabase.from('wms_landed_costs').upsert(
+          payload.landedCosts.map((lc) => ({
+            id: lc.id,
+            company_id: companyId,
+            voucher_id: lc.voucherId,
+            voucher_no: lc.voucherNo,
+            allocation_method: lc.allocationMethod,
+            total_charge: lc.totalCharge,
+            charges_json: lc.charges,
+            journal_entry_id: lc.journalEntryId || null,
+            allocated_by: lc.allocatedBy,
+          }))
+        );
+        if (error) throw new Error(`wms_landed_costs: ${error.message}`);
+      }
+      lastSyncedAt = new Date().toISOString();
+      lastSyncError = null;
+      return { ok: true };
+    } catch (err: unknown) {
+      lastSyncError = errMsg(err, 'Procurement sync warning');
+      return { ok: false, error: lastSyncError || undefined };
     }
   },
 
@@ -1041,13 +1133,24 @@ export const wmsCloudSyncService = {
 
     for (const op of queue) {
       if (op.kind === 'VOUCHER_ATOMIC') {
-        const p = op.payload as { voucher: Record<string, unknown>; lines: WmsVoucherLine[] };
-        const { error } = await supabase.rpc('wms_post_voucher_atomic', {
-          p_company_id: op.companyId,
-          p_voucher: p.voucher,
-          p_lines: p.lines,
-        });
-        if (error) remaining.push(op);
+        const p = op.payload as {
+          voucher: WmsStockVoucher & { allowNegativeStock?: boolean };
+          lines: WmsVoucherLine[];
+          quants?: WmsStockQuant[];
+        };
+        const res = await this.syncWmsVoucherToSupabase(
+          op.companyId,
+          { ...(p.voucher as WmsStockVoucher), lines: p.lines || p.voucher?.lines || [] },
+          Boolean(p.voucher?.allowNegativeStock),
+          p.quants
+        );
+        if (!res.ok) remaining.push(op);
+        else flushed++;
+      } else if (op.kind === 'UPSERT_SNAPSHOT') {
+        const snap = op.payload as WmsCloudSnapshotInput | undefined;
+        if (!snap || typeof snap !== 'object') continue;
+        const res = await this.syncWmsEntitiesToSupabase(op.companyId, snap);
+        if (!res.ok) remaining.push(op);
         else flushed++;
       } else {
         remaining.push(op);

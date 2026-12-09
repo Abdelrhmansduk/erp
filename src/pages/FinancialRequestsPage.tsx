@@ -1,29 +1,36 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useModalEscape } from '../hooks/useModalEscape';
 import { Badge } from '../components/ui/Badge';
-import { exportData } from '../services/exportService';
 import { ExportDropdown } from '../components/common/ExportDropdown';
 import { useCompany } from '../contexts/CompanyContext';
 import { realErpDataStore } from '../services/realErpDataStore';
 import { journalEngine } from '../services/accounting/journalEngine';
+import { scopeRecordsForCompany } from '../services/kasTradeScope';
 import { useAppStore } from '../stores/appStore';
 import { BusinessIllustration } from '../components/common/BusinessIllustration';
 import { CorporateAvatar } from '../components/common/CorporateAvatar';
-import { FileText, Plus, FileSpreadsheet, Search, X, Check, CheckCircle2, Trash2 } from 'lucide-react';
+import { FileText, Plus, Search, X, Check, CheckCircle2, Trash2 } from 'lucide-react';
 
 export interface FinancialReq {
   id: string;
+  company_id?: string;
   request_number: string;
+  request_no?: string;
+  voucher_number?: string;
+  voucher_type?: string;
   paid_to: string;
+  beneficiary?: string;
   branch: string;
   accounting_name: string;
   request_type: 'سداد مساند' | 'رسوم إقامة' | 'فحص طبي' | 'تذكرة طيران' | 'تسوية وكيل' | 'عهدة فرع' | 'أخرى';
   escalation: 'عادي' | 'هام' | 'شديد الأهمية';
   date: string;
+  request_date?: string;
   amount: number;
   entry_type: 'مدين' | 'دائن';
   payment_method: 'تحويل بنكي' | 'نقداً من الصندوق' | 'بطاقة مدى' | 'شيك مصرفي';
   description: string;
+  reason?: string;
   accounting_account: string;
   bank_name: string;
   account_owner: string;
@@ -31,19 +38,67 @@ export interface FinancialReq {
   iban: string;
   status: 'تجهيز' | 'بانتظار الاعتماد' | 'تم السداد' | 'طلب إقفال';
   applicant: string;
+  requester_name?: string;
+  created_at?: string;
+  skipAutoJournal?: boolean;
+  _autoJournalPosted?: boolean;
 }
 
 const MOCK_FIN_REQUESTS: FinancialReq[] = [];
 
+const normalizeFinancialRequest = (raw: any, fallbackCompanyId: string): FinancialReq => {
+  const reqNo = String(raw?.request_number || raw?.request_no || raw?.voucher_number || `#FIN-${Date.now().toString().slice(-4)}`);
+  const paidTo = String(raw?.paid_to || raw?.beneficiary || raw?.payee || 'مستفيد تشغيلي');
+  const applicant = String(raw?.applicant || raw?.requester_name || raw?.created_by || 'مشرف مالي');
+  const desc = String(raw?.description || raw?.reason || raw?.accounting_name || 'طلب صرف تشغيلي');
+  const dateStr = String(raw?.date || raw?.request_date || raw?.created_at || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const reqType = (raw?.request_type || 'أخرى') as FinancialReq['request_type'];
+  return {
+    ...raw,
+    id: String(raw?.id || reqNo),
+    company_id: String(raw?.company_id || fallbackCompanyId),
+    request_number: reqNo,
+    request_no: reqNo,
+    voucher_number: String(raw?.voucher_number || reqNo),
+    voucher_type: String(raw?.voucher_type || (reqType === 'عهدة فرع' ? 'سند صرف عهدة نقدية' : 'طلب صرف مالي')),
+    paid_to: paidTo,
+    beneficiary: paidTo,
+    branch: String(raw?.branch || 'الفرع الرئيسي - الرياض'),
+    accounting_name: String(raw?.accounting_name || desc),
+    request_type: reqType,
+    escalation: (raw?.escalation || 'عادي') as FinancialReq['escalation'],
+    date: dateStr,
+    request_date: dateStr,
+    amount: Number(raw?.amount) || 0,
+    entry_type: (raw?.entry_type || 'مدين') as FinancialReq['entry_type'],
+    payment_method: (raw?.payment_method || 'تحويل بنكي') as FinancialReq['payment_method'],
+    description: desc,
+    reason: desc,
+    accounting_account: String(raw?.accounting_account || '530201 - مصروفات تشغيلية وإدارية وعمومية'),
+    bank_name: String(raw?.bank_name || 'مصرف الراجحي'),
+    account_owner: String(raw?.account_owner || paidTo),
+    account_number: String(raw?.account_number || ''),
+    iban: String(raw?.iban || ''),
+    status: (raw?.status || 'بانتظار الاعتماد') as FinancialReq['status'],
+    applicant,
+    requester_name: applicant,
+    created_at: String(raw?.created_at || dateStr),
+  };
+};
+
 export const FinancialRequestsPage: React.FC = () => {
   useModalEscape();
-  const { activeCompany } = useCompany();
+  const { activeCompanyId, activeCompany } = useCompany();
   const { activeTab: storeActiveTab, addNotification } = useAppStore();
+  const writeCompanyId = activeCompanyId === 'all' ? 'SAF' : activeCompanyId;
+  const isCustodyView = storeActiveTab === 'petty-cash' || storeActiveTab === 'cash-custody';
+
   const [requests, setRequests] = useState<FinancialReq[]>([]);
   const [activeTab, setActiveTab] = useState<'all' | 'incomplete' | 'paid' | 'hr-outputs'>('all');
   const [hrCategoryFilter, setHrCategoryFilter] = useState<'ALL' | 'hr_expense_claims' | 'hr_business_trips' | 'hr_advances' | 'hr_ewa_withdrawals' | 'hr_offboarding_clearances'>('ALL');
   const [hrOutputs, setHrOutputs] = useState<Array<{
     id: string;
+    company_id: string;
     tableKey: 'hr_expense_claims' | 'hr_business_trips' | 'hr_advances' | 'hr_ewa_withdrawals' | 'hr_offboarding_clearances';
     categoryLabel: string;
     employeeName: string;
@@ -58,107 +113,130 @@ export const FinancialRequestsPage: React.FC = () => {
     debitAccountName: string;
   }>>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [showAddModal, setShowAddModal] = useState(() =>
-    storeActiveTab === 'create-fin-request' || storeActiveTab === 'petty-cash' || storeActiveTab === 'cash-custody'
+  const [showAddModal, setShowAddModal] = useState(() => storeActiveTab === 'create-fin-request');
+
+  const filterRowsForActiveCompany = useCallback(
+    (rows: any[]): any[] => {
+      const scoped = scopeRecordsForCompany(Array.isArray(rows) ? rows : [], activeCompanyId, []);
+      if (activeCompanyId === 'all') {
+        return scoped.filter((r) => String(r?.company_id || 'SAF').toUpperCase() !== 'KAS');
+      }
+      return scoped.filter(
+        (r) => String(r?.company_id || 'SAF').toUpperCase() === activeCompanyId.toUpperCase()
+      );
+    },
+    [activeCompanyId]
   );
 
+  const loadFinReqs = useCallback(async () => {
+    const [rawReqs, expClaims, trips, advances, ewaRows, clearances] = await Promise.all([
+      realErpDataStore.getRecords<any>('financial_requests', MOCK_FIN_REQUESTS, activeCompanyId),
+      realErpDataStore.getRecords<any>('hr_expense_claims', [], activeCompanyId),
+      realErpDataStore.getRecords<any>('hr_business_trips', [], activeCompanyId),
+      realErpDataStore.getRecords<any>('hr_advances', [], activeCompanyId),
+      realErpDataStore.getRecords<any>('hr_ewa_withdrawals', [], activeCompanyId),
+      realErpDataStore.getRecords<any>('hr_offboarding_clearances', [], activeCompanyId),
+    ]);
+
+    const scopedReqs = filterRowsForActiveCompany(rawReqs).map((r) =>
+      normalizeFinancialRequest(r, writeCompanyId)
+    );
+    setRequests(scopedReqs);
+
+    const normalizedHrItems = [
+      ...filterRowsForActiveCompany(expClaims).map((row: any, idx: number) => ({
+        id: String(row.id || `EXP-${idx + 1}`),
+        company_id: String(row.company_id || writeCompanyId),
+        tableKey: 'hr_expense_claims' as const,
+        categoryLabel: 'مطالبة مصروفات وفاتورة ZATCA',
+        employeeName: String(row.employee_name || row.employeeName || 'موظف'),
+        department: String(row.department || 'العمليات'),
+        referenceNo: String(row.invoice_number || row.id || `EXP-${idx + 101}`),
+        amount: Number(row.amount ?? row.total_amount ?? 0),
+        vatAmount: Number(row.vat_amount ?? row.vatAmount ?? 0),
+        date: String(row.date || row.created_at || '').slice(0, 10),
+        description: String(row.description || row.category || 'استرداد نفقات تشغيلية وفاتورة ضريبية'),
+        status: String(row.status || 'بانتظار الصرف'),
+        debitAccountCode: '530201',
+        debitAccountName: 'مصروفات تشغيلية وإدارية وعهد موظفين وفواتير ZATCA',
+      })),
+      ...filterRowsForActiveCompany(trips).map((row: any, idx: number) => ({
+        id: String(row.id || `TRP-${idx + 1}`),
+        company_id: String(row.company_id || writeCompanyId),
+        tableKey: 'hr_business_trips' as const,
+        categoryLabel: 'بدل سفر وانتداب عمل',
+        employeeName: String(row.employee_name || row.employeeName || 'موظف'),
+        department: String(row.department || 'التشغيل'),
+        referenceNo: String(row.id || `TRP-${idx + 201}`),
+        amount: Number(row.total_per_diem ?? row.totalAmount ?? row.amount ?? 0),
+        vatAmount: 0,
+        date: String(row.start_date || row.date || '').slice(0, 10),
+        description: String(row.purpose || row.destination || 'بدل انتداب وسفر عمل رسمي'),
+        status: String(row.status || 'بانتظار الصرف'),
+        debitAccountCode: '530101',
+        debitAccountName: 'بدلات السفر والانتداب والمهام الرسمية للموظفين',
+      })),
+      ...filterRowsForActiveCompany(advances).map((row: any, idx: number) => ({
+        id: String(row.id || `ADV-${idx + 1}`),
+        company_id: String(row.company_id || writeCompanyId),
+        tableKey: 'hr_advances' as const,
+        categoryLabel: 'سلفة / قرض موظف',
+        employeeName: String(row.employee_name || row.employeeName || 'موظف'),
+        department: String(row.department || 'الموارد البشرية'),
+        referenceNo: String(row.id || `ADV-${idx + 301}`),
+        amount: Number(row.amount ?? row.loan_amount ?? 0),
+        vatAmount: 0,
+        date: String(row.request_date || row.date || '').slice(0, 10),
+        description: String(row.reason || row.notes || 'صرف سلفة موظف مستردة على أقساط شهرية'),
+        status: String(row.status || 'بانتظار الصرف'),
+        debitAccountCode: '110702',
+        debitAccountName: 'سلف وقروض الموظفين قصيرة الأجل',
+      })),
+      ...filterRowsForActiveCompany(ewaRows).map((row: any, idx: number) => ({
+        id: String(row.id || `EWA-${idx + 1}`),
+        company_id: String(row.company_id || writeCompanyId),
+        tableKey: 'hr_ewa_withdrawals' as const,
+        categoryLabel: 'سحب راتب مرن مبكر (EWA)',
+        employeeName: String(row.employee_name || row.employeeName || 'موظف'),
+        department: String(row.department || 'الموارد البشرية'),
+        referenceNo: String(row.id || `EWA-${idx + 401}`),
+        amount: Number(row.requested_amount ?? row.amount ?? 0),
+        vatAmount: 0,
+        date: String(row.request_date || row.date || '').slice(0, 10),
+        description: String(row.notes || 'دفعة راتب مرن مكتسب من أيام الحضور الفعلي'),
+        status: String(row.status || 'قيد التحويل'),
+        debitAccountCode: '110702',
+        debitAccountName: 'سلف الموظفين ودفعات الراتب المرن المبكر على مسير الرواتب (EWA)',
+      })),
+      ...filterRowsForActiveCompany(clearances).map((row: any, idx: number) => ({
+        id: String(row.id || `EOS-${idx + 1}`),
+        company_id: String(row.company_id || writeCompanyId),
+        tableKey: 'hr_offboarding_clearances' as const,
+        categoryLabel: 'مخالصة نهاية خدمة (EOSB)',
+        employeeName: String(row.employee_name || row.employeeName || 'موظف'),
+        department: String(row.department || 'الموارد البشرية'),
+        referenceNo: String(row.id || `EOS-${idx + 501}`),
+        amount: Number(row.net_payable ?? row.netPayable ?? row.amount ?? 0),
+        vatAmount: 0,
+        date: String(row.last_working_day || row.date || '').slice(0, 10),
+        description: String(row.separation_reason || row.notes || 'صرف مخالصة ومستحقات نهاية الخدمة (IAS 19)'),
+        status: String(row.status || 'مخالصة معتمدة'),
+        debitAccountCode: '220301',
+        debitAccountName: 'مخصص مكافأة نهاية الخدمة ومستحقات المخالصات (IAS 19)',
+      })),
+    ];
+
+    setHrOutputs(normalizedHrItems);
+  }, [activeCompanyId, filterRowsForActiveCompany, writeCompanyId]);
+
   useEffect(() => {
-    const loadFinReqs = async () => {
-      const data = await realErpDataStore.getRecords<FinancialReq>('financial_requests', MOCK_FIN_REQUESTS);
-      setRequests(data);
-
-      const [expClaims, trips, advances, ewaRows, clearances] = await Promise.all([
-        realErpDataStore.getRecords<any>('hr_expense_claims', []),
-        realErpDataStore.getRecords<any>('hr_business_trips', []),
-        realErpDataStore.getRecords<any>('hr_advances', []),
-        realErpDataStore.getRecords<any>('hr_ewa_withdrawals', []),
-        realErpDataStore.getRecords<any>('hr_offboarding_clearances', []),
-      ]);
-
-      const normalizedHrItems = [
-        ...(Array.isArray(expClaims) ? expClaims : []).map((row: any, idx: number) => ({
-          id: String(row.id || `EXP-${idx + 1}`),
-          tableKey: 'hr_expense_claims' as const,
-          categoryLabel: 'مطالبة مصروفات وفاتورة ZATCA',
-          employeeName: String(row.employee_name || row.employeeName || 'موظف'),
-          department: String(row.department || 'العمليات'),
-          referenceNo: String(row.invoice_number || row.id || `EXP-${idx + 101}`),
-          amount: Number(row.amount ?? row.total_amount ?? 850),
-          vatAmount: Number(row.vat_amount ?? row.vatAmount ?? 0),
-          date: String(row.date || row.created_at || '2026-11-10').slice(0, 10),
-          description: String(row.description || row.category || 'استرداد نفقات تشغيلية وفاتورة ضريبية'),
-          status: String(row.status || 'بانتظار الصرف'),
-          debitAccountCode: '530401',
-          debitAccountName: 'مصروفات تشغيلية وعهد موظفين وفواتير ZATCA',
-        })),
-        ...(Array.isArray(trips) ? trips : []).map((row: any, idx: number) => ({
-          id: String(row.id || `TRP-${idx + 1}`),
-          tableKey: 'hr_business_trips' as const,
-          categoryLabel: 'بدل سفر وانتداب عمل',
-          employeeName: String(row.employee_name || row.employeeName || 'موظف'),
-          department: String(row.department || 'التشغيل'),
-          referenceNo: String(row.id || `TRP-${idx + 201}`),
-          amount: Number(row.total_per_diem ?? row.totalAmount ?? row.amount ?? 2400),
-          vatAmount: 0,
-          date: String(row.start_date || row.date || '2026-11-08').slice(0, 10),
-          description: String(row.purpose || row.destination || 'بدل انتداب وسفر عمل رسمي'),
-          status: String(row.status || 'بانتظار الصرف'),
-          debitAccountCode: '530101',
-          debitAccountName: 'بدلات السفر والانتداب والمهام الرسمية للموظفين',
-        })),
-        ...(Array.isArray(advances) ? advances : []).map((row: any, idx: number) => ({
-          id: String(row.id || `ADV-${idx + 1}`),
-          tableKey: 'hr_advances' as const,
-          categoryLabel: 'سلفة / قرض موظف',
-          employeeName: String(row.employee_name || row.employeeName || 'موظف'),
-          department: String(row.department || 'الموارد البشرية'),
-          referenceNo: String(row.id || `ADV-${idx + 301}`),
-          amount: Number(row.amount ?? row.loan_amount ?? 5000),
-          vatAmount: 0,
-          date: String(row.request_date || row.date || '2026-11-05').slice(0, 10),
-          description: String(row.reason || row.notes || 'صرف سلفة موظف مستردة على أقساط شهرية'),
-          status: String(row.status || 'بانتظار الصرف'),
-          debitAccountCode: '110601',
-          debitAccountName: 'سلف وقروض الموظفين قصيرة الأجل',
-        })),
-        ...(Array.isArray(ewaRows) ? ewaRows : []).map((row: any, idx: number) => ({
-          id: String(row.id || `EWA-${idx + 1}`),
-          tableKey: 'hr_ewa_withdrawals' as const,
-          categoryLabel: 'سحب راتب مرن مبكر (EWA)',
-          employeeName: String(row.employee_name || row.employeeName || 'موظف'),
-          department: String(row.department || 'الموارد البشرية'),
-          referenceNo: String(row.id || `EWA-${idx + 401}`),
-          amount: Number(row.requested_amount ?? row.amount ?? 1800),
-          vatAmount: 0,
-          date: String(row.request_date || row.date || '2026-11-12').slice(0, 10),
-          description: String(row.notes || 'دفعة راتب مرن مكتسب من أيام الحضور الفعلي'),
-          status: String(row.status || 'قيد التحويل'),
-          debitAccountCode: '110601',
-          debitAccountName: 'دفعات الراتب المرن المبكر المستحقة على مسير الرواتب (EWA)',
-        })),
-        ...(Array.isArray(clearances) ? clearances : []).map((row: any, idx: number) => ({
-          id: String(row.id || `EOS-${idx + 1}`),
-          tableKey: 'hr_offboarding_clearances' as const,
-          categoryLabel: 'مخالصة نهاية خدمة (EOSB)',
-          employeeName: String(row.employee_name || row.employeeName || 'موظف'),
-          department: String(row.department || 'الموارد البشرية'),
-          referenceNo: String(row.id || `EOS-${idx + 501}`),
-          amount: Number(row.net_payable ?? row.netPayable ?? row.amount ?? 24500),
-          vatAmount: 0,
-          date: String(row.last_working_day || row.date || '2026-11-14').slice(0, 10),
-          description: String(row.separation_reason || row.notes || 'صرف مخالصة ومستحقات نهاية الخدمة (IAS 19)'),
-          status: String(row.status || 'مخالصة معتمدة'),
-          debitAccountCode: '220101',
-          debitAccountName: 'مخصص مكافأة نهاية الخدمة ومستحقات المخالصات (IAS 19)',
-        })),
-      ];
-
-      setHrOutputs(normalizedHrItems);
-    };
     void loadFinReqs();
-    window.addEventListener('erp-data-updated', loadFinReqs);
-    return () => window.removeEventListener('erp-data-updated', loadFinReqs);
-  }, []);
+    const onUpdate = () => {
+      void loadFinReqs();
+    };
+    window.addEventListener('erp-data-updated', onUpdate);
+    return () => window.removeEventListener('erp-data-updated', onUpdate);
+  }, [loadFinReqs]);
 
   // Form State
   const [paidTo, setPaidTo] = useState('');
@@ -177,17 +255,25 @@ export const FinancialRequestsPage: React.FC = () => {
 
   useEffect(() => {
     if (storeActiveTab === 'create-fin-request') {
+      setRequestType('سداد مساند');
+      setAccountingName('');
       setShowAddModal(true);
     } else if (storeActiveTab === 'petty-cash' || storeActiveTab === 'cash-custody') {
+      setShowAddModal(false);
+      setActiveTab('all');
       setRequestType('عهدة فرع');
       setAccountingName('عهدة نقدية تشغيلية');
-      setShowAddModal(true);
+    } else if (storeActiveTab === 'financial-requests' || storeActiveTab === 'all-fin-requests') {
+      setShowAddModal(false);
+      setActiveTab('all');
+      setRequestType('سداد مساند');
+      setAccountingName('');
     }
   }, [storeActiveTab]);
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedAmount = parseFloat(amount);
+    const parsedAmount = Math.round((parseFloat(amount) || 0) * 100) / 100;
     if (!paidTo.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       addNotification({
         title: 'بيانات الطلب غير مكتملة',
@@ -196,11 +282,21 @@ export const FinancialRequestsPage: React.FC = () => {
       });
       return;
     }
+
     const cleanIban = iban.replace(/\s+/g, '').toUpperCase();
-    if (cleanIban.startsWith('SA') && !/^SA\d{22}$/.test(cleanIban)) {
+    const requiresIban = paymentMethod === 'تحويل بنكي';
+    if (requiresIban && !cleanIban) {
+      addNotification({
+        title: 'رقم الآيبان مطلوب للتحويل البنكي',
+        message: 'يرجى إدخال رقم آيبان سعودي صالح (24 خانة يبدأ بـ SA) عند اختيار التحويل البنكي.',
+        type: 'warning',
+      });
+      return;
+    }
+    if ((requiresIban || cleanIban.length > 0) && !/^SA\d{22}$/.test(cleanIban)) {
       addNotification({
         title: 'رقم الآيبان غير صالح',
-        message: 'الآيبان السعودي يجب أن يتكون من 24 خانة (SA متبوعة بـ 22 رقماً).',
+        message: 'الآيبان السعودي يجب أن يتكون من 24 خانة تماماً (SA متبوعة بـ 22 رقماً).',
         type: 'warning',
       });
       return;
@@ -212,60 +308,183 @@ export const FinancialRequestsPage: React.FC = () => {
         return Number.isFinite(n) && n > max ? n : max;
       }, 0) + 1;
 
+    const reqNumber = `#FIN-${writeCompanyId}-2026-${String(nextSeq).padStart(3, '0')}`;
+    const todayDate = new Date().toISOString().slice(0, 10);
+    const createdAt = new Date().toISOString();
+    const applicantName = 'عبد الفتاح (مشرف عام)';
+    const cleanPaidTo = paidTo.trim();
+    const cleanDesc = description.trim() || (requestType === 'عهدة فرع' ? 'تأسيس / تغذية عهدة نقدية للفرع' : 'طلب صرف تشغيلي');
+    const resolvedCoaAccount =
+      requestType === 'عهدة فرع'
+        ? '110102 - عهد نقدية مستديمة ومؤقتة للفروع والمشرفين'
+        : requestType === 'تسوية وكيل'
+        ? '210101 - ذمم الوكلاء الخارجيين ومكاتب إرسال العمالة الدوليين'
+        : '530201 - مصروفات تشغيلية وإدارية وعمومية';
+
     const newReq: FinancialReq = {
-      id: `FIN-${Date.now().toString().slice(-4)}`,
-      request_number: `#FIN-2026-${String(nextSeq).padStart(3, '0')}`,
-      paid_to: paidTo,
+      id: `FIN-${Date.now().toString().slice(-5)}`,
+      company_id: writeCompanyId,
+      request_number: reqNumber,
+      request_no: reqNumber,
+      voucher_number: reqNumber,
+      voucher_type: requestType === 'عهدة فرع' ? 'سند صرف عهدة نقدية' : 'طلب صرف مالي',
+      paid_to: cleanPaidTo,
+      beneficiary: cleanPaidTo,
       branch,
-      accounting_name: accountingName || 'طلب مصروفات تشغيلية',
+      accounting_name:
+        accountingName ||
+        (requestType === 'عهدة فرع' ? 'عهدة نقدية تشغيلية' : 'طلب مصروفات تشغيلية'),
       request_type: requestType,
       escalation,
-      date: new Date().toISOString().slice(0, 10),
+      date: todayDate,
+      request_date: todayDate,
       amount: parsedAmount,
       entry_type: entryType,
       payment_method: paymentMethod,
-      description,
-      accounting_account: '51000 - المصروفات التشغيلية',
+      description: cleanDesc,
+      reason: cleanDesc,
+      accounting_account: resolvedCoaAccount,
       bank_name: bankName,
-      account_owner: accountOwner || paidTo,
-      account_number: accountNumber || '10000000',
-      iban: cleanIban || 'SA0000000000000000',
+      account_owner: accountOwner || cleanPaidTo,
+      account_number: accountNumber || '',
+      iban: cleanIban,
       status: 'بانتظار الاعتماد',
-      applicant: 'عبد الفتاح (مشرف عام)',
+      applicant: applicantName,
+      requester_name: applicantName,
+      created_at: createdAt,
+      skipAutoJournal: true,
     };
 
     await realErpDataStore.addRecord('financial_requests', newReq);
-    setRequests([newReq, ...requests]);
+    setRequests((prev) => [newReq, ...prev]);
     addNotification({
-      title: 'إنشاء طلب مالي',
-      message: `تم رفع الطلب المالي #${newReq.request_number} للمستفيد (${paidTo}) بمبلغ ${newReq.amount} ⃁.`,
+      title: requestType === 'عهدة فرع' ? 'إنشاء طلب عهدة نقدية' : 'إنشاء طلب مالي',
+      message: `تم رفع الطلب المالي ${newReq.request_number} للمستفيد (${cleanPaidTo}) بمبلغ ${newReq.amount.toLocaleString()} ⃁.`,
       type: 'success',
     });
     setShowAddModal(false);
     setPaidTo('');
     setAmount('');
     setDescription('');
+    setIban('');
   };
 
   const handleApproveRequest = async (req: FinancialReq) => {
     try {
-      const entry = journalEngine.autoPostOperationalTransaction({
-        companyId: activeCompany.id,
-        transactionType: req.request_type === 'تسوية وكيل' ? 'FOREIGN_AGENT_SETTLEMENT' : 'FINANCIAL_REQUEST_APPROVAL',
-        referenceId: req.request_number,
-        partyName: req.paid_to,
-        amount: req.amount,
-        paymentMethod: req.payment_method.includes('نقد') ? 'CASH' : 'BANK',
-        costCenterName: req.branch,
-        description: `سداد واعتماد الطلب المالي ${req.request_number} — ${req.accounting_name} (${req.paid_to})`,
-        createdBy: 'المدير المالي',
+      const targetCompany = (req.company_id && req.company_id !== 'all' ? req.company_id : writeCompanyId) as any;
+      const isCash = req.payment_method.includes('نقد');
+      const creditAccCode = isCash ? '110101' : '110201';
+      const creditAccName = isCash
+        ? 'الصندوق الرئيسي - الخزينة المركزية بالرياض'
+        : 'مصرف الراجحي - الحساب التشغيلي الرئيسي';
+      const entryDate = req.date || new Date().toISOString().slice(0, 10);
+      const jvDesc = `سداد واعتماد الطلب المالي ${req.request_number} — ${req.accounting_name} (${req.paid_to})`;
+
+      const jvRes =
+        req.request_type === 'عهدة فرع'
+          ? journalEngine.createJournalEntry(targetCompany, {
+              entryDate,
+              entryType: 'AUTOMATIC',
+              sourceModule: 'PETTY_CASH_CUSTODY',
+              sourceReference: req.request_number,
+              description: jvDesc,
+              branchName: req.branch,
+              createdBy: 'المدير المالي',
+              autoPost: true,
+              lines: [
+                {
+                  accountCode: '110102',
+                  accountName: 'عهد نقدية مستديمة ومؤقتة للفروع والمشرفين',
+                  description: jvDesc,
+                  debit: Number(req.amount) || 0,
+                  credit: 0,
+                },
+                {
+                  accountCode: creditAccCode,
+                  accountName: creditAccName,
+                  description: jvDesc,
+                  debit: 0,
+                  credit: Number(req.amount) || 0,
+                },
+              ],
+            })
+          : journalEngine.autoPostOperationalTransaction({
+              companyId: targetCompany,
+              transactionType:
+                req.request_type === 'تسوية وكيل'
+                  ? 'FOREIGN_AGENT_SETTLEMENT'
+                  : 'FINANCIAL_REQUEST_APPROVAL',
+              referenceNumber: req.request_number,
+              referenceId: req.request_number,
+              entryDate,
+              partyName: req.paid_to,
+              amount: Number(req.amount) || 0,
+              paymentChannel: isCash ? 'CASH' : 'BANK',
+              costCenterName: req.branch,
+              description: jvDesc,
+              createdBy: 'المدير المالي',
+            });
+
+      if (jvRes.error || !jvRes.entry) {
+        addNotification({
+          title: 'تعذر اعتماد الطلب المالي (الفترة المالية مقفلة)',
+          message: jvRes.error || 'الفترة المالية مقفلة أو حدث خطأ في الترحيل المحاسبي.',
+          type: 'error',
+        });
+        return;
+      }
+
+      const updated: FinancialReq = {
+        ...req,
+        status: 'تم السداد',
+        _autoJournalPosted: true,
+      };
+      await realErpDataStore.updateRecord<any>('financial_requests', req.id, {
+        status: 'تم السداد',
+        _autoJournalPosted: true,
       });
-      const updated = { ...req, status: 'تم السداد' as const };
-      await realErpDataStore.updateRecord<FinancialReq>('financial_requests', req.id, { status: 'تم السداد' });
-      setRequests(requests.map(r => r.id === req.id ? updated : r));
+
+      await realErpDataStore.addRecord('vouchers', {
+        id: `VCH-${req.id}`,
+        company_id: targetCompany,
+        voucher_number: req.request_number,
+        voucher_no: req.request_number,
+        voucher_type: req.request_type === 'عهدة فرع' ? 'سند صرف عهدة نقدية' : 'سند صرف طلب مالي',
+        type: 'صرف',
+        date: entryDate,
+        beneficiary: req.paid_to,
+        payee: req.paid_to,
+        branch: req.branch,
+        amount: Number(req.amount) || 0,
+        payment_method: req.payment_method,
+        description: jvDesc,
+        status: 'معتمد ومصروف',
+        _autoJournalPosted: true,
+        created_at: new Date().toISOString(),
+      });
+
+      await realErpDataStore.addRecord('company_journal_entries', {
+        id: jvRes.entry.id,
+        company_id: targetCompany,
+        entry_number: jvRes.entry.entryNumber,
+        ref_no: jvRes.entry.entryNumber,
+        entry_date: entryDate,
+        date: entryDate,
+        description: jvDesc,
+        total_debit: jvRes.entry.totalDebit,
+        total_credit: jvRes.entry.totalCredit,
+        status: 'POSTED',
+        source_module: req.request_type === 'عهدة فرع' ? 'PETTY_CASH_CUSTODY' : 'FINANCIAL_REQUEST',
+        source_reference: req.request_number,
+        lines: jvRes.entry.lines,
+        _autoJournalPosted: true,
+        created_at: new Date().toISOString(),
+      });
+
+      setRequests((prev) => prev.map((r) => (r.id === req.id ? updated : r)));
       addNotification({
         title: 'اعتماد وسداد الطلب المالي وترحيل القيد',
-        message: `تم سداد الطلب ${req.request_number} وترحيل القيد المحاسبي (${entry.entryNumber}) إلى شجرة الحسابات وميزان المراجعة.`,
+        message: `تم سداد الطلب ${req.request_number} وترحيل القيد المحاسبي (${jvRes.entry.entryNumber}) إلى شجرة الحسابات وميزان المراجعة.`,
         type: 'success',
       });
     } catch (err: any) {
@@ -279,70 +498,32 @@ export const FinancialRequestsPage: React.FC = () => {
 
   const handleDeleteRequest = async (req: FinancialReq) => {
     await realErpDataStore.deleteRecord('financial_requests', req.id);
-    setRequests(requests.filter(r => r.id !== req.id));
+    setRequests((prev) => prev.filter((r) => r.id !== req.id));
     addNotification({
       title: 'حذف الطلب المالي',
-      message: `تم حذف الطلب #${req.request_number} بنجاح.`,
+      message: `تم حذف الطلب ${req.request_number} بنجاح.`,
       type: 'info',
     });
   };
 
   const handleApproveAndDisburseHrOutput = async (item: (typeof hrOutputs)[number]) => {
     try {
-      // 1. Update HR record status in realErpDataStore
-      await realErpDataStore.updateRecord<any>(item.tableKey, item.id, {
-        status: 'تم السداد والترحيل المالي',
-        disbursed_at: new Date().toISOString(),
-      });
-      setHrOutputs((prev) =>
-        prev.map((row) =>
-          row.id === item.id && row.tableKey === item.tableKey
-            ? { ...row, status: 'تم السداد والترحيل المالي' }
-            : row
-        )
-      );
-
-      // 2. Create a payment voucher in financial_requests & vouchers
+      const targetCompany = (item.company_id && item.company_id !== 'all' ? item.company_id : writeCompanyId) as any;
+      const disbDate = new Date().toISOString().slice(0, 10);
       const voucherRef = `#FIN-HR-${Date.now().toString().slice(-4)}`;
-      const finVoucher: FinancialReq = {
-        id: `FIN-HR-${Date.now().toString().slice(-5)}`,
-        request_number: voucherRef,
-        paid_to: item.employeeName,
-        branch: item.department || 'الفرع الرئيسي - الرياض',
-        accounting_name: `${item.categoryLabel} — ${item.employeeName}`,
-        request_type: 'أخرى',
-        escalation: 'هام',
-        date: new Date().toISOString().slice(0, 10),
-        amount: item.amount,
-        entry_type: 'مدين',
-        payment_method: 'تحويل بنكي',
-        description: `${item.categoryLabel} (${item.referenceNo}): ${item.description}`,
-        accounting_account: `${item.debitAccountCode} - ${item.debitAccountName}`,
-        bank_name: 'مصرف الراجحي',
-        account_owner: item.employeeName,
-        account_number: '10099887766',
-        iban: 'SA038000000010099887766',
-        status: 'تم السداد',
-        applicant: 'تكامل الموارد البشرية والمالية الآلي',
-      };
-      await realErpDataStore.addRecord('financial_requests', finVoucher);
-      await realErpDataStore.addRecord('vouchers', {
-        id: finVoucher.id,
-        voucher_number: voucherRef,
-        voucher_type: 'سند صرف موارد بشرية',
-        date: finVoucher.date,
-        beneficiary: item.employeeName,
-        amount: item.amount,
-        payment_method: 'تحويل بنكي',
-        description: finVoucher.description,
-        status: 'معتمد ومصروف',
-        company_id: activeCompany.id,
-        created_at: new Date().toISOString(),
-      });
-      setRequests((prev) => [finVoucher, ...prev]);
+      const disbDesc = `${item.categoryLabel} (${item.referenceNo}): ${item.description}`;
+      const totalAmt = Math.round((Number(item.amount) || 0) * 100) / 100;
+      const vatAmt = Math.round((Number(item.vatAmount) || 0) * 100) / 100;
+      if (totalAmt <= 0) {
+        addNotification({
+          title: 'مبلغ المخرج المالي غير صالح',
+          message: 'لا يمكن ترحيل مستحق بقيمة صفر.',
+          type: 'warning',
+        });
+        return;
+      }
 
-      // 3. Post balanced double-entry journal entry via journalEngine
-      const netDebit = item.vatAmount > 0 ? Math.max(0, item.amount - item.vatAmount) : item.amount;
+      const netDebit = vatAmt > 0 ? Math.max(0, Math.round((totalAmt - vatAmt) * 100) / 100) : totalAmt;
       const jvLines: Array<{
         accountCode: string;
         accountName: string;
@@ -358,50 +539,132 @@ export const FinancialRequestsPage: React.FC = () => {
           credit: 0,
         },
       ];
-      if (item.vatAmount > 0) {
+      if (vatAmt > 0) {
         jvLines.push({
           accountCode: '110801',
           accountName: 'ضريبة القيمة المضافة للمدخلات القابلة للاسترداد (Input VAT 15%)',
           description: `ضريبة مدخلات فاتورة ZATCA - ${item.referenceNo}`,
-          debit: item.vatAmount,
+          debit: vatAmt,
           credit: 0,
         });
       }
       jvLines.push({
         accountCode: '110201',
-        accountName: 'النقدية لدى البنوك والمصارف المحلية (حساب الجاري الرئيسي)',
+        accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
         description: `صرف مستحقات ${item.employeeName} بموجب سند ${voucherRef}`,
         debit: 0,
-        credit: item.amount,
+        credit: totalAmt,
       });
 
-      const anyEngine = journalEngine as any;
-      const jvRes =
-        typeof anyEngine.createEntry === 'function'
-          ? anyEngine.createEntry(activeCompany.id, {
-              entryDate: finVoucher.date,
-              entryType: 'AUTOMATIC',
-              sourceModule: item.tableKey.toUpperCase(),
-              sourceReference: voucherRef,
-              description: finVoucher.description,
-              createdBy: 'المدير المالي',
-              lines: jvLines,
-              autoPost: true,
-            })
-          : journalEngine.createJournalEntry(activeCompany.id, {
-              entryDate: finVoucher.date,
-              entryType: 'AUTOMATIC',
-              sourceModule: item.tableKey.toUpperCase(),
-              sourceReference: voucherRef,
-              description: finVoucher.description,
-              createdBy: 'المدير المالي',
-              lines: jvLines,
-              autoPost: true,
-            });
+      // 1. Post balanced double-entry journal entry via journalEngine FIRST (enforces period locks!)
+      const jvRes = journalEngine.createJournalEntry(targetCompany, {
+        entryDate: disbDate,
+        entryType: 'AUTOMATIC',
+        sourceModule: item.tableKey.toUpperCase(),
+        sourceReference: voucherRef,
+        description: disbDesc,
+        createdBy: 'المدير المالي',
+        lines: jvLines,
+        autoPost: true,
+      });
+
+      if (jvRes.error || !jvRes.entry) {
+        addNotification({
+          title: 'تعذر صرف وترحيل مستحقات الموارد البشرية',
+          message: jvRes.error || 'الفترة المالية مقفلة أو حدث خطأ في قيد اليومية.',
+          type: 'error',
+        });
+        return;
+      }
+
+      // 2. Update HR record status ONLY after journalEngine succeeds
+      await realErpDataStore.updateRecord<any>(item.tableKey, item.id, {
+        status: 'تم السداد والترحيل المالي',
+        disbursed_at: new Date().toISOString(),
+        gl_journal_ref: jvRes.entry.entryNumber,
+      });
+      setHrOutputs((prev) =>
+        prev.map((row) =>
+          row.id === item.id && row.tableKey === item.tableKey
+            ? { ...row, status: 'تم السداد والترحيل المالي' }
+            : row
+        )
+      );
+
+      // 3. Create payment voucher in financial_requests, vouchers & company_journal_entries with _autoJournalPosted: true
+      const createdAt = new Date().toISOString();
+      const finVoucher: FinancialReq = {
+        id: `FIN-HR-${Date.now().toString().slice(-5)}`,
+        company_id: targetCompany,
+        request_number: voucherRef,
+        request_no: voucherRef,
+        voucher_number: voucherRef,
+        voucher_type: 'سند صرف موارد بشرية',
+        paid_to: item.employeeName,
+        beneficiary: item.employeeName,
+        branch: item.department || 'الفرع الرئيسي - الرياض',
+        accounting_name: `${item.categoryLabel} — ${item.employeeName}`,
+        request_type: 'أخرى',
+        escalation: 'هام',
+        date: disbDate,
+        request_date: disbDate,
+        amount: totalAmt,
+        entry_type: 'مدين',
+        payment_method: 'تحويل بنكي',
+        description: disbDesc,
+        reason: disbDesc,
+        accounting_account: `${item.debitAccountCode} - ${item.debitAccountName}`,
+        bank_name: 'مصرف الراجحي',
+        account_owner: item.employeeName,
+        account_number: '100998877660',
+        iban: 'SA4480000000100998877660',
+        status: 'تم السداد',
+        applicant: 'تكامل الموارد البشرية والمالية الآلي',
+        requester_name: 'تكامل الموارد البشرية والمالية الآلي',
+        created_at: createdAt,
+        _autoJournalPosted: true,
+      };
+      await realErpDataStore.addRecord('financial_requests', finVoucher);
+      await realErpDataStore.addRecord('vouchers', {
+        id: finVoucher.id,
+        company_id: targetCompany,
+        voucher_number: voucherRef,
+        voucher_no: voucherRef,
+        voucher_type: 'سند صرف موارد بشرية',
+        type: 'صرف',
+        date: finVoucher.date,
+        beneficiary: item.employeeName,
+        payee: item.employeeName,
+        branch: finVoucher.branch,
+        amount: totalAmt,
+        payment_method: 'تحويل بنكي',
+        description: finVoucher.description,
+        status: 'معتمد ومصروف',
+        _autoJournalPosted: true,
+        created_at: createdAt,
+      });
+      await realErpDataStore.addRecord('company_journal_entries', {
+        id: jvRes.entry.id,
+        company_id: targetCompany,
+        entry_number: jvRes.entry.entryNumber,
+        ref_no: jvRes.entry.entryNumber,
+        entry_date: disbDate,
+        date: disbDate,
+        description: disbDesc,
+        total_debit: totalAmt,
+        total_credit: totalAmt,
+        status: 'POSTED',
+        source_module: item.tableKey.toUpperCase(),
+        source_reference: voucherRef,
+        lines: jvRes.entry.lines,
+        _autoJournalPosted: true,
+        created_at: createdAt,
+      });
+      setRequests((prev) => [finVoucher, ...prev]);
 
       addNotification({
         title: 'تم الاعتماد والصرف وترحيل القيد المالي',
-        message: `تم صرف (${item.categoryLabel}) للموظف (${item.employeeName}) بمبلغ ${item.amount.toLocaleString()} ⃁ وتوليد سند الصرف (${voucherRef}) وترحيل القيد المزدوج (#${jvRes?.entry?.entryNumber || voucherRef}).`,
+        message: `تم صرف (${item.categoryLabel}) للموظف (${item.employeeName}) بمبلغ ${totalAmt.toLocaleString()} ⃁ وتوليد سند الصرف (${voucherRef}) وترحيل القيد المزدوج (#${jvRes.entry.entryNumber}).`,
         type: 'success',
       });
     } catch (err: any) {
@@ -413,8 +676,17 @@ export const FinancialRequestsPage: React.FC = () => {
     }
   };
 
+  const custodyScopedRequests = isCustodyView
+    ? requests.filter(
+        (r) =>
+          r.request_type === 'عهدة فرع' ||
+          String(r.accounting_name || '').includes('عهد') ||
+          String(r.description || '').includes('عهد')
+      )
+    : requests;
+
   const getFilteredRequests = () => {
-    return requests.filter((r) => {
+    return custodyScopedRequests.filter((r) => {
       const matchesSearch =
         (r.request_number || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
         (r.paid_to || '').includes(searchQuery) ||
@@ -459,55 +731,74 @@ export const FinancialRequestsPage: React.FC = () => {
           />
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-              <span className="pill-tag-mint" style={{ fontSize: '11px' }}>FINANCIAL OPERATIONAL REQUESTS</span>
+              <span className="pill-tag-mint" style={{ fontSize: '11px' }}>
+                {isCustodyView ? 'PETTY CASH & CUSTODY MANAGEMENT' : 'FINANCIAL OPERATIONAL REQUESTS'}
+              </span>
             </div>
             <h1 className="display-sm" style={{ fontSize: '24px', fontWeight: 330, letterSpacing: '-0.02em', color: '#ffffff', margin: 0, fontFamily: 'var(--font-family-display)' }}>
-              إدارة الطلبات المالية والتشغيلية
+              {isCustodyView ? 'العهد النقدية المؤقتة والمستديمة' : 'إدارة الطلبات المالية والتشغيلية'}
             </h1>
             <p style={{ fontSize: '13px', color: '#adadad', margin: '4px 0 0 0', fontWeight: 420 }}>
-              إصدار طلبات سداد الرسوم الحكومية، الجوازات، تذاكر الطيران، وتسويات المكاتب الخارجية لـ{' '}
+              {isCustodyView
+                ? 'إدارة تأسيس وتغذية وتسوية العهد النقدية للفروع والمشرفين بحساب العهد (110102) لـ '
+                : 'إصدار طلبات سداد الرسوم الحكومية، الجوازات، تذاكر الطيران، وتسويات المكاتب الخارجية لـ '}
               <strong style={{ color: '#ffffff' }}>{activeCompany.name}</strong>
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            onClick={() => window.dispatchEvent(new CustomEvent('open-document-extractor'))}
-            className="button-outline-on-dark motion-spring-press"
-            style={{ fontSize: '12.5px', padding: '6px 16px', minHeight: '38px', borderColor: '#e0e0e0', background: '#ffffff', color: '#141414', fontWeight: 700 }}
-          >
-            <FileText className="w-4 h-4 ml-1 text-[#141414]" />
-            <span>استخلاص مطالبات وفواتير الصرف (PDF / Word / Excel)</span>
-          </button>
+          {!isCustodyView && (
+            <button
+              onClick={() => window.dispatchEvent(new CustomEvent('open-document-extractor'))}
+              className="button-outline-on-dark motion-spring-press"
+              style={{ fontSize: '12.5px', padding: '6px 16px', minHeight: '38px', borderColor: '#e0e0e0', background: '#ffffff', color: '#141414', fontWeight: 700 }}
+            >
+              <FileText className="w-4 h-4 ml-1 text-[#141414]" />
+              <span>استخلاص مطالبات وفواتير الصرف (PDF / Word / Excel)</span>
+            </button>
+          )}
 
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={() => {
+              if (isCustodyView) {
+                setRequestType('عهدة فرع');
+                setAccountingName('عهدة نقدية تشغيلية');
+              }
+              setShowAddModal(true);
+            }}
             className="button-white-pill motion-spring-press"
             style={{ fontSize: '12.5px', padding: '6px 18px', minHeight: '38px' }}
           >
             <Plus className="w-4 h-4 ml-1" />
-            <span>+ إنشاء طلب مالي جديد</span>
+            <span>{isCustodyView ? '+ صرف / تأسيس عهدة نقدية' : '+ إنشاء طلب مالي جديد'}</span>
           </button>
 
           <ExportDropdown
             sectionKey="financial_requests"
             data={currentDisplayList}
-            customTitle={`الطلبات المالية والمصروفات - ${activeCompany.name}`}
+            customTitle={`${isCustodyView ? 'العهد النقدية المؤقتة والمستديمة' : 'الطلبات المالية والمصروفات'} - ${activeCompany.name}`}
             variant="outline-dark"
-            buttonLabel="تصدير كشوفات الطلبات المالية (10 صيغ)"
+            buttonLabel={isCustodyView ? 'تصدير سجل العهد النقدية (10 صيغ)' : 'تصدير كشوفات الطلبات المالية (10 صيغ)'}
           />
         </div>
       </div>
 
       {/* Sub Tabs Navigation */}
       <div className="flex flex-wrap gap-2 border-b border-[#e0e0e0] pb-3">
-        {[
-          { id: 'all', label: `جميع الطلبات المالية (${requests.length})` },
-          { id: 'hr-outputs', label: `مخرجات الموارد البشرية والرواتب (${hrOutputs.length})` },
-          { id: 'incomplete', label: 'الطلبات غير المكتملة / قيد المراجعة' },
-          { id: 'paid', label: 'الطلبات المسددة والمقفلة' },
-        ].map((tab) => {
+        {(isCustodyView
+          ? [
+              { id: 'all', label: `جميع العهد النقدية (${custodyScopedRequests.length})` },
+              { id: 'incomplete', label: 'عهد بانتظار الاعتماد والصرف' },
+              { id: 'paid', label: 'العهد المصروفة والمقفلة' },
+            ]
+          : [
+              { id: 'all', label: `جميع الطلبات المالية (${custodyScopedRequests.length})` },
+              { id: 'hr-outputs', label: `مخرجات الموارد البشرية والرواتب (${hrOutputs.length})` },
+              { id: 'incomplete', label: 'الطلبات غير المكتملة / قيد المراجعة' },
+              { id: 'paid', label: 'الطلبات المسددة والمقفلة' },
+            ]
+        ).map((tab) => {
           const isActive = activeTab === tab.id;
           return (
             <button
@@ -535,7 +826,7 @@ export const FinancialRequestsPage: React.FC = () => {
       </div>
 
       {/* Live HR Financial Outputs Hub (مخرجات الموارد البشرية والرواتب) */}
-      {(activeTab === 'hr-outputs' || activeTab === 'all') && (
+      {!isCustodyView && (activeTab === 'hr-outputs' || activeTab === 'all') && (
         <div className="card-pricing p-6 bg-white rounded-3xl border border-[#e0e0e0] space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-3 pb-3 border-b border-[#e0e0e0]">
             <div>
@@ -605,7 +896,7 @@ export const FinancialRequestsPage: React.FC = () => {
                         </td>
                         <td className="p-3 text-[#141414] max-w-xs">{item.description}</td>
                         <td className="p-3 font-mono font-bold text-[#141414]">
-                          {item.amount.toLocaleString()} ⃁
+                          {(Number(item.amount) || 0).toLocaleString()} ⃁
                         </td>
                         <td className="p-3 text-[11px] text-[#707070] font-mono">
                           {item.debitAccountCode} — {item.debitAccountName}
@@ -689,7 +980,7 @@ export const FinancialRequestsPage: React.FC = () => {
                   </td>
                   <td className="p-3.5"><Badge text={r.request_type} type="purple" /></td>
                   <td className="p-3.5 text-[#141414]">{r.branch}</td>
-                  <td className="p-3.5 font-mono font-bold text-[#141414]">{r.amount.toLocaleString()} ⃁</td>
+                  <td className="p-3.5 font-mono font-bold text-[#141414]">{(Number(r.amount) || 0).toLocaleString()} ⃁</td>
                   <td className="p-3.5 text-[#141414]">{r.payment_method}</td>
                   <td className="p-3.5"><Badge text={r.escalation} type={r.escalation === 'شديد الأهمية' ? 'danger' : 'warning'} /></td>
                   <td className="p-3.5"><Badge text={r.status} type={r.status === 'تم السداد' ? 'success' : 'warning'} /></td>
@@ -740,7 +1031,7 @@ export const FinancialRequestsPage: React.FC = () => {
             <div className="p-5 bg-[#f3f3f3] border-b border-[#e0e0e0] text-[#141414] flex items-center justify-between shrink-0">
               <h3 className="font-bold text-base text-[#141414] flex items-center gap-2">
                 <FileText className="w-4 h-4 text-[#141414]" />
-                <span>إنشاء طلب مالي جديد</span>
+                <span>{isCustodyView ? 'تأسيس / تغذية عهدة نقدية جديدة' : 'إنشاء طلب مالي جديد'}</span>
               </h3>
               <button onClick={() => setShowAddModal(false)} className="p-1.5 rounded-full text-[#707070] hover:text-[#141414] hover:bg-[#141414] transition-colors">
                 <X className="w-5 h-5" />
@@ -818,8 +1109,18 @@ export const FinancialRequestsPage: React.FC = () => {
                   <input type="text" value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] focus:border-[#141414] focus:outline-none" />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#141414] mb-1">رقم الآيبان (IBAN)</label>
-                  <input type="text" value={iban} onChange={(e) => setIban(e.target.value)} placeholder="SA..." className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none" />
+                  <label className="block text-xs font-semibold text-[#141414] mb-1">
+                    رقم الآيبان (IBAN) {paymentMethod === 'تحويل بنكي' ? '*' : ''}
+                  </label>
+                  <input
+                    type="text"
+                    required={paymentMethod === 'تحويل بنكي'}
+                    maxLength={24}
+                    value={iban}
+                    onChange={(e) => setIban(e.target.value)}
+                    placeholder="SA0000000000000000000000"
+                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none"
+                  />
                 </div>
               </div>
 

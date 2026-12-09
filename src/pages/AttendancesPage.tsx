@@ -80,6 +80,15 @@ interface AttendanceRecordExtended extends EvaluatedAttendanceRecord {
   gps_latitude?: number;
   gps_longitude?: number;
   gps_accuracy_meters?: number;
+  ip_address?: string;
+  browser_info?: string;
+  device_info?: string;
+  device_fingerprint?: string;
+  network_location?: string;
+  office_ip_matched?: boolean;
+  office_scene_verified?: boolean;
+  office_scene_verdict?: string;
+  office_scene_objects?: string[];
 }
 
 interface CompanyEmployeeOption {
@@ -173,6 +182,19 @@ const normalizeAttendanceRecord = (
   gps_longitude: raw?.gps_longitude !== undefined ? Number(raw.gps_longitude) : undefined,
   gps_accuracy_meters:
     raw?.gps_accuracy_meters !== undefined ? Number(raw.gps_accuracy_meters) : undefined,
+  ip_address: raw?.ip_address ? String(raw.ip_address) : undefined,
+  browser_info: raw?.browser_info ? String(raw.browser_info) : undefined,
+  device_info: raw?.device_info ? String(raw.device_info) : undefined,
+  device_fingerprint: raw?.device_fingerprint ? String(raw.device_fingerprint) : undefined,
+  network_location: raw?.network_location ? String(raw.network_location) : undefined,
+  office_ip_matched:
+    raw?.office_ip_matched !== undefined ? Boolean(raw.office_ip_matched) : undefined,
+  office_scene_verified:
+    raw?.office_scene_verified !== undefined ? Boolean(raw.office_scene_verified) : undefined,
+  office_scene_verdict: raw?.office_scene_verdict ? String(raw.office_scene_verdict) : undefined,
+  office_scene_objects: Array.isArray(raw?.office_scene_objects)
+    ? raw.office_scene_objects.map(String)
+    : undefined,
   status:
     raw?.status === 'حاضر' ||
     raw?.status === 'متأخر' ||
@@ -1624,7 +1646,10 @@ export const AttendancesPage: React.FC = () => {
           (a.emp_name || '').toLowerCase().includes(q) ||
           (a.department || '').toLowerCase().includes(q) ||
           (a.date || '').toLowerCase().includes(q) ||
-          (a.shift_name || '').toLowerCase().includes(q)
+          (a.shift_name || '').toLowerCase().includes(q) ||
+          (a.ip_address || '').toLowerCase().includes(q) ||
+          (a.browser_info || '').toLowerCase().includes(q) ||
+          (a.device_info || '').toLowerCase().includes(q)
       ),
     [attendances, q]
   );
@@ -1911,6 +1936,33 @@ export const AttendancesPage: React.FC = () => {
                           <span className="text-[10px] text-[#707070]">
                             مسافة الفرع: {row.distance_meters} م
                           </span>
+                        )}
+                        {(row.ip_address || row.browser_info || row.device_info) && (
+                          <div className="flex flex-col gap-0.5 text-[10px] text-[#525252] mt-0.5">
+                            {row.ip_address && (
+                              <span className="font-mono font-bold text-[#141414]" dir="ltr">
+                                IP: {row.ip_address}
+                                {row.network_location ? ` (${row.network_location})` : ''}
+                              </span>
+                            )}
+                            {(row.browser_info || row.device_info) && (
+                              <span className="text-[#707070]">
+                                {row.device_info || row.browser_info}
+                              </span>
+                            )}
+                            {row.office_ip_matched !== undefined && (
+                              <span className="font-semibold text-[#141414]">
+                                {row.office_ip_matched
+                                  ? '✓ مطابق لـ IP المكتب الأساسي'
+                                  : '⚠ خارج IP المكتب الأساسي'}
+                              </span>
+                            )}
+                            {row.office_scene_objects && row.office_scene_objects.length > 0 && (
+                              <span className="text-[#525252]">
+                                بيئة المكتب: {row.office_scene_objects.join(' • ')}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </td>

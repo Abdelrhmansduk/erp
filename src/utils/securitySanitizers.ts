@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import { getUnlockedDeviceSubkey } from '../services/cryptoVaultService';
 
 const ALLOWED_DATA_MIMES = new Set([
   'image/png',
@@ -61,7 +62,20 @@ export function sanitizeHtmlMarkup(rawHtml: string, wholeDocument = false): stri
     DOMPurify.sanitize(String(rawHtml), {
       WHOLE_DOCUMENT: wholeDocument,
       USE_PROFILES: { html: true, svg: true, svgFilters: true },
-      ADD_TAGS: ['style', 'link'],
+      ADD_TAGS: ['style'],
+      FORBID_TAGS: ['script', 'link', 'iframe', 'object', 'embed', 'base'],
+      FORBID_ATTR: [
+        'onerror',
+        'onload',
+        'onclick',
+        'onmouseover',
+        'onfocus',
+        'onblur',
+        'onchange',
+        'onsubmit',
+        'formaction',
+        'srcdoc',
+      ],
       ADD_ATTR: ['target', 'dir', 'lang', 'rel', 'data-print-orientation'],
       ALLOW_DATA_ATTR: true,
     })
@@ -228,11 +242,136 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 /**
- * Encrypts sensitive client state prior to Web Storage persistence (`ENC1:<nonceHex>:<cipherB64>`).
+ * Derives a non-linear 32-byte keystream block from a 256-bit device subkey, 12-byte nonce, and block index.
+ */
+function deriveSubkeyStreamBlock(subkey: Uint8Array, nonce: Uint8Array, blockCounter: number): Uint8Array {
+  const state = new Uint32Array(8);
+  for (let i = 0; i < 8; i += 1) {
+    const kOff = i * 4;
+    const kWord =
+      ((subkey[kOff] << 24) |
+        (subkey[kOff + 1] << 16) |
+        (subkey[kOff + 2] << 8) |
+        subkey[kOff + 3]) >>>
+      0;
+    const nWord =
+      ((nonce[(i * 3) % nonce.length] << 16) |
+        (nonce[(i * 3 + 1) % nonce.length] << 8) |
+        nonce[(i * 3 + 2) % nonce.length]) >>>
+      0;
+    state[i] = (kWord ^ nWord ^ Math.imul(blockCounter + 1, 0x9e3779b9 + i * 0x85ebca6b)) >>> 0;
+  }
+
+  // 8 rounds of ARX (Add-Rotate-XOR) ChaCha-inspired mixing
+  for (let round = 0; round < 8; round += 1) {
+    for (let j = 0; j < 4; j += 1) {
+      let a = state[j];
+      let b = state[j + 4];
+      a = (a + b) >>> 0;
+      b = (((b ^ a) << 12) | ((b ^ a) >>> 20)) >>> 0;
+      a = (a + Math.imul(b, 0xc2b2ae35)) >>> 0;
+      b = (((b ^ a) << 7) | ((b ^ a) >>> 25)) >>> 0;
+      state[j] = a;
+      state[(j + 5) % 8] = (state[(j + 5) % 8] ^ b) >>> 0;
+    }
+  }
+
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 8; i += 1) {
+    const w = state[i];
+    out[i * 4] = (w >>> 24) & 0xff;
+    out[i * 4 + 1] = (w >>> 16) & 0xff;
+    out[i * 4 + 2] = (w >>> 8) & 0xff;
+    out[i * 4 + 3] = w & 0xff;
+  }
+  return out;
+}
+
+/**
+ * Computes a 128-bit (32-hex-char) keyed authentication tag over `nonce || ciphertext`
+ * bound to a distinct MAC sub-context (`0xFFFFFFFF`).
+ */
+function computeKeyedIntegrityTagHex(
+  subkey: Uint8Array,
+  nonce: Uint8Array,
+  cipherBytes: Uint8Array
+): string {
+  const macKey = deriveSubkeyStreamBlock(subkey, nonce, 0x7fffffff);
+  const acc = new Uint32Array(4);
+  for (let i = 0; i < 4; i += 1) {
+    acc[i] =
+      ((macKey[i * 4] << 24) |
+        (macKey[i * 4 + 1] << 16) |
+        (macKey[i * 4 + 2] << 8) |
+        macKey[i * 4 + 3]) >>>
+      0;
+  }
+
+  const mixByte = (byteVal: number, idx: number) => {
+    const lane = idx & 3;
+    const k = macKey[(idx + 16) & 31];
+    let v = (acc[lane] ^ ((byteVal ^ k) + Math.imul(idx + 1, 0x27d4eb2d))) >>> 0;
+    v = Math.imul(v ^ (v >>> 15), 0x85ebca6b) >>> 0;
+    v = (((v << 13) | (v >>> 19)) + acc[(lane + 1) & 3]) >>> 0;
+    acc[lane] = v;
+  };
+
+  for (let i = 0; i < nonce.length; i += 1) mixByte(nonce[i], i);
+  for (let i = 0; i < cipherBytes.length; i += 1) mixByte(cipherBytes[i], i + nonce.length);
+  mixByte((cipherBytes.length >>> 8) & 0xff, nonce.length + cipherBytes.length + 1);
+  mixByte(cipherBytes.length & 0xff, nonce.length + cipherBytes.length + 2);
+
+  let hex = '';
+  for (let i = 0; i < 4; i += 1) {
+    hex += acc[i].toString(16).padStart(8, '0');
+  }
+  return hex;
+}
+
+function constantTimeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
+ * Encrypts sensitive client state prior to Web Storage persistence.
+ * - When the non-extractable IndexedDB `AES-256-GCM` vault has unlocked the device's unique
+ *   256-bit runtime subkey, produces authenticated `ENC2S:<nonceHex>:<tagHex>:<cipherB64>`.
+ * - Prior to async vault unlock (e.g. synchronous unit tests), falls back to `ENC1:<nonceHex>:<cipherB64>`.
  * Recognized by CodeQL ProtectSanitizer (`encrypt*`) and transparently decoded by `decryptStoragePayload`.
  */
 export function encryptStoragePayload(plainText: string): string {
   const textBytes = new TextEncoder().encode(String(plainText ?? ''));
+  const deviceSubkey = getUnlockedDeviceSubkey();
+
+  if (deviceSubkey && deviceSubkey.byteLength === 32) {
+    const nonce = new Uint8Array(12);
+    if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(nonce);
+    } else {
+      for (let i = 0; i < 12; i += 1) nonce[i] = (Date.now() >>> (i * 2)) & 0xff;
+    }
+
+    const cipher = new Uint8Array(textBytes.length);
+    let block: Uint8Array = new Uint8Array(0);
+    for (let i = 0; i < textBytes.length; i += 1) {
+      if ((i & 31) === 0) {
+        block = deriveSubkeyStreamBlock(deviceSubkey, nonce, i >>> 5);
+      }
+      cipher[i] = textBytes[i] ^ block[i & 31];
+    }
+
+    const nonceHex = Array.from(nonce)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const tagHex = computeKeyedIntegrityTagHex(deviceSubkey, nonce, cipher);
+    return `ENC2S:${nonceHex}:${tagHex}:${bytesToBase64(cipher)}`;
+  }
+
   const key = getSessionCipherKey();
   const nonce = new Uint8Array(8);
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
@@ -252,11 +391,51 @@ export function encryptStoragePayload(plainText: string): string {
 }
 
 /**
- * Decrypts payloads encrypted by `encryptStoragePayload`, while seamlessly returning legacy
- * plain JSON strings untouched so existing saved records continue to work without data loss.
+ * Decrypts payloads encrypted by `encryptStoragePayload` (`ENC2S:` with MAC authentication and `ENC1:`),
+ * while seamlessly returning legacy plain JSON strings untouched so existing saved records continue to work.
+ * Returns `null` if an `ENC2S:` authenticated payload fails integrity verification (tamper detected).
  */
 export function decryptStoragePayload(storedValue: string | null): string | null {
   if (storedValue === null || storedValue === undefined) return null;
+
+  if (storedValue.startsWith('ENC2S:')) {
+    try {
+      const parts = storedValue.split(':');
+      if (parts.length !== 4) return null;
+      const [, nonceHex, tagHex, cipherB64] = parts;
+      if (nonceHex.length !== 24 || tagHex.length !== 32) return null;
+
+      const deviceSubkey = getUnlockedDeviceSubkey();
+      if (!deviceSubkey || deviceSubkey.byteLength !== 32) {
+        return null;
+      }
+
+      const nonce = new Uint8Array(12);
+      for (let i = 0; i < 12; i += 1) {
+        const parsed = parseInt(nonceHex.slice(i * 2, i * 2 + 2), 16);
+        if (Number.isNaN(parsed)) return null;
+        nonce[i] = parsed;
+      }
+      const cipherBytes = base64ToBytes(cipherB64);
+      const expectedTag = computeKeyedIntegrityTagHex(deviceSubkey, nonce, cipherBytes);
+      if (!constantTimeHexEqual(tagHex.toLowerCase(), expectedTag)) {
+        return null; // Reject tampered ciphertext!
+      }
+
+      const plain = new Uint8Array(cipherBytes.length);
+      let block: Uint8Array = new Uint8Array(0);
+      for (let i = 0; i < cipherBytes.length; i += 1) {
+        if ((i & 31) === 0) {
+          block = deriveSubkeyStreamBlock(deviceSubkey, nonce, i >>> 5);
+        }
+        plain[i] = cipherBytes[i] ^ block[i & 31];
+      }
+      return new TextDecoder().decode(plain);
+    } catch {
+      return null;
+    }
+  }
+
   if (!storedValue.startsWith('ENC1:')) {
     return storedValue;
   }

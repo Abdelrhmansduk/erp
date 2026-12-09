@@ -1,9 +1,14 @@
 import { CompanyId } from '../../types';
-import { normalizeCompanyId } from '../../contexts/CompanyContext';
 import { domainEventBus } from '../domainEventBus';
 import { erpIndexedStorage } from '../storage/erpIndexedStorage';
 import { chartOfAccountsService } from './chartOfAccountsService';
-import { ifrsFinancialEngineService } from './ifrsFinancialEngineService';
+import {
+  ifrsFinancialEngineService,
+  normalizeAccountingCompanyId,
+} from './ifrsFinancialEngineService';
+
+type EntityCompanyCode = 'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR';
+const ENTITY_COMPANY_CODES: readonly EntityCompanyCode[] = ['SAF', 'YAQ', 'TOP', 'KAS', 'DAR'];
 
 export type OperationalTransactionType =
   | 'RECRUITMENT_CONTRACT'
@@ -110,7 +115,54 @@ const INITIAL_JOURNALS_MAP: Record<string, JournalEntry[]> = {
   DAR: [],
 };
 
-const STORAGE_KEY = 'ALSULAIM_ERP_DB_V1_company_journal_entries';
+const LEGACY_STORAGE_KEY = 'ALSULAIM_ERP_DB_V1_company_journal_entries';
+const JOURNAL_STORAGE_KEY_PREFIX = 'ALSULAIM_JOURNAL_ENGINE_V2_';
+const LEGACY_MIGRATION_FLAG_KEY = 'ALSULAIM_JOURNAL_ENGINE_V2_MIGRATED';
+let uniqueIdSeq = 0;
+
+function nextUniqueId(prefix: string): string {
+  uniqueIdSeq = (uniqueIdSeq + 1) % 1_000_000;
+  return `${prefix}-${Date.now()}-${uniqueIdSeq}`;
+}
+
+const VALID_COMPANY_IDS = new Set<string>(['SAF', 'YAQ', 'TOP', 'KAS', 'DAR']);
+
+export function resolveTransactionDedupFamily(sourceModuleOrType?: string): string {
+  const s = String(sourceModuleOrType || '').trim().toUpperCase();
+  if (s === 'RECRUITMENT_CONTRACT' || s === 'CONTRACT' || s === 'CONTRACTS') return 'FAM_RECRUITMENT_CONTRACT';
+  if (s === 'RENT_CONTRACT' || s === 'RENTAL_CONTRACT' || s === 'RENT_CONTRACTS') return 'FAM_RENT_CONTRACT';
+  if (s === 'SPONSORSHIP_TRANSFER' || s === 'SPONSORSHIP_TRANSFERS') return 'FAM_SPONSORSHIP_TRANSFER';
+  if (s === 'RECEIPT_VOUCHER' || s === 'RECEIPT') return 'FAM_RECEIPT_VOUCHER';
+  if (s === 'PAYMENT_VOUCHER' || s === 'PAYMENT') return 'FAM_PAYMENT_VOUCHER';
+  if (s === 'ZATCA_INVOICE' || s === 'SALES_INVOICE_ISSUED' || s === 'INVOICE' || s === 'INVOICES') {
+    return 'FAM_SALES_INVOICE';
+  }
+  if (s === 'ZATCA_CREDIT_NOTE' || s === 'CREDIT_NOTE') return 'FAM_CREDIT_NOTE';
+  if (s === 'MUSANED_ESCROW_RELEASE' || s === 'MUSANED_ESCROW') return 'FAM_MUSANED_ESCROW_RELEASE';
+  if (s === 'WPS_PAYROLL' || s === 'PAYROLL') return 'FAM_WPS_PAYROLL';
+  return s || 'FAM_GENERIC';
+}
+
+function resolveCompanyFromCostCenterOrContext(raw?: string): CompanyId {
+  const upper = String(raw || '').trim().toUpperCase();
+  if (VALID_COMPANY_IDS.has(upper)) return upper as CompanyId;
+  const match = upper.match(/(?:^|[-_\s])(SAF|YAQ|TOP|KAS|DAR)(?:$|[-_\s])/);
+  if (match?.[1]) return match[1] as CompanyId;
+  if (upper.includes('SHL')) return 'DAR';
+  if (upper.includes('SAW')) return 'YAQ';
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const active = window.localStorage.getItem('alsulaim_active_company');
+      if (active) {
+        const normActive = normalizeAccountingCompanyId(active);
+        if (normActive !== 'all') return normActive;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return 'SAF';
+}
 
 function roundCurrencySar(value: number): number {
   return Math.round((Number(value) || 0) * 100) / 100;
@@ -120,36 +172,113 @@ function toHalalas(value: number): number {
   return Math.round((Number(value) || 0) * 100);
 }
 
-function loadPersistedJournals(): Record<string, JournalEntry[]> {
-  const parsed = erpIndexedStorage.getSync<JournalEntry[] | null>(STORAGE_KEY, null);
-  if (Array.isArray(parsed)) {
-    const map: Record<string, JournalEntry[]> = { SAF: [], YAQ: [], TOP: [], KAS: [], DAR: [] };
-    parsed.forEach((j) => {
-      const c = j.companyId || 'SAF';
-      if (!map[c]) map[c] = [];
-      map[c].push(j);
-    });
-    return map;
-  }
-  return structuredClone(INITIAL_JOURNALS_MAP);
+function isValidCamelCaseJournalEntry(candidate: any): candidate is JournalEntry {
+  return Boolean(
+    candidate &&
+      typeof candidate === 'object' &&
+      Array.isArray(candidate.lines) &&
+      typeof candidate.entryNumber === 'string' &&
+      typeof candidate.entryDate === 'string' &&
+      typeof candidate.totalDebit === 'number' &&
+      typeof candidate.totalCredit === 'number'
+  );
 }
 
-function savePersistedJournals(map: Record<string, JournalEntry[]>) {
-  try {
-    const flat = Object.values(map).flat();
-    erpIndexedStorage.setSync(STORAGE_KEY, flat);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('alsulaim_erp_journals_updated', { detail: flat }));
+function resolveStrictMigrationCompany(rawRecord: any): CompanyId | null {
+  const explicitRaw = String(rawRecord?.companyId || rawRecord?.company_id || '').trim();
+  if (explicitRaw) {
+    const upper = explicitRaw.toUpperCase();
+    if (upper === 'ALL' || upper === 'GRP' || upper === 'HQ' || upper === 'HOLDING') {
+      return null;
     }
+    if (upper === 'SAF' || upper === 'MASI') return 'SAF';
+    if (upper === 'YAQ' || upper === 'YAQOOT' || upper === 'SAW') return 'YAQ';
+    if (upper === 'TOP' || upper === 'TOPAZ') return 'TOP';
+    if (upper === 'DAR' || upper === 'RUWAD' || upper === 'SHELTER' || upper === 'SHL') return 'DAR';
+    if (upper === 'KAS') return 'KAS';
+    return null;
+  }
+  const entryNo = String(rawRecord?.entryNumber || '').trim().toUpperCase();
+  const prefixMatch = entryNo.match(/^(SAF|YAQ|TOP|KAS|DAR)-JV-/);
+  if (prefixMatch?.[1]) {
+    return prefixMatch[1] as CompanyId;
+  }
+  return null;
+}
+
+function dispatchJournalUpdateEvents(detail?: unknown): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('alsulaim_erp_journals_updated', { detail }));
+  window.dispatchEvent(new CustomEvent('erp_journals_updated', { detail }));
+}
+
+function loadPersistedJournals(): Record<string, JournalEntry[]> {
+  const map: Record<string, JournalEntry[]> = structuredClone(INITIAL_JOURNALS_MAP);
+  for (const cid of ENTITY_COMPANY_CODES) {
+    const perComp = erpIndexedStorage.getSync<JournalEntry[] | null>(
+      `${JOURNAL_STORAGE_KEY_PREFIX}${cid}`,
+      null
+    );
+    if (Array.isArray(perComp)) {
+      map[cid] = perComp.filter((j) => isValidCamelCaseJournalEntry(j));
+    }
+  }
+
+  const alreadyMigrated = erpIndexedStorage.getSync<boolean>(LEGACY_MIGRATION_FLAG_KEY, false);
+  if (!alreadyMigrated) {
+    const legacyParsed = erpIndexedStorage.getSync<any[] | null>(LEGACY_STORAGE_KEY, null);
+    if (Array.isArray(legacyParsed)) {
+      const dirtyCompanies = new Set<CompanyId>();
+      for (const item of legacyParsed) {
+        if (!isValidCamelCaseJournalEntry(item)) continue;
+        const targetComp = resolveStrictMigrationCompany(item);
+        if (!targetComp) continue;
+        const existingIds = new Set((map[targetComp] || []).map((e) => e.id));
+        if (!existingIds.has(item.id)) {
+          map[targetComp].push({
+            ...item,
+            companyId: targetComp,
+          });
+          dirtyCompanies.add(targetComp);
+        }
+      }
+      for (const cid of dirtyCompanies) {
+        erpIndexedStorage.setSync(`${JOURNAL_STORAGE_KEY_PREFIX}${cid}`, map[cid]);
+      }
+      erpIndexedStorage.setSync(LEGACY_MIGRATION_FLAG_KEY, true);
+    }
+  }
+
+  return map;
+}
+
+function savePersistedJournals(map: Record<string, JournalEntry[]>, changedCompany?: CompanyId) {
+  try {
+    if (changedCompany && VALID_COMPANY_IDS.has(changedCompany)) {
+      erpIndexedStorage.setSync(
+        `${JOURNAL_STORAGE_KEY_PREFIX}${changedCompany}`,
+        map[changedCompany] || []
+      );
+    } else {
+      for (const cid of ENTITY_COMPANY_CODES) {
+        erpIndexedStorage.setSync(`${JOURNAL_STORAGE_KEY_PREFIX}${cid}`, map[cid] || []);
+      }
+    }
+    const flat = ENTITY_COMPANY_CODES.flatMap((cid) => map[cid] || []);
+    dispatchJournalUpdateEvents(flat);
   } catch (e) {
     console.error('Failed to persist journals', e);
   }
 }
 
-function syncPostedJournalToLedgers(companyId: CompanyId, lines: JournalLine[]) {
+function syncPostedJournalToLedgers(
+  companyId: CompanyId,
+  lines: JournalLine[],
+  factor: 1 | -1 = 1
+) {
   try {
-    chartOfAccountsService.applyJournalLinesToAccounts(companyId, lines, 1);
-    ifrsFinancialEngineService.applyJournalLinesToTrialBalance(companyId, lines, 1);
+    chartOfAccountsService.applyJournalLinesToAccounts(companyId, lines, factor);
+    ifrsFinancialEngineService.applyJournalLinesToTrialBalance(companyId, lines, factor);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('alsulaim_erp_accounting_synced', {
@@ -166,79 +295,102 @@ const FISCAL_PERIOD_LOCKS_KEY = 'erp_fiscal_locked_periods_v1';
 const DEFAULT_LOCKED_PERIODS = ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06'];
 
 function loadLockedPeriodsMap(): Record<string, string[]> {
-  try {
-    const parsed = erpIndexedStorage.getSync<Record<string, string[]> | null>(FISCAL_PERIOD_LOCKS_KEY, null);
-    if (parsed && typeof parsed === 'object') return parsed;
-  } catch (err) {
-    console.warn('[journalEngine] Failed to read fiscal period lock storage:', err);
-  }
-  return {
+  const defaultMap: Record<string, string[]> = {
     SAF: [...DEFAULT_LOCKED_PERIODS],
     YAQ: [...DEFAULT_LOCKED_PERIODS],
     TOP: [...DEFAULT_LOCKED_PERIODS],
     KAS: [...DEFAULT_LOCKED_PERIODS],
     DAR: [...DEFAULT_LOCKED_PERIODS],
   };
+  try {
+    const parsed = erpIndexedStorage.getSync<Record<string, string[]> | null>(FISCAL_PERIOD_LOCKS_KEY, null);
+    if (parsed && typeof parsed === 'object') {
+      const globalLegacy = Array.isArray(parsed.ALL) ? parsed.ALL : [];
+      const cleanMap: Record<string, string[]> = {};
+      for (const cid of ENTITY_COMPANY_CODES) {
+        const compList = Array.isArray(parsed[cid]) ? parsed[cid] : defaultMap[cid];
+        cleanMap[cid] = Array.from(new Set([...compList, ...globalLegacy])).sort();
+      }
+      return cleanMap;
+    }
+  } catch (err) {
+    console.warn('[journalEngine] Failed to read fiscal period lock storage:', err);
+  }
+  return defaultMap;
 }
 
 function saveLockedPeriodsMap(map: Record<string, string[]>): void {
   try {
-    erpIndexedStorage.setSync(FISCAL_PERIOD_LOCKS_KEY, map);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('erp_journals_updated'));
+    const clean: Record<string, string[]> = {};
+    for (const cid of ENTITY_COMPANY_CODES) {
+      clean[cid] = Array.from(new Set(map[cid] || [])).sort();
     }
+    erpIndexedStorage.setSync(FISCAL_PERIOD_LOCKS_KEY, clean);
+    dispatchJournalUpdateEvents({ lockedPeriods: clean });
   } catch (err) {
     console.warn('[journalEngine] Failed to persist fiscal period lock storage:', err);
   }
 }
 
-let CURRENT_MAP = loadPersistedJournals();
+let CURRENT_MAP: Record<string, JournalEntry[]> = structuredClone(INITIAL_JOURNALS_MAP);
 
 export const journalEngine = {
   /**
    * Fiscal Period Lock Controls (قفل الفترات المحاسبية الشهرية والسنوية)
    */
-  getLockedPeriods(companyId: CompanyId): string[] {
-    const norm = normalizeCompanyId(companyId);
-    const target = norm === 'all' ? 'SAF' : norm;
+  getLockedPeriods(companyId: CompanyId | string): string[] {
+    const norm = normalizeAccountingCompanyId(companyId);
     const map = loadLockedPeriodsMap();
-    const list = new Set<string>([...(map[target] || []), ...(map['ALL'] || [])]);
-    return Array.from(list).sort();
+    if (norm === 'all') {
+      const unionSet = new Set<string>();
+      for (const cid of ENTITY_COMPANY_CODES) {
+        for (const p of map[cid] || []) {
+          unionSet.add(p);
+        }
+      }
+      return Array.from(unionSet).sort();
+    }
+    return Array.from(new Set(map[norm] || [])).sort();
   },
 
-  isPeriodLocked(companyId: CompanyId, dateOrPeriod: string): boolean {
+  isPeriodLocked(companyId: CompanyId | string, dateOrPeriod: string): boolean {
     if (!dateOrPeriod) return false;
     const periodYm = dateOrPeriod.slice(0, 7); // YYYY-MM
-    const locked = this.getLockedPeriods(companyId);
-    return locked.includes(periodYm);
+    const norm = normalizeAccountingCompanyId(companyId);
+    const map = loadLockedPeriodsMap();
+    if (norm === 'all') {
+      return ENTITY_COMPANY_CODES.some((cid) => (map[cid] || []).includes(periodYm));
+    }
+    return (map[norm] || []).includes(periodYm);
   },
 
-  lockFiscalPeriod(companyId: CompanyId, periodYm: string): string[] {
-    const norm = normalizeCompanyId(companyId);
-    const target = norm === 'all' ? 'SAF' : norm;
+  lockFiscalPeriod(companyId: CompanyId | string, periodYm: string): string[] {
+    const norm = normalizeAccountingCompanyId(companyId);
     const ym = periodYm.slice(0, 7);
     const map = loadLockedPeriodsMap();
-    const current = new Set<string>(map[target] || []);
-    current.add(ym);
-    map[target] = Array.from(current).sort();
-    saveLockedPeriodsMap(map);
-    return this.getLockedPeriods(companyId);
-  },
-
-  unlockFiscalPeriod(companyId: CompanyId, periodYm: string): string[] {
-    const norm = normalizeCompanyId(companyId);
-    const target = norm === 'all' ? 'SAF' : norm;
-    const ym = periodYm.slice(0, 7);
-    const map = loadLockedPeriodsMap();
-    map[target] = (map[target] || []).filter((p) => p !== ym);
-    if (map['ALL']) {
-      map['ALL'] = map['ALL'].filter((p) => p !== ym);
+    const targets: readonly EntityCompanyCode[] = norm === 'all' ? ENTITY_COMPANY_CODES : [norm];
+    for (const cid of targets) {
+      const current = new Set<string>(map[cid] || []);
+      current.add(ym);
+      map[cid] = Array.from(current).sort();
     }
     saveLockedPeriodsMap(map);
     return this.getLockedPeriods(companyId);
   },
 
-  togglePeriodLock(companyId: CompanyId, periodYm: string): { locked: boolean; periods: string[] } {
+  unlockFiscalPeriod(companyId: CompanyId | string, periodYm: string): string[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    const ym = periodYm.slice(0, 7);
+    const map = loadLockedPeriodsMap();
+    const targets: readonly EntityCompanyCode[] = norm === 'all' ? ENTITY_COMPANY_CODES : [norm];
+    for (const cid of targets) {
+      map[cid] = (map[cid] || []).filter((p) => p !== ym);
+    }
+    saveLockedPeriodsMap(map);
+    return this.getLockedPeriods(companyId);
+  },
+
+  togglePeriodLock(companyId: CompanyId | string, periodYm: string): { locked: boolean; periods: string[] } {
     const ym = periodYm.slice(0, 7);
     if (this.isPeriodLocked(companyId, ym)) {
       const periods = this.unlockFiscalPeriod(companyId, ym);
@@ -249,15 +401,20 @@ export const journalEngine = {
   },
 
   /**
-   * Get all journal entries for a company
+   * Get all journal entries for a company (or aggregate all 5 companies sorted descending when 'all' / 'HQ' / 'HOLDING')
    */
-  getJournalsByCompany(companyId: CompanyId): JournalEntry[] {
+  getJournalsByCompany(companyId: CompanyId | string): JournalEntry[] {
     CURRENT_MAP = loadPersistedJournals();
-    const norm = normalizeCompanyId(companyId);
+    const norm = normalizeAccountingCompanyId(companyId);
     if (norm === 'all') {
-      return Object.values(CURRENT_MAP)
-        .flat()
-        .map((j) => ({ ...j, date: j.date || j.entryDate }));
+      return ENTITY_COMPANY_CODES.flatMap((cid) => CURRENT_MAP[cid] || [])
+        .map((j) => ({ ...j, date: j.date || j.entryDate }))
+        .toSorted((a, b) => {
+          const dA = String(a.entryDate || a.date || '');
+          const dB = String(b.entryDate || b.date || '');
+          if (dA !== dB) return dB.localeCompare(dA);
+          return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+        });
     }
     return (CURRENT_MAP[norm] || []).map((j) => ({ ...j, date: j.date || j.entryDate }));
   },
@@ -265,20 +422,35 @@ export const journalEngine = {
   /**
    * Generate next sequential entry number for company (e.g. SAF-JV-2026-0002)
    */
-  generateEntryNumber(companyId: CompanyId): string {
-    const norm = normalizeCompanyId(companyId);
+  generateEntryNumber(companyId: CompanyId | string): string {
+    const norm = normalizeAccountingCompanyId(companyId);
     const prefix = norm === 'all' ? 'SAF' : norm;
     const currentYear = new Date().getFullYear();
-    const existing = this.getJournalsByCompany(prefix as CompanyId);
-    const nextSeq = existing.length + 1;
-    return `${prefix}-JV-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
+    const existing = this.getJournalsByCompany(prefix);
+    const usedNumbers = new Set(existing.map((j) => j.entryNumber));
+    const rx = new RegExp(`^${prefix}-JV-${currentYear}-(\\d+)$`);
+    let maxSeq = 0;
+    for (const j of existing) {
+      const m = rx.exec(String(j.entryNumber || ''));
+      if (m?.[1]) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+      }
+    }
+    let nextSeq = Math.max(existing.length, maxSeq) + 1;
+    let candidate = `${prefix}-JV-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
+    while (usedNumbers.has(candidate)) {
+      nextSeq += 1;
+      candidate = `${prefix}-JV-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
+    }
+    return candidate;
   },
 
   /**
    * Create a double-entry journal entry with strict Debit == Credit validation
    */
   createJournalEntry(
-    companyId: CompanyId,
+    companyId: CompanyId | string,
     params: {
       entryDate?: string;
       date?: string;
@@ -292,9 +464,11 @@ export const journalEngine = {
       createdBy: string;
       lines: Array<Omit<JournalLine, 'id' | 'accountName'> & { accountName?: string }>;
       autoPost?: boolean;
+      _skipLedgerSync?: boolean;
     }
   ): { entry: JournalEntry | null; error: string | null } {
-    const norm = normalizeCompanyId(companyId);
+    CURRENT_MAP = loadPersistedJournals();
+    const norm = normalizeAccountingCompanyId(companyId);
     const targetCompany = norm === 'all' ? 'SAF' : norm;
     const effectiveEntryDate = params.entryDate || params.date || new Date().toISOString().split('T')[0];
 
@@ -330,8 +504,27 @@ export const journalEngine = {
     const entryNumber = this.generateEntryNumber(targetCompany);
     const isPosted = params.autoPost ?? false;
 
+    const normalizedLines: JournalLine[] = params.lines.map((l, index) => {
+      const canonicalCode = chartOfAccountsService.resolveAccountCode(
+        targetCompany,
+        l.accountCode,
+        l.accountName
+      );
+      return {
+        ...l,
+        accountCode: canonicalCode,
+        accountName:
+          l.accountName ||
+          chartOfAccountsService.getAccountByCode(targetCompany, canonicalCode)?.nameAr ||
+          canonicalCode,
+        debit: roundCurrencySar(l.debit),
+        credit: roundCurrencySar(l.credit),
+        id: nextUniqueId(`jl-${index}`),
+      };
+    });
+
     const newEntry: JournalEntry = {
-      id: `jv-${targetCompany.toLowerCase()}-${Date.now()}`,
+      id: nextUniqueId(`jv-${targetCompany.toLowerCase()}`),
       companyId: targetCompany,
       entryNumber,
       entryDate: effectiveEntryDate,
@@ -349,16 +542,7 @@ export const journalEngine = {
       createdBy: params.createdBy,
       postedAt: isPosted ? new Date().toISOString() : undefined,
       createdAt: new Date().toISOString(),
-      lines: params.lines.map((l, index) => ({
-        ...l,
-        accountName:
-          l.accountName ||
-          chartOfAccountsService.getAccountByCode(targetCompany, l.accountCode)?.nameAr ||
-          l.accountCode,
-        debit: roundCurrencySar(l.debit),
-        credit: roundCurrencySar(l.credit),
-        id: `jl-${index}-${Date.now()}`,
-      })),
+      lines: normalizedLines,
     };
 
     if (!CURRENT_MAP[targetCompany]) {
@@ -366,10 +550,10 @@ export const journalEngine = {
     }
 
     CURRENT_MAP[targetCompany].unshift(newEntry);
-    savePersistedJournals(CURRENT_MAP);
+    savePersistedJournals(CURRENT_MAP, targetCompany);
 
-    if (isPosted) {
-      syncPostedJournalToLedgers(targetCompany, newEntry.lines);
+    if (isPosted && !params._skipLedgerSync) {
+      syncPostedJournalToLedgers(targetCompany, newEntry.lines, 1);
       void domainEventBus.publishDomainEvent({
         companyId: targetCompany,
         aggregateType: 'JOURNAL_ENTRY',
@@ -390,12 +574,25 @@ export const journalEngine = {
   /**
    * Post a draft journal entry (Irreversible without Reversal entry)
    */
-  postJournalEntry(companyId: CompanyId, entryId: string, approvedBy: string): { success: boolean; error: string | null } {
+  postJournalEntry(
+    companyId: CompanyId | string,
+    entryId: string,
+    approvedBy: string
+  ): { success: boolean; error: string | null } {
     CURRENT_MAP = loadPersistedJournals();
-    const norm = normalizeCompanyId(companyId);
-    const targetCompany = norm === 'all' ? 'SAF' : norm;
-    const journals = CURRENT_MAP[targetCompany] || [];
-    const entry = journals.find((j) => j.id === entryId);
+    const norm = normalizeAccountingCompanyId(companyId);
+    let targetCompany: EntityCompanyCode = norm === 'all' ? 'SAF' : norm;
+    let entry = (CURRENT_MAP[targetCompany] || []).find((j) => j.id === entryId);
+    if (!entry && norm === 'all') {
+      for (const cid of ENTITY_COMPANY_CODES) {
+        const found = (CURRENT_MAP[cid] || []).find((j) => j.id === entryId);
+        if (found) {
+          targetCompany = cid;
+          entry = found;
+          break;
+        }
+      }
+    }
 
     if (!entry) {
       return { success: false, error: 'القيد المحاسبي غير موجود.' };
@@ -416,8 +613,8 @@ export const journalEngine = {
     entry.approvedBy = approvedBy;
     entry.postedAt = new Date().toISOString();
 
-    savePersistedJournals(CURRENT_MAP);
-    syncPostedJournalToLedgers(targetCompany, entry.lines);
+    savePersistedJournals(CURRENT_MAP, targetCompany);
+    syncPostedJournalToLedgers(targetCompany, entry.lines, 1);
 
     void domainEventBus.publishDomainEvent({
       companyId: targetCompany,
@@ -439,15 +636,24 @@ export const journalEngine = {
    * Append-Only Ledger Guard: Direct modification of POSTED entries is strictly forbidden (rules.md §4.1).
    */
   updateJournalEntry(
-    companyId: CompanyId,
+    companyId: CompanyId | string,
     entryId: string,
     updates: Partial<Pick<JournalEntry, 'description' | 'lines'>>
   ): { entry: JournalEntry | null; error: string | null } {
     CURRENT_MAP = loadPersistedJournals();
-    const norm = normalizeCompanyId(companyId);
-    const targetCompany = norm === 'all' ? 'SAF' : norm;
-    const journals = CURRENT_MAP[targetCompany] || [];
-    const entry = journals.find((j) => j.id === entryId);
+    const norm = normalizeAccountingCompanyId(companyId);
+    let targetCompany: EntityCompanyCode = norm === 'all' ? 'SAF' : norm;
+    let entry = (CURRENT_MAP[targetCompany] || []).find((j) => j.id === entryId);
+    if (!entry && norm === 'all') {
+      for (const cid of ENTITY_COMPANY_CODES) {
+        const found = (CURRENT_MAP[cid] || []).find((j) => j.id === entryId);
+        if (found) {
+          targetCompany = cid;
+          entry = found;
+          break;
+        }
+      }
+    }
 
     if (!entry) {
       return { entry: null, error: 'القيد المحاسبي غير موجود.' };
@@ -476,28 +682,55 @@ export const journalEngine = {
           error: `[Double Entry Error] تعديل القيد غير متوازن! إجمالي المدين (${(debitHalalas / 100).toFixed(2)}) لا يساوي إجمالي الدائن (${(creditHalalas / 100).toFixed(2)}).`,
         };
       }
-      entry.lines = updates.lines.map((l, idx) => ({
-        ...l,
-        id: l.id || `jl-${idx}-${Date.now()}`,
-        debit: roundCurrencySar(l.debit),
-        credit: roundCurrencySar(l.credit),
-      }));
+      entry.lines = updates.lines.map((l, idx) => {
+        const canonicalCode = chartOfAccountsService.resolveAccountCode(
+          targetCompany,
+          l.accountCode,
+          l.accountName
+        );
+        return {
+          ...l,
+          accountCode: canonicalCode,
+          accountName:
+            l.accountName ||
+            chartOfAccountsService.getAccountByCode(targetCompany, canonicalCode)?.nameAr ||
+            canonicalCode,
+          id: l.id || nextUniqueId(`jl-${idx}`),
+          debit: roundCurrencySar(l.debit),
+          credit: roundCurrencySar(l.credit),
+        };
+      });
       entry.totalDebit = debitHalalas / 100;
       entry.totalCredit = creditHalalas / 100;
     }
-    savePersistedJournals(CURRENT_MAP);
+    savePersistedJournals(CURRENT_MAP, targetCompany);
     return { entry, error: null };
   },
 
   /**
    * Append-Only Ledger Guard: Deleting POSTED entries is strictly forbidden (rules.md §4.1).
    */
-  deleteJournalEntry(companyId: CompanyId, entryId: string): { success: boolean; error: string | null } {
+  deleteJournalEntry(
+    companyId: CompanyId | string,
+    entryId: string
+  ): { success: boolean; error: string | null } {
     CURRENT_MAP = loadPersistedJournals();
-    const norm = normalizeCompanyId(companyId);
-    const targetCompany = norm === 'all' ? 'SAF' : norm;
-    const journals = CURRENT_MAP[targetCompany] || [];
-    const idx = journals.findIndex((j) => j.id === entryId);
+    const norm = normalizeAccountingCompanyId(companyId);
+    let targetCompany: EntityCompanyCode = norm === 'all' ? 'SAF' : norm;
+    let journals = CURRENT_MAP[targetCompany] || [];
+    let idx = journals.findIndex((j) => j.id === entryId);
+    if (idx === -1 && norm === 'all') {
+      for (const cid of ENTITY_COMPANY_CODES) {
+        const cList = CURRENT_MAP[cid] || [];
+        const cIdx = cList.findIndex((j) => j.id === entryId);
+        if (cIdx !== -1) {
+          targetCompany = cid;
+          journals = cList;
+          idx = cIdx;
+          break;
+        }
+      }
+    }
 
     if (idx === -1) {
       return { success: false, error: 'القيد المحاسبي غير موجود.' };
@@ -512,28 +745,54 @@ export const journalEngine = {
     }
 
     journals.splice(idx, 1);
-    savePersistedJournals(CURRENT_MAP);
+    savePersistedJournals(CURRENT_MAP, targetCompany);
     return { success: true, error: null };
   },
 
   /**
-   * Creates an immutable Reversal Entry (قيد عكسي) that swaps Debit and Credit lines of a POSTED entry
-   * and marks the original entry as REVERSED (TASK-303 / architecture.md §8.2).
+   * Creates an immutable Reversal Entry (قيد عكسي) that swaps Debit and Credit lines of a POSTED entry,
+   * cleanly negates period turnover & net balance, and marks the original entry as REVERSED.
    */
   reverseJournalEntry(
-    companyId: CompanyId,
+    companyId: CompanyId | string,
     originalEntryId: string,
     reason: string,
-    reversedBy: string
+    reversedBy: string,
+    reversalDate?: string
   ): { reversalEntry: JournalEntry | null; originalEntry: JournalEntry | null; error: string | null } {
     CURRENT_MAP = loadPersistedJournals();
-    const norm = normalizeCompanyId(companyId);
-    const targetCompany = norm === 'all' ? 'SAF' : norm;
-    const journals = CURRENT_MAP[targetCompany] || [];
-    const original = journals.find((j) => j.id === originalEntryId);
+    const norm = normalizeAccountingCompanyId(companyId);
+    let targetCompany: EntityCompanyCode = norm === 'all' ? 'SAF' : norm;
+    let original = (CURRENT_MAP[targetCompany] || []).find((j) => j.id === originalEntryId);
+    if (!original && norm === 'all') {
+      for (const cid of ENTITY_COMPANY_CODES) {
+        const found = (CURRENT_MAP[cid] || []).find((j) => j.id === originalEntryId);
+        if (found) {
+          targetCompany = cid;
+          original = found;
+          break;
+        }
+      }
+    }
 
     if (!original) {
       return { reversalEntry: null, originalEntry: null, error: 'القيد الأصلي المراد عكسه غير موجود.' };
+    }
+
+    if (original.status === 'REVERSED') {
+      return {
+        reversalEntry: null,
+        originalEntry: original,
+        error: 'تم عكس هذا القيد مسبقاً (REVERSED) ولا يُسمح بازدواجية العكس المحاسبي.',
+      };
+    }
+
+    if (original.entryType === 'REVERSAL') {
+      return {
+        reversalEntry: null,
+        originalEntry: original,
+        error: 'لا يمكن إجراء قيد عكسي لقيد عكسي (REVERSAL).',
+      };
     }
 
     if (original.status !== 'POSTED') {
@@ -552,6 +811,24 @@ export const journalEngine = {
       };
     }
 
+    const todayIso = new Date().toISOString().split('T')[0];
+    let effectiveReversalDate: string;
+    if (reversalDate) {
+      effectiveReversalDate = reversalDate;
+    } else if (!this.isPeriodLocked(targetCompany, original.entryDate)) {
+      effectiveReversalDate = original.entryDate;
+    } else {
+      effectiveReversalDate = todayIso;
+    }
+
+    if (this.isPeriodLocked(targetCompany, effectiveReversalDate)) {
+      return {
+        reversalEntry: null,
+        originalEntry: original,
+        error: `[Fiscal Period Locked] الفترة المحاسبية (${effectiveReversalDate.slice(0, 7)}) مقفلة مالياً — لا يمكن إصدار قيد عكسي ضمن فترة مغلقة.`,
+      };
+    }
+
     const reversedLines: Omit<JournalLine, 'id'>[] = original.lines.map((line) => ({
       accountCode: line.accountCode,
       accountName: line.accountName,
@@ -559,11 +836,12 @@ export const journalEngine = {
       debit: line.credit,
       credit: line.debit,
       costCenterCode: line.costCenterCode,
+      costCenterName: line.costCenterName,
       projectId: line.projectId,
     }));
 
     const created = this.createJournalEntry(targetCompany, {
-      entryDate: new Date().toISOString().split('T')[0],
+      entryDate: effectiveReversalDate,
       entryType: 'REVERSAL',
       sourceModule: original.sourceModule,
       sourceReference: original.entryNumber,
@@ -574,17 +852,21 @@ export const journalEngine = {
       createdBy: reversedBy,
       lines: reversedLines,
       autoPost: true,
+      _skipLedgerSync: true,
     });
 
     if (created.error || !created.entry) {
       return { reversalEntry: null, originalEntry: original, error: created.error };
     }
 
+    // Negate original turnover (currentDebit/currentCredit & periodDebit/periodCredit) and restore exact net balance
+    syncPostedJournalToLedgers(targetCompany, original.lines, -1);
+
     // Reload and mark original as REVERSED
     CURRENT_MAP = loadPersistedJournals();
     const updatedOriginal = (CURRENT_MAP[targetCompany] || []).find((j) => j.id === originalEntryId) || original;
     updatedOriginal.status = 'REVERSED';
-    savePersistedJournals(CURRENT_MAP);
+    savePersistedJournals(CURRENT_MAP, targetCompany);
 
     void domainEventBus.publishDomainEvent({
       companyId: targetCompany,
@@ -612,7 +894,7 @@ export const journalEngine = {
    * Real-Time Operational-to-Accounting Auto-Posting Bridge:
    * Automatically translates operational events (Recruitment Contracts, Rent Contracts,
    * Sponsorship Transfers, WPS Payroll, Vouchers, ZATCA Invoices) into balanced double-entry
-   * journal vouchers with 15% VAT and synchronizes both COA (86 accounts) and IFRS Trial Balance (211 accounts).
+   * journal vouchers with 15% VAT and synchronizes both COA and IFRS Trial Balance.
    */
   autoPostOperationalTransaction(
     payload: OperationalTransactionPayload
@@ -628,7 +910,27 @@ export const journalEngine = {
       return { entry: null, error: 'قيمة العملية التشغيلية يجب أن تكون أكبر من صفر.' };
     }
 
-    const effectiveRefNumber = payload.referenceNumber || payload.referenceId || `REF-${Date.now()}`;
+    const normComp = normalizeAccountingCompanyId(payload.companyId);
+    const targetCompany = normComp === 'all' ? 'SAF' : normComp;
+    const explicitRef = String(payload.referenceNumber || payload.referenceId || '').trim();
+    if (explicitRef && payload.transactionType !== 'WMS_STOCK_REVERSAL') {
+      const targetFamily = resolveTransactionDedupFamily(payload.transactionType);
+      const existing = this.getJournalsByCompany(targetCompany).find(
+        (j) =>
+          j.status === 'POSTED' &&
+          String(j.sourceReference || '').trim() === explicitRef &&
+          resolveTransactionDedupFamily(j.sourceModule) === targetFamily
+      );
+      if (existing) {
+        return {
+          entry: existing,
+          error: null,
+          ...existing,
+        };
+      }
+    }
+
+    const effectiveRefNumber = explicitRef || `REF-${Date.now()}`;
     const effectiveDescription =
       payload.description || `${payload.transactionType} — ${payload.partyName || effectiveRefNumber}`;
     const effectivePaymentChannel = payload.paymentChannel || payload.paymentMethod;
@@ -653,9 +955,15 @@ export const journalEngine = {
     let grossHalalas = 0;
 
     if (payload.taxAmount !== undefined && payload.taxAmount > 0) {
-      netHalalas = toHalalas(rawAmount);
-      vatHalalas = toHalalas(payload.taxAmount);
-      grossHalalas = netHalalas + vatHalalas;
+      if (payload.amountIncludesVat) {
+        grossHalalas = toHalalas(rawAmount);
+        vatHalalas = Math.min(grossHalalas, toHalalas(payload.taxAmount));
+        netHalalas = grossHalalas - vatHalalas;
+      } else {
+        netHalalas = toHalalas(rawAmount);
+        vatHalalas = toHalalas(payload.taxAmount);
+        grossHalalas = netHalalas + vatHalalas;
+      }
     } else if (effectiveVatRate > 0) {
       if (payload.amountIncludesVat) {
         grossHalalas = toHalalas(rawAmount);
@@ -690,7 +998,7 @@ export const journalEngine = {
 
     switch (payload.transactionType) {
       case 'RECRUITMENT_CONTRACT': {
-        const debitAcc = channelAccountMap[payload.paymentChannel || 'ESCROW'];
+        const debitAcc = channelAccountMap[effectivePaymentChannel || 'ESCROW'];
         lines.push({
           accountCode: debitAcc.code,
           accountName: debitAcc.name,
@@ -709,9 +1017,9 @@ export const journalEngine = {
         });
         if (vatAmount > 0) {
           lines.push({
-            accountCode: '210501',
-            accountName: 'ضريبة القيمة المضافة للمخرجات المستحقة (Output VAT 15%)',
-            description: `ضريبة القيمة المضافة 15% - ${payload.referenceNumber}`,
+            accountCode: '210301',
+            accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+            description: `ضريبة القيمة المضافة 15% - ${effectiveRefNumber}`,
             debit: 0,
             credit: vatAmount,
             costCenterCode: payload.costCenterCode,
@@ -722,9 +1030,9 @@ export const journalEngine = {
 
       case 'RENT_CONTRACT': {
         const debitAcc =
-          payload.paymentChannel === 'RECEIVABLE'
+          effectivePaymentChannel === 'RECEIVABLE'
             ? { code: '110402', name: 'ذمم عملاء قطاع الأعمال وعقود التأجير والتشغيل (B2B)' }
-            : channelAccountMap[payload.paymentChannel || 'BANK'];
+            : channelAccountMap[effectivePaymentChannel || 'BANK'];
         lines.push({
           accountCode: debitAcc.code,
           accountName: debitAcc.name,
@@ -743,9 +1051,9 @@ export const journalEngine = {
         });
         if (vatAmount > 0) {
           lines.push({
-            accountCode: '210501',
-            accountName: 'ضريبة القيمة المضافة للمخرجات المستحقة (Output VAT 15%)',
-            description: `ضريبة القيمة المضافة 15% - ${payload.referenceNumber}`,
+            accountCode: '210301',
+            accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+            description: `ضريبة القيمة المضافة 15% - ${effectiveRefNumber}`,
             debit: 0,
             credit: vatAmount,
             costCenterCode: payload.costCenterCode,
@@ -755,7 +1063,7 @@ export const journalEngine = {
       }
 
       case 'SPONSORSHIP_TRANSFER': {
-        const debitAcc = channelAccountMap[payload.paymentChannel || 'BANK'];
+        const debitAcc = channelAccountMap[effectivePaymentChannel || 'BANK'];
         lines.push({
           accountCode: debitAcc.code,
           accountName: debitAcc.name,
@@ -774,9 +1082,9 @@ export const journalEngine = {
         });
         if (vatAmount > 0) {
           lines.push({
-            accountCode: '210501',
-            accountName: 'ضريبة القيمة المضافة للمخرجات المستحقة (Output VAT 15%)',
-            description: `ضريبة القيمة المضافة 15% - ${payload.referenceNumber}`,
+            accountCode: '210301',
+            accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+            description: `ضريبة القيمة المضافة 15% - ${effectiveRefNumber}`,
             debit: 0,
             credit: vatAmount,
             costCenterCode: payload.costCenterCode,
@@ -786,7 +1094,7 @@ export const journalEngine = {
       }
 
       case 'WPS_PAYROLL': {
-        const creditAcc = channelAccountMap[payload.paymentChannel || 'BANK'];
+        const creditAcc = channelAccountMap[effectivePaymentChannel || 'BANK'];
         lines.push({
           accountCode: '530101',
           accountName: 'رواتب وأجور وبدلات الكوادر الإدارية والمحاسبية',
@@ -807,7 +1115,7 @@ export const journalEngine = {
       }
 
       case 'RECEIPT_VOUCHER': {
-        const debitAcc = channelAccountMap[payload.paymentChannel || 'CASH'];
+        const debitAcc = channelAccountMap[effectivePaymentChannel || 'CASH'];
         lines.push({
           accountCode: debitAcc.code,
           accountName: debitAcc.name,
@@ -828,7 +1136,7 @@ export const journalEngine = {
       }
 
       case 'PAYMENT_VOUCHER': {
-        const creditAcc = channelAccountMap[payload.paymentChannel || 'BANK'];
+        const creditAcc = channelAccountMap[effectivePaymentChannel || 'BANK'];
         lines.push({
           accountCode: '210101',
           accountName: 'ذمم الوكلاء الخارجيين ومكاتب إرسال العمالة الدوليين',
@@ -967,7 +1275,7 @@ export const journalEngine = {
       case 'FINANCIAL_REQUEST_APPROVAL': {
         const creditAcc = channelAccountMap[payload.paymentChannel || 'BANK'];
         lines.push({
-          accountCode: '530401',
+          accountCode: '530201',
           accountName: 'مصروفات تشغيلية وإدارية وعمومية متنوعة (طلبات صرف معتمدة)',
           description: payload.description,
           debit: netAmount,
@@ -998,7 +1306,7 @@ export const journalEngine = {
       case 'EOSB_SETTLEMENT': {
         const creditAcc = channelAccountMap[payload.paymentChannel || 'BANK'];
         lines.push({
-          accountCode: '220101',
+          accountCode: '220301',
           accountName: 'مخصص مكافأة نهاية الخدمة للموظفين والعمالة (IAS 19)',
           description: payload.description,
           debit: grossAmount,
@@ -1017,7 +1325,7 @@ export const journalEngine = {
       }
 
       case 'WMS_GOODS_RECEIPT': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         lines.push({
           accountCode: invAcc,
           accountName: 'المخزون التجاري ومواد المستودعات (IAS 2)',
@@ -1038,7 +1346,7 @@ export const journalEngine = {
       }
 
       case 'WMS_GOODS_ISSUE': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         const expAcc = payload.glExpenseAccount || '510101';
         lines.push({
           accountCode: expAcc,
@@ -1060,7 +1368,7 @@ export const journalEngine = {
       }
 
       case 'WMS_STOCK_RETURN': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         const expAcc = payload.glExpenseAccount || '510101';
         lines.push({
           accountCode: invAcc,
@@ -1082,7 +1390,7 @@ export const journalEngine = {
       }
 
       case 'WMS_STOCK_SURPLUS': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         lines.push({
           accountCode: invAcc,
           accountName: 'المخزون التجاري ومواد المستودعات (IAS 2)',
@@ -1103,7 +1411,7 @@ export const journalEngine = {
       }
 
       case 'WMS_STOCK_ADJUSTMENT': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         lines.push({
           accountCode: '520901',
           accountName: 'فروقات وعجز تسويات الجرد المخزني (IAS 2)',
@@ -1124,7 +1432,7 @@ export const journalEngine = {
       }
 
       case 'WMS_SCRAP_WRITEOFF': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         lines.push({
           accountCode: '520902',
           accountName: 'مصروف تالف وإتلاف مخزون معتمد (IAS 2)',
@@ -1145,7 +1453,7 @@ export const journalEngine = {
       }
 
       case 'WMS_LANDED_COST': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         lines.push({
           accountCode: invAcc,
           accountName: 'المخزون التجاري — رسملة التكاليف المضافة (IAS 2)',
@@ -1155,8 +1463,8 @@ export const journalEngine = {
           costCenterCode: payload.costCenterCode || 'CC-KAS-01',
         });
         lines.push({
-          accountCode: '210401',
-          accountName: 'مصاريف شحن وجمارك وتخليص مستحقة (Landed Cost)',
+          accountCode: '210102',
+          accountName: 'ذمم موردي الشحن اللوجستي والتغليف والخدمات اللوجستية (Landed Cost)',
           description: payload.description || 'التزام تكاليف التوريد والاستيراد',
           debit: 0,
           credit: grossAmount,
@@ -1176,7 +1484,7 @@ export const journalEngine = {
         });
         if (vatAmount > 0) {
           lines.push({
-            accountCode: '110501',
+            accountCode: '110801',
             accountName: 'ضريبة القيمة المضافة للمدخلات القابلة للاسترداد (Input VAT 15%)',
             description: `ضريبة مدخلات 15% — ${effectiveRefNumber}`,
             debit: vatAmount,
@@ -1196,7 +1504,7 @@ export const journalEngine = {
       }
 
       case 'WMS_RTV_DEBIT_NOTE': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         lines.push({
           accountCode: '210102',
           accountName: 'ذمم الموردين — إشعار مدين بمرتجع مشتريات (RTV)',
@@ -1215,7 +1523,7 @@ export const journalEngine = {
         });
         if (vatAmount > 0) {
           lines.push({
-            accountCode: '110501',
+            accountCode: '110801',
             accountName: 'عكس ضريبة القيمة المضافة للمدخلات (RTV VAT 15%)',
             description: `عكس ضريبة مرتجع مورد 15% — ${effectiveRefNumber}`,
             debit: 0,
@@ -1227,7 +1535,7 @@ export const journalEngine = {
       }
 
       case 'WMS_STOCK_REVERSAL': {
-        const invAcc = payload.glInventoryAccount || '114101';
+        const invAcc = payload.glInventoryAccount || '110601';
         const expAcc = payload.glExpenseAccount || '510101';
         const target = payload.reversalTargetType || 'WMS_GOODS_ISSUE';
         if (target === 'WMS_GOODS_RECEIPT') {
@@ -1285,9 +1593,10 @@ export const journalEngine = {
         break;
       }
 
+      case 'SALES_INVOICE_ISSUED':
       case 'ZATCA_INVOICE':
       default: {
-        const debitAcc = channelAccountMap[payload.paymentChannel || 'RECEIVABLE'];
+        const debitAcc = channelAccountMap[effectivePaymentChannel || 'RECEIVABLE'];
         lines.push({
           accountCode: debitAcc.code,
           accountName: debitAcc.name,
@@ -1306,9 +1615,9 @@ export const journalEngine = {
         });
         if (vatAmount > 0) {
           lines.push({
-            accountCode: '210501',
-            accountName: 'ضريبة القيمة المضافة للمخرجات المستحقة (Output VAT 15%)',
-            description: `ضريبة القيمة المضافة 15% - ${payload.referenceNumber}`,
+            accountCode: '210301',
+            accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+            description: `ضريبة القيمة المضافة 15% - ${effectiveRefNumber}`,
             debit: 0,
             credit: vatAmount,
             costCenterCode: payload.costCenterCode,
@@ -1318,7 +1627,7 @@ export const journalEngine = {
       }
     }
 
-    const res = this.createJournalEntry(payload.companyId as CompanyId, {
+    const res = this.createJournalEntry(targetCompany, {
       entryDate: payload.entryDate || new Date().toISOString().split('T')[0],
       entryType: 'AUTOMATIC',
       sourceModule: payload.transactionType,
@@ -1357,7 +1666,7 @@ export function createJournalEntry(
   }>,
   createdBy = 'SYSTEM'
 ): JournalEntry {
-  const companyId = (lines[0]?.costCenterId as CompanyId) || 'SAF';
+  const companyId = resolveCompanyFromCostCenterOrContext(lines[0]?.costCenterId);
   const { entry, error } = journalEngine.createJournalEntry(companyId, {
     entryDate,
     entryType: 'AUTOMATIC',

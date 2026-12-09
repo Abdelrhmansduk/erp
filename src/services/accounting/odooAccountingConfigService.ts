@@ -9,6 +9,7 @@
 import { erpIndexedStorage } from '../storage/erpIndexedStorage';
 import { CompanyId } from '../../types';
 import { journalEngine } from './journalEngine';
+import { normalizeAccountingCompanyId } from './ifrsFinancialEngineService';
 
 export interface OdooPaymentTermLine {
   sequence: number;
@@ -207,7 +208,7 @@ export const DEFAULT_ODOO_FISCAL_POSITIONS: OdooFiscalPosition[] = [
     partnerCategory: 'B2C_DOMESTIC',
     autoDetectConditionAr: 'عميل محلي داخل المملكة (أفراد / مساند) — فاتورة ضريبية مبسطة (Phase 2)',
     sourceTaxLabel: 'ضريبة مخرجات قياسية 15%',
-    mappedTaxLabel: 'ضريبة القيمة المضافة للمخرجات 15% (210501)',
+    mappedTaxLabel: 'ضريبة القيمة المضافة للمخرجات 15% (210301)',
     mappedVatRate: 0.15,
     isReverseCharge: false,
     sourceAccountCode: '110401',
@@ -224,7 +225,7 @@ export const DEFAULT_ODOO_FISCAL_POSITIONS: OdooFiscalPosition[] = [
     partnerCategory: 'B2B_CORPORATE',
     autoDetectConditionAr: 'منشأة مسجلة برقم ضريبي (15 رقماً يبدأ وينتهي بـ 3)',
     sourceTaxLabel: 'ضريبة مخرجات قياسية 15%',
-    mappedTaxLabel: 'ضريبة مخرجات B2B خاضعة 15% (210501)',
+    mappedTaxLabel: 'ضريبة مخرجات B2B خاضعة 15% (210301)',
     mappedVatRate: 0.15,
     isReverseCharge: false,
     sourceAccountCode: '110401',
@@ -280,7 +281,7 @@ export const DEFAULT_ODOO_RECON_MODELS: OdooReconciliationModel[] = [
     matchingOrder: 1,
     labelKeywords: ['SARIE', 'سريع', 'BANK FEE', 'رسوم تحويل', 'عمولة حوالة'],
     maxAmountSar: 75,
-    writeOffAccountCode: '510401',
+    writeOffAccountCode: '530301',
     writeOffAccountNameAr: 'عمولات بوابات الدفع الإلكتروني ورسوم منصة مساند ومدى والحوالات',
     includesRecoverableVat15: true,
     analyticCostCenterCode: 'CC-FIN-01',
@@ -293,7 +294,7 @@ export const DEFAULT_ODOO_RECON_MODELS: OdooReconciliationModel[] = [
     matchingOrder: 2,
     labelKeywords: ['MADA', 'SADAD', 'مدى', 'سداد', 'POS FEE', 'عمولة نقاط بيع'],
     maxAmountSar: 500,
-    writeOffAccountCode: '510401',
+    writeOffAccountCode: '530301',
     writeOffAccountNameAr: 'عمولات بوابات الدفع الإلكتروني ورسوم منصة مساند ومدى والحوالات',
     includesRecoverableVat15: true,
     analyticCostCenterCode: 'CC-SALES-01',
@@ -306,7 +307,7 @@ export const DEFAULT_ODOO_RECON_MODELS: OdooReconciliationModel[] = [
     matchingOrder: 3,
     labelKeywords: ['FX DIFF', 'فروق عملة', 'فرق صرف', 'ROUNDING', 'تقريب'],
     maxAmountSar: 30,
-    writeOffAccountCode: '530401',
+    writeOffAccountCode: '530201',
     writeOffAccountNameAr: 'مصروفات تشغيلية وإدارية وعمومية متنوعة (فروق تقريب وتسويات)',
     includesRecoverableVat15: false,
     analyticCostCenterCode: 'CC-INTL-01',
@@ -322,32 +323,72 @@ function addDaysToIsoDate(isoDate: string, days: number): string {
   return base.toISOString().slice(0, 10);
 }
 
+function resolveScopedOdooKey(baseKey: string, companyId?: CompanyId | string): string {
+  const norm = normalizeAccountingCompanyId(companyId || 'SAF');
+  const suffix = norm === 'all' ? 'ALL' : norm;
+  return `${baseKey}_${suffix}`;
+}
+
+function readScopedOdooList<T>(
+  baseKey: string,
+  companyId: CompanyId | string | undefined,
+  defaults: T[]
+): T[] {
+  const norm = normalizeAccountingCompanyId(companyId || 'SAF');
+  const scopedKey = resolveScopedOdooKey(baseKey, norm);
+  const scoped = erpIndexedStorage.getSync<T[] | null>(scopedKey, null);
+  if (Array.isArray(scoped) && scoped.length > 0) {
+    return scoped;
+  }
+  if (norm === 'SAF') {
+    const legacy = erpIndexedStorage.getSync<T[] | null>(baseKey, null);
+    if (Array.isArray(legacy) && legacy.length > 0) {
+      return legacy;
+    }
+  }
+  return defaults.map((item) => ({ ...item }));
+}
+
+function resolveDefaultUnlockedDepreciationDate(companyId: CompanyId): string {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  if (!journalEngine.isPeriodLocked(companyId, todayIso)) {
+    return todayIso;
+  }
+  const year = todayIso.slice(0, 4);
+  for (let m = 1; m <= 12; m += 1) {
+    const mm = String(m).padStart(2, '0');
+    const candidate = `${year}-${mm}-28`;
+    if (!journalEngine.isPeriodLocked(companyId, candidate)) {
+      return candidate;
+    }
+  }
+  return todayIso;
+}
+
 export const odooAccountingConfigService = {
   // ─── 1. Payment Terms & Early Payment Discount ───────────────────────────
-  getPaymentTerms(): OdooPaymentTerm[] {
-    return erpIndexedStorage.getSync<OdooPaymentTerm[]>(
-      PAYMENT_TERMS_KEY,
-      DEFAULT_ODOO_PAYMENT_TERMS
-    );
+  getPaymentTerms(companyId: CompanyId = 'SAF'): OdooPaymentTerm[] {
+    return readScopedOdooList(PAYMENT_TERMS_KEY, companyId, DEFAULT_ODOO_PAYMENT_TERMS);
   },
 
-  addPaymentTerm(term: Omit<OdooPaymentTerm, 'id'>): OdooPaymentTerm {
-    const current = this.getPaymentTerms();
+  addPaymentTerm(term: Omit<OdooPaymentTerm, 'id'>, companyId: CompanyId = 'SAF'): OdooPaymentTerm {
+    const current = this.getPaymentTerms(companyId);
     const created: OdooPaymentTerm = {
       ...term,
       id: `PT-CUSTOM-${Date.now().toString().slice(-5)}`,
     };
     const updated = [created, ...current];
-    erpIndexedStorage.setSync(PAYMENT_TERMS_KEY, updated);
+    erpIndexedStorage.setSync(resolveScopedOdooKey(PAYMENT_TERMS_KEY, companyId), updated);
     return created;
   },
 
   computeInstallmentSchedule(
     termId: string,
     invoiceTotalSar: number,
-    invoiceDate = new Date().toISOString().slice(0, 10)
+    invoiceDate = new Date().toISOString().slice(0, 10),
+    companyId: CompanyId = 'SAF'
   ): PaymentScheduleResult {
-    const terms = this.getPaymentTerms();
+    const terms = this.getPaymentTerms(companyId);
     const term = terms.find((t) => t.id === termId) || terms[0];
     const safeTotal = Math.max(0, Math.round((Number(invoiceTotalSar) || 0) * 100) / 100);
 
@@ -386,9 +427,10 @@ export const odooAccountingConfigService = {
   },
 
   /**
-   * Posts an Odoo v16+ Early Payment Discount collection journal entry:
+   * Posts an Odoo v16+ Early Payment Discount collection journal entry compliant with ZATCA Art. 40:
    * - Dr Bank (110201): Net Cash Received
-   * - Dr Early Payment Discount Expense (520102): Discount Granted
+   * - Dr Early Payment Discount Expense / Revenue Deduction (520102 or 410101): Net Discount ex-VAT
+   * - Dr Output VAT 15% (210301): Output VAT reduction on the granted discount (ZATCA Art. 40)
    * - Cr Accounts Receivable (110402): Full Invoice Balance Cleared
    */
   postEarlyPaymentDiscountCollection(
@@ -398,18 +440,29 @@ export const odooAccountingConfigService = {
       customerName: string;
       invoiceTotalSar: number;
       discountPercent: number;
+      vatRate?: number;
+      discountAccountCode?: '520102' | '410101';
       entryDate?: string;
     }
   ): {
     entryNumber: string;
     cashReceivedSar: number;
     discountGrantedSar: number;
+    netDiscountSar: number;
+    vatAdjustmentSar: number;
     totalClearedReceivableSar: number;
   } {
     const totalClearedReceivableSar = Math.round((Number(params.invoiceTotalSar) || 0) * 100) / 100;
     const pct = Math.max(0, Math.min(50, Number(params.discountPercent) || 0));
     const discountGrantedSar = Math.round(totalClearedReceivableSar * (pct / 100) * 100) / 100;
     const cashReceivedSar = Math.round((totalClearedReceivableSar - discountGrantedSar) * 100) / 100;
+    const vatRate = params.vatRate !== undefined ? Math.max(0, Number(params.vatRate) || 0) : 0.15;
+    const netDiscountSar =
+      discountGrantedSar > 0 && vatRate > 0
+        ? Math.round((discountGrantedSar / (1 + vatRate)) * 100) / 100
+        : discountGrantedSar;
+    const vatAdjustmentSar = Math.round((discountGrantedSar - netDiscountSar) * 100) / 100;
+    const discountAccount = params.discountAccountCode || '520102';
 
     const lines = [
       {
@@ -419,13 +472,27 @@ export const odooAccountingConfigService = {
         debit: cashReceivedSar,
         credit: 0,
       },
-      ...(discountGrantedSar > 0
+      ...(netDiscountSar > 0
         ? [
             {
-              accountCode: '520102',
-              accountName: 'خصومات تعجيل الدفع والخصم المسموح به للعملاء (Odoo Early Payment Discount)',
-              description: `خصم تعجيل سداد مبكر (${pct}%) على الفاتورة ${params.invoiceRef}`,
-              debit: discountGrantedSar,
+              accountCode: discountAccount,
+              accountName:
+                discountAccount === '410101'
+                  ? 'تخفيض إيرادات المبيعات بخصم تعجيل السداد (Sales Discount)'
+                  : 'خصومات تعجيل الدفع والخصم المسموح به للعملاء (Odoo Early Payment Discount)',
+              description: `خصم تعجيل سداد مبكر صافي قبل الضريبة (${pct}%) على الفاتورة ${params.invoiceRef}`,
+              debit: netDiscountSar,
+              credit: 0,
+            },
+          ]
+        : []),
+      ...(vatAdjustmentSar > 0
+        ? [
+            {
+              accountCode: '210301',
+              accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+              description: `تعديل وتخفيض ضريبة المخرجات لخصم تعجيل السداد (المادة 40 ZATCA) — الفاتورة ${params.invoiceRef}`,
+              debit: vatAdjustmentSar,
               credit: 0,
             },
           ]
@@ -444,7 +511,7 @@ export const odooAccountingConfigService = {
       entryType: 'AUTOMATIC',
       sourceModule: 'ODOO_EARLY_PAYMENT_DISCOUNT',
       sourceReference: params.invoiceRef,
-      description: `تحصيل فاتورة ${params.invoiceRef} (${params.customerName}) مع تطبيق خصم تعجيل السداد (${pct}%)`,
+      description: `تحصيل فاتورة ${params.invoiceRef} (${params.customerName}) مع تطبيق خصم تعجيل السداد (${pct}%) وتعديل ضريبة المخرجات`,
       createdBy: 'محرك شروط السداد (Odoo Payment Terms)',
       lines,
       autoPost: true,
@@ -458,23 +525,37 @@ export const odooAccountingConfigService = {
       entryNumber: res.entry.entryNumber,
       cashReceivedSar,
       discountGrantedSar,
+      netDiscountSar,
+      vatAdjustmentSar,
       totalClearedReceivableSar,
     };
   },
 
   // ─── 2. Fiscal Positions & Automatic Tax/Account Mapping ─────────────────
-  getFiscalPositions(): OdooFiscalPosition[] {
-    return erpIndexedStorage.getSync<OdooFiscalPosition[]>(
-      FISCAL_POSITIONS_KEY,
-      DEFAULT_ODOO_FISCAL_POSITIONS
-    );
+  getFiscalPositions(companyId: CompanyId = 'SAF'): OdooFiscalPosition[] {
+    return readScopedOdooList(FISCAL_POSITIONS_KEY, companyId, DEFAULT_ODOO_FISCAL_POSITIONS);
+  },
+
+  addFiscalPosition(
+    fp: Omit<OdooFiscalPosition, 'id'>,
+    companyId: CompanyId = 'SAF'
+  ): OdooFiscalPosition {
+    const current = this.getFiscalPositions(companyId);
+    const created: OdooFiscalPosition = {
+      ...fp,
+      id: `FP-CUSTOM-${Date.now().toString().slice(-5)}`,
+    };
+    const updated = [created, ...current];
+    erpIndexedStorage.setSync(resolveScopedOdooKey(FISCAL_POSITIONS_KEY, companyId), updated);
+    return created;
   },
 
   applyFiscalPositionMapping(
     fpId: string,
-    baseAmountSar: number
+    baseAmountSar: number,
+    companyId: CompanyId = 'SAF'
   ): FiscalPositionMappingResult {
-    const list = this.getFiscalPositions();
+    const list = this.getFiscalPositions(companyId);
     const fp = list.find((item) => item.id === fpId) || list[0];
     const safeBase = Math.max(0, Math.round((Number(baseAmountSar) || 0) * 100) / 100);
     const vatAmountSar = Math.round(safeBase * fp.mappedVatRate * 100) / 100;
@@ -508,10 +589,14 @@ export const odooAccountingConfigService = {
       entryDate?: string;
     }
   ): { entryNumber: string; mapping: FiscalPositionMappingResult } {
-    const mapping = this.applyFiscalPositionMapping(params.fpId, params.baseAmountSar);
+    const mapping = this.applyFiscalPositionMapping(params.fpId, params.baseAmountSar, companyId);
     const fp = mapping.fiscalPosition;
     const isPurchaseOrFee =
       fp.partnerCategory === 'GOV_FEES_EXEMPT' || fp.partnerCategory === 'FOREIGN_AGENT_INTL';
+    const reverseChargeVatSar =
+      fp.isReverseCharge && mapping.baseAmountSar > 0
+        ? Math.round(mapping.baseAmountSar * 0.15 * 100) / 100
+        : 0;
 
     const lines = isPurchaseOrFee
       ? [
@@ -529,6 +614,24 @@ export const odooAccountingConfigService = {
             debit: 0,
             credit: mapping.grossTotalSar,
           },
+          ...(reverseChargeVatSar > 0
+            ? [
+                {
+                  accountCode: '110801',
+                  accountName: 'ضريبة القيمة المضافة للمدخلات القابلة للاسترداد (Input VAT 15%)',
+                  description: `احتساب عكسي لضريبة المدخلات 15% (${fp.code}) — ${params.referenceNumber}`,
+                  debit: reverseChargeVatSar,
+                  credit: 0,
+                },
+                {
+                  accountCode: '210301',
+                  accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+                  description: `احتساب عكسي لضريبة المخرجات الذاتية 15% (${fp.code}) — ${params.referenceNumber}`,
+                  debit: 0,
+                  credit: reverseChargeVatSar,
+                },
+              ]
+            : []),
         ]
       : [
           {
@@ -548,11 +651,29 @@ export const odooAccountingConfigService = {
           ...(mapping.vatAmountSar > 0
             ? [
                 {
-                  accountCode: '210501',
-                  accountName: 'ضريبة القيمة المضافة للمخرجات المستحقة (Output VAT 15%)',
+                  accountCode: '210301',
+                  accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
                   description: `ضريبة مخرجات 15% (${fp.code}) — ${params.referenceNumber}`,
                   debit: 0,
                   credit: mapping.vatAmountSar,
+                },
+              ]
+            : []),
+          ...(reverseChargeVatSar > 0
+            ? [
+                {
+                  accountCode: '110801',
+                  accountName: 'ضريبة القيمة المضافة للمدخلات القابلة للاسترداد (Input VAT 15%)',
+                  description: `احتساب عكسي لضريبة المدخلات 15% (${fp.code}) — ${params.referenceNumber}`,
+                  debit: reverseChargeVatSar,
+                  credit: 0,
+                },
+                {
+                  accountCode: '210301',
+                  accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+                  description: `احتساب عكسي لضريبة المخرجات الذاتية 15% (${fp.code}) — ${params.referenceNumber}`,
+                  debit: 0,
+                  credit: reverseChargeVatSar,
                 },
               ]
             : []),
@@ -580,18 +701,30 @@ export const odooAccountingConfigService = {
   },
 
   // ─── 3. Bank Reconciliation Models & Auto Write-Off ──────────────────────
-  getReconciliationModels(): OdooReconciliationModel[] {
-    return erpIndexedStorage.getSync<OdooReconciliationModel[]>(
-      RECON_MODELS_KEY,
-      DEFAULT_ODOO_RECON_MODELS
-    );
+  getReconciliationModels(companyId: CompanyId = 'SAF'): OdooReconciliationModel[] {
+    return readScopedOdooList(RECON_MODELS_KEY, companyId, DEFAULT_ODOO_RECON_MODELS);
+  },
+
+  addReconciliationModel(
+    model: Omit<OdooReconciliationModel, 'id'>,
+    companyId: CompanyId = 'SAF'
+  ): OdooReconciliationModel {
+    const current = this.getReconciliationModels(companyId);
+    const created: OdooReconciliationModel = {
+      ...model,
+      id: `RECON-CUSTOM-${Date.now().toString().slice(-5)}`,
+    };
+    const updated = [created, ...current];
+    erpIndexedStorage.setSync(resolveScopedOdooKey(RECON_MODELS_KEY, companyId), updated);
+    return created;
   },
 
   matchBankStatementLine(
     statementLabel: string,
-    amountSar: number
+    amountSar: number,
+    companyId: CompanyId = 'SAF'
   ): OdooReconciliationModel | null {
-    const models = this.getReconciliationModels().toSorted(
+    const models = this.getReconciliationModels(companyId).toSorted(
       (a, b) => a.matchingOrder - b.matchingOrder
     );
     const upperLabel = (statementLabel || '').toUpperCase();
@@ -624,7 +757,7 @@ export const odooAccountingConfigService = {
     inputVatSar: number;
     totalBankCreditSar: number;
   } {
-    const models = this.getReconciliationModels();
+    const models = this.getReconciliationModels(companyId);
     const model = models.find((m) => m.id === params.modelId) || models[0];
     const totalBankCreditSar = Math.max(0, Math.round((Number(params.totalWriteOffSar) || 0) * 100) / 100);
 
@@ -689,7 +822,10 @@ export const odooAccountingConfigService = {
   },
 
   // ─── 4. Saudi Bank Statement Parser (MT940 / CSV) ─────────────────────────
-  parseSaudiBankStatement(rawContent: string): Array<{
+  parseSaudiBankStatement(
+    rawContent: string,
+    companyId: CompanyId = 'SAF'
+  ): Array<{
     reference: string;
     date: string;
     amountSar: number;
@@ -726,7 +862,7 @@ export const odooAccountingConfigService = {
           ? Number(dcMatch[2].replace(',', '.')) || 0
           : 0;
         const narrative = (rest || '').split(/\r?\n/)[0]?.trim() || clean61;
-        const matched = this.matchBankStatementLine(narrative, amountSar);
+        const matched = this.matchBankStatementLine(narrative, amountSar, companyId);
         results.push({
           reference: `MT940-${index + 1}`,
           date: isoDate,
@@ -747,7 +883,7 @@ export const odooAccountingConfigService = {
       const rawNum = Number(amountPart) || 0;
       const direction: 'DEBIT' | 'CREDIT' = rawNum < 0 ? 'DEBIT' : 'CREDIT';
       const amountSar = Math.abs(rawNum);
-      const matched = this.matchBankStatementLine(descPart, amountSar);
+      const matched = this.matchBankStatementLine(descPart, amountSar, companyId);
       return {
         reference: refPart || `CSV-${idx + 1}`,
         date: datePart || '2026-08-12',
@@ -821,6 +957,7 @@ export const odooAccountingConfigService = {
       costSar: number;
       salvageValueSar: number;
       usefulLifeMonths: number;
+      accumulatedDepAccountCode?: string;
       entryDate?: string;
     }
   ): {
@@ -835,9 +972,11 @@ export const odooAccountingConfigService = {
     const months = Math.max(1, Number(params.usefulLifeMonths) || 60);
     const monthlyDepreciationSar = Number((depreciableBase / months).toFixed(2));
     const annualDepreciationSar = Number((monthlyDepreciationSar * 12).toFixed(2));
+    const accumDepCode = params.accumulatedDepAccountCode || '120401';
+    const effectiveEntryDate = params.entryDate || resolveDefaultUnlockedDepreciationDate(companyId);
 
     const res = journalEngine.createJournalEntry(companyId, {
-      entryDate: params.entryDate || '2026-08-31',
+      entryDate: effectiveEntryDate,
       entryType: 'AUTOMATIC',
       sourceModule: 'FIXED_ASSETS_DEPRECIATION',
       sourceReference: params.assetCode,
@@ -846,15 +985,18 @@ export const odooAccountingConfigService = {
       autoPost: true,
       lines: [
         {
-          accountCode: '530301',
-          accountName: 'مصروف إهلاك الأصول الثابتة والسيارات والتجهيزات',
+          accountCode: '540201',
+          accountName: 'مصروف إهلاك السيارات والمباني والأثاث وأجهزة التقنية (IAS 16)',
           description: `إهلاك شهري (${params.assetNameAr})`,
           debit: monthlyDepreciationSar,
           credit: 0,
         },
         {
-          accountCode: '120201',
-          accountName: 'مجمع إهلاك الأصول الثابتة (Accumulated Depreciation)',
+          accountCode: accumDepCode,
+          accountName:
+            accumDepCode === '120402'
+              ? 'مجمع إهلاك المباني والأثاث وأجهزة التقنية'
+              : 'مجمع إهلاك أسطول السيارات والحافلات',
           description: `مجمع إهلاك (${params.assetCode})`,
           debit: 0,
           credit: monthlyDepreciationSar,

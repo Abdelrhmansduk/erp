@@ -177,9 +177,9 @@ export const SaudiAssistantMascot: React.FC<SaudiAssistantMascotProps> = ({
       {/* Speech Bubble / Dynamic Greeting Card */}
       <div 
         key={`${selectedPortal.id}-${persona}`}
-        className="speech-bubble-anim relative z-30 max-w-[340px] mb-2 p-3.5 rounded-2xl bg-white/95 backdrop-blur-md border border-[#e0e0e0]  text-right cursor-pointer hover:border-[#141414] transition-colors"
+        className="speech-bubble-anim relative z-30 max-w-[290px] mb-1.5 p-3 rounded-2xl bg-white/95 backdrop-blur-md border border-[#e0e0e0]  text-right cursor-pointer hover:border-[#141414] transition-colors"
         style={{
-          boxShadow: '0 16px 32px -8px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.04)'
+          boxShadow: '0 12px 26px -8px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.04)'
         }}
         onClick={handleOpenChat}
       >
@@ -292,7 +292,7 @@ export const SaudiAssistantMascot: React.FC<SaudiAssistantMascotProps> = ({
         onClick={handleOpenChat}
         title={persona === 'noura' ? 'انقري للتحدث مع نُورة' : 'انقر للتحدث مع فارس'}
       >
-        <div className="relative w-[116px] h-[152px] flex items-end justify-center overflow-visible">
+        <div className="relative w-[78px] h-[102px] flex items-end justify-center overflow-visible">
           <img
             src={persona === 'noura' ? '/noura.webp' : '/mascot.webp'}
             onError={(e) => {
@@ -300,11 +300,11 @@ export const SaudiAssistantMascot: React.FC<SaudiAssistantMascotProps> = ({
               e.currentTarget.src = persona === 'noura' ? '/noura.png' : '/mascot.png';
             }}
             alt={persona === 'noura' ? 'نُورة المستشارة الرقمية' : 'فارس المستشار الرقمي'}
-            className="w-full h-full object-contain object-bottom drop- group-hover/mascot:scale-105 transition-transform duration-300"
+            className="w-full h-full object-contain object-bottom group-hover/mascot:scale-105 transition-transform duration-300"
           />
         </div>
-        <div className="-mt-2 inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-xs font-bold  transition-all">
-          <span className="w-2 h-2 rounded-full bg-[#707070] animate-pulse" />
+        <div className="mt-0.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-[11px] font-bold transition-all">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
           <span>{persona === 'noura' ? 'نُورة • المستشارة الرقمية' : 'فارس • المستشار الرقمي'}</span>
         </div>
       </button>

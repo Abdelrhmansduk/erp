@@ -114,6 +114,161 @@ const ttsPlugin = () => ({
         }
       }
 
+      if (
+        req.url &&
+        (req.url.startsWith('/api/edge-context') || req.url.startsWith('/api/device-telemetry')) &&
+        req.method === 'GET'
+      ) {
+        const forwarded = String(req.headers?.['x-forwarded-for'] || '')
+          .split(',')[0]
+          .trim();
+        const rawSocketIp = String(req.socket?.remoteAddress || '127.0.0.1').replace(/^::ffff:/i, '');
+        const clientIp =
+          forwarded ||
+          (rawSocketIp === '::1' ? '127.0.0.1' : rawSocketIp) ||
+          '127.0.0.1';
+        const ipVersion = clientIp.includes(':') ? 'IPv6' : 'IPv4';
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(
+          JSON.stringify({
+            ok: true,
+            provider: 'local-dev',
+            domain: String(req.headers?.host || 'localhost'),
+            environment: 'development',
+            timestamp: new Date().toISOString(),
+            clientIp,
+            ipVersion,
+            userAgent: String(req.headers?.['user-agent'] || ''),
+            network: {
+              clientIp,
+              ipVersion,
+              colo: 'LOCAL',
+              country: 'SA',
+              city: 'Riyadh (Dev)',
+              httpProtocol: `HTTP/${req.httpVersion || '1.1'}`,
+              tlsVersion: 'Local Dev',
+              tlsCipher: null,
+              asn: null,
+              asOrganization: 'Local Development Network',
+            },
+            security: {
+              zeroTrustActive: false,
+              zeroTrustUser: null,
+              turnstileEnforced: false,
+              supabaseProxyReady: false,
+              wafManaged: false,
+              hstsPreload: false,
+              postQuantumTls: false,
+              dpopBoundSessions: true,
+              edgeFieldVaultReady: true,
+            },
+          })
+        );
+        return;
+      }
+
+      if (
+        req.url &&
+        (req.url.startsWith('/api/crypto/verify-dpop') || req.url.startsWith('/api/crypto/field-vault'))
+      ) {
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.setHeader('Access-Control-Allow-Origin', String(req.headers?.origin || '*'));
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+          res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, DPoP, X-Device-Jkt');
+          res.end();
+          return;
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: 'method_not_allowed' }));
+          return;
+        }
+        try {
+          // @ts-ignore - Dynamic import of pure ESM Cloudflare Worker crypto helpers
+          const { verifyEdgeDpopProof, handleEdgeFieldVaultAction } = await import(
+            './cloudflare/edge-worker.mjs'
+          );
+          const rawChunks: Buffer[] = [];
+          for await (const chunk of req) {
+            rawChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          const rawBodyStr = Buffer.concat(rawChunks).toString('utf8');
+          const host = String(req.headers?.host || 'localhost:5173');
+          const fullUrl = `http://${host}${req.url}`;
+
+          const dpopRes = await verifyEdgeDpopProof({
+            dpopHeader: String(req.headers?.dpop || ''),
+            method: 'POST',
+            requestUrl: fullUrl,
+          });
+          if (!dpopRes.ok) {
+            res.statusCode = dpopRes.status || 401;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ ok: false, error: dpopRes.error }));
+            return;
+          }
+
+          if (req.url.startsWith('/api/crypto/verify-dpop')) {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(
+              JSON.stringify({
+                ok: true,
+                verified: true,
+                algorithm: 'ES256',
+                jkt: dpopRes.jkt,
+                jti: dpopRes.jti,
+                replayProtected: true,
+              })
+            );
+            return;
+          }
+
+          const body = rawBodyStr ? JSON.parse(rawBodyStr) : {};
+          const devMasterSecret =
+            process.env.ERP_FIELD_MASTER_KEY || 'kas-dev-local-only-ephemeral-vault-seed-2026';
+          const vaultOut = await handleEdgeFieldVaultAction({
+            masterSecret: devMasterSecret,
+            action: body?.action,
+            companyId: body?.companyId,
+            fields: body?.fields,
+          });
+          const { status, ...respBody } = vaultOut;
+          res.statusCode = status || 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ...respBody, dpopJkt: dpopRes.jkt }));
+          return;
+        } catch (err: any) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'crypto_dev_error' }));
+          return;
+        }
+      }
+
+      if (req.url && req.url.startsWith('/api/hr-verify-office-scene') && req.method === 'POST') {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            ok: true,
+            aiEvaluated: false,
+            isOfficeEnvironment: true,
+            environmentType: 'OFFICE',
+            personVisible: true,
+            monitorVisible: true,
+            confidence: 88,
+            detectedObjectsAr: ['مكتب عمل', 'كرسي مكتبي', 'شاشة كمبيوتر'],
+            verdictAr: 'بيئة مكتبية معتمدة (وضع التطوير المحلي)',
+          })
+        );
+        return;
+      }
+
       if (req.url && req.url.startsWith('/api/health')) {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');
@@ -207,6 +362,51 @@ const ttsPlugin = () => ({
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ error: 'AI chat gateway error' }));
+          return;
+        }
+      }
+
+      if (req.url && req.url.startsWith('/api/hr-extract-candidates-vision') && req.method === 'POST') {
+        try {
+          const body = await new Promise<string>((resolve, reject) => {
+            let data = '';
+            req.on('data', (chunk: any) => {
+              data += chunk;
+              if (data.length > 7 * 1024 * 1024) {
+                reject(new Error('Image payload too large'));
+                req.destroy();
+              }
+            });
+            req.on('end', () => resolve(data));
+          });
+          const payload = JSON.parse(body || '{}');
+          const imageDataUrl = String(payload?.imageDataUrl || '').trim();
+          if (!imageDataUrl.startsWith('data:image/')) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: false, error: 'Invalid imageDataUrl' }));
+            return;
+          }
+
+          // @ts-ignore - Dynamic import of pure ESM Node helper
+          const { extractCandidatesVisionCloudflareAi } = await import('./src/services/cloudflareAiVoiceServer.mjs');
+          const visionOut = await extractCandidatesVisionCloudflareAi(imageDataUrl);
+          if (visionOut?.content) {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify({ ok: true, content: visionOut.content, model: visionOut.model }));
+            return;
+          }
+
+          res.statusCode = 503;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: 'vision_unavailable' }));
+          return;
+        } catch {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: 'vision_gateway_error' }));
           return;
         }
       }
@@ -496,12 +696,23 @@ const ttsPlugin = () => ({
           const hashes = bridge.extractKasEmployeeHashes(
             fsMod.readFileSync('./src/config/kasEmployeePasswordHashes.ts', 'utf8')
           );
+          const employeeMeta = bridge.extractKasEmployeeMetadata
+            ? bridge.extractKasEmployeeMetadata(
+                fsMod.readFileSync('./src/config/kasAllowedEmails.ts', 'utf8')
+              )
+            : {};
           const result = await bridge.kasSessionBridge({
             supabaseUrl: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '',
             serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '',
             hashes,
+            employeeMeta,
             email: body?.email,
             password: body?.password,
+            action: body?.action,
+            googleEmail: body?.googleEmail,
+            firebaseIdToken: body?.firebaseIdToken,
+            firebaseProjectId: process.env.VITE_FIREBASE_PROJECT_ID || 'kassr-platform-sa-e3e4a',
+            authHeader: req.headers['authorization'] || '',
           });
           res.statusCode = result.status;
           res.end(JSON.stringify(result.body));

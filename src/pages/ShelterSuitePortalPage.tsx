@@ -6,6 +6,8 @@ import { CorporateAvatar } from '../components/common/CorporateAvatar';
 import { useCompany } from '../contexts/CompanyContext';
 import { useAppStore } from '../stores/appStore';
 import { realErpDataStore } from '../services/realErpDataStore';
+import { authService } from '../services/authService';
+import { cryptoRandomInt } from '../utils/securitySanitizers';
 import { useShelterRecords, useTableMutation } from '../hooks/queries/useErpQueries';
 import {
   ShelterNavigationSidebar,
@@ -48,7 +50,7 @@ import {
   FolderTree,
   FileSpreadsheet
 } from 'lucide-react';
-import { ShelterRecordItem, ShelterRoom, ShelterCateringMeal } from './ShelterPage';
+import { ShelterRecordItem, ShelterRoom, ShelterCateringMeal, ShelterPlace } from './ShelterPage';
 
 export interface ShelterMedicalCheck {
   id: string;
@@ -66,40 +68,11 @@ export interface ShelterMedicalCheck {
 
 const DEFAULT_MEDICAL_CHECKS: ShelterMedicalCheck[] = [];
 
-const DEFAULT_ROOMS: ShelterRoom[] = [
-  {
-    id: 'RM-101',
-    room: 'جناح أ - غرفة 101 (الفلبين)',
-    beds: '6 أسرة',
-    totalBeds: 6,
-    occupied: 0,
-    status: 'شاغر بالكامل',
-    type: 'نزيلات الفلبين',
-    clean: 'تم التعقيم اليوم 08:00 ص',
-  },
-  {
-    id: 'RM-102',
-    room: 'جناح ب - غرفة 102 (إندونيسيا)',
-    beds: '6 أسرة',
-    totalBeds: 6,
-    occupied: 0,
-    status: 'شاغر بالكامل',
-    type: 'نزيلات إندونيسيا',
-    clean: 'تم التعقيم اليوم 08:30 ص',
-  },
-  {
-    id: 'RM-201',
-    room: 'جناح ج - غرفة 201 (أوغندا وكينيا)',
-    beds: '8 أسرة',
-    totalBeds: 8,
-    occupied: 0,
-    status: 'شاغر بالكامل',
-    type: 'نزيلات أفريقيا',
-    clean: 'تم التعقيم اليوم 09:00 ص',
-  },
-];
+const DEFAULT_ROOMS: ShelterRoom[] = [];
 
 const DEFAULT_CATERING_MEALS: ShelterCateringMeal[] = [];
+
+const DEFAULT_PLACES: ShelterPlace[] = [];
 
 export const ShelterSuitePortalPage: React.FC = () => {
   const { activeCompanyId, activeCompany } = useCompany();
@@ -135,16 +108,20 @@ export const ShelterSuitePortalPage: React.FC = () => {
   const [selectedBranch, setSelectedBranch] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Persistent Rooms, Catering, and Medical checks
+  const currentUserName = authService.getCurrentUser()?.full_name || '';
+
+  // Persistent Rooms, Catering, Medical checks & Places
   const [rooms, setRooms] = useState<ShelterRoom[]>([]);
   const [cateringMeals, setCateringMeals] = useState<ShelterCateringMeal[]>([]);
   const [medicalChecks, setMedicalChecks] = useState<ShelterMedicalCheck[]>([]);
+  const [places, setPlaces] = useState<ShelterPlace[]>([]);
 
   // Modals
   const [showCheckinModal, setShowCheckinModal] = useState(() => storeActiveTab === 'create-shelter');
   const [showRoomModal, setShowRoomModal] = useState(false);
   const [showMealModal, setShowMealModal] = useState(false);
   const [showClinicModal, setShowClinicModal] = useState(false);
+  const [showPlaceModal, setShowPlaceModal] = useState(false);
   const [selectedInmateForPrint, setSelectedInmateForPrint] = useState<ShelterRecordItem | null>(null);
 
   useEffect(() => {
@@ -160,49 +137,54 @@ export const ShelterSuitePortalPage: React.FC = () => {
     nationality: 'الفلبين',
     passport: '',
     client_name: '',
-    shelter_location: 'الرياض - المقر الرئيسي (حي الياسمين)',
+    shelter_location: '',
     work_willingness: 'ترغب بالعمل' as 'ترغب بالعمل' | 'لا ترغب بالعمل' | 'غير محدد',
   });
 
   const [roomForm, setRoomForm] = useState({
     room: '',
-    totalBeds: '4',
-    type: 'نزيلات الفلبين',
+    totalBeds: '',
+    type: '',
     clean: 'تم التعقيم'
   });
 
   const [mealForm, setMealForm] = useState({
-    place: 'الرياض - المقر الرئيسي',
+    place: '',
     meal: 'وجبة غداء',
-    count: '18',
-    vendor: 'مطابخ ومطاعم السليم للإعاشة',
-    cost: '360',
-    sup: 'أميرة الشمري'
+    count: '',
+    vendor: '',
+    cost: '',
+    sup: currentUserName
   });
 
   const [clinicForm, setClinicForm] = useState({
     inmate_name: '',
     passport: '',
     check_type: 'فحص وصول أولي' as ShelterMedicalCheck['check_type'],
-    temperature: '37.0°C',
-    blood_pressure: '120/80',
+    temperature: '',
+    blood_pressure: '',
     result: 'سليم ولائق صحياً' as ShelterMedicalCheck['result'],
     isolation_wing: '',
-    notes: 'فحص شامل للعلامات الحيوية',
-    nurse_doctor: 'د. منيرة العتيبي'
+    notes: '',
+    nurse_doctor: currentUserName
+  });
+
+  const [placeForm, setPlaceForm] = useState({
+    name: '',
+    city: '',
+    capacity: '',
+    sup: currentUserName,
+    phone: '',
+    license: '',
+    status: 'مرخص ونشط'
   });
 
   // Load persistent records
   useEffect(() => {
-    realErpDataStore.getRecords<ShelterRoom>('shelter_rooms', DEFAULT_ROOMS).then((r) =>
-      setRooms(r.length > 0 ? r : DEFAULT_ROOMS)
-    );
-    realErpDataStore.getRecords<ShelterCateringMeal>('shelter_catering_logs', DEFAULT_CATERING_MEALS).then((m) =>
-      setCateringMeals(m.length > 0 ? m : DEFAULT_CATERING_MEALS)
-    );
-    realErpDataStore.getRecords<ShelterMedicalCheck>('shelter_medical_checks', DEFAULT_MEDICAL_CHECKS).then((c) =>
-      setMedicalChecks(c.length > 0 ? c : DEFAULT_MEDICAL_CHECKS)
-    );
+    realErpDataStore.getRecords<ShelterRoom>('shelter_rooms', DEFAULT_ROOMS).then(setRooms);
+    realErpDataStore.getRecords<ShelterCateringMeal>('shelter_catering_logs', DEFAULT_CATERING_MEALS).then(setCateringMeals);
+    realErpDataStore.getRecords<ShelterMedicalCheck>('shelter_medical_checks', DEFAULT_MEDICAL_CHECKS).then(setMedicalChecks);
+    realErpDataStore.getRecords<ShelterPlace>('shelter_places', DEFAULT_PLACES).then(setPlaces);
   }, []);
 
   const inmates: ShelterRecordItem[] = rawShelter.length > 0 ? (rawShelter as ShelterRecordItem[]) : [];
@@ -231,14 +213,37 @@ export const ShelterSuitePortalPage: React.FC = () => {
   }, [inmates, selectedBranch, searchQuery]);
 
   // Derived Stats
+  const roomsTotalBeds = useMemo(() => rooms.reduce((acc, r) => acc + r.totalBeds, 0), [rooms]);
+
+  const nationalityDistribution = useMemo(() => {
+    const total = filteredInmates.length;
+    if (total === 0) return [];
+    const counts = new Map<string, number>();
+    filteredInmates.forEach((item) => {
+      const nat = (item.nationality || 'غير محدد').trim();
+      counts.set(nat, (counts.get(nat) || 0) + 1);
+    });
+    const shades = ['bg-[#141414]', 'bg-[#262626]', 'bg-[#707070]', 'bg-[#adadad]'];
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([nat, count], idx) => ({
+        nat,
+        count,
+        color: shades[idx % shades.length],
+        pct: `${Math.round((count / total) * 100)}%`,
+      }));
+  }, [filteredInmates]);
+
   const sidebarStats: ShelterSidebarStats = useMemo(() => {
     const inside = filteredInmates.filter((i) => i.status === 'داخل الإيواء').length;
     const availableTransfer = filteredInmates.filter((i) => i.status === 'متاح للنقل' || i.work_willingness === 'ترغب بالعمل').length;
     const deportation = filteredInmates.filter((i) => i.status === 'مرحلة الترحيل' || i.work_willingness === 'لا ترغب بالعمل').length;
-    const bedsTotal = rooms.reduce((acc, r) => acc + r.totalBeds, 0) || 40;
-    const bedsOcc = rooms.reduce((acc, r) => acc + r.occupied, 0) || inside;
-    const availableBeds = Math.max(0, bedsTotal - bedsOcc);
-    const cateringToday = cateringMeals.reduce((acc, m) => acc + m.count, 0) || (inside * 3);
+    const bedsOcc = rooms.reduce((acc, r) => acc + r.occupied, 0);
+    const availableBeds = Math.max(0, roomsTotalBeds - bedsOcc);
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const cateringToday = cateringMeals
+      .filter((m) => m.date === todayStr)
+      .reduce((acc, m) => acc + m.count, 0);
     const medicalQuarantine = medicalChecks.filter((m) => m.result === 'عزل صحي مؤقت').length;
 
     return {
@@ -250,23 +255,23 @@ export const ShelterSuitePortalPage: React.FC = () => {
       deportationCount: deportation,
       availableTransfer,
     };
-  }, [filteredInmates, rooms, cateringMeals, medicalChecks]);
+  }, [filteredInmates, rooms, roomsTotalBeds, cateringMeals, medicalChecks]);
 
   // Handlers
   const handleCreateCheckin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!checkinForm.maid_name || !checkinForm.passport) return;
+    if (!checkinForm.maid_name.trim() || !checkinForm.passport.trim() || !checkinForm.shelter_location.trim()) return;
 
     const newRecord: Partial<ShelterRecordItem> = {
-      id: `SH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      id: `SH-${new Date().getFullYear()}-${cryptoRandomInt(1000, 9999)}`,
       company_id: activeCompanyId !== 'all' ? activeCompanyId : 'SAF',
-      maid_name: checkinForm.maid_name,
+      maid_name: checkinForm.maid_name.trim(),
       nationality: checkinForm.nationality,
-      passport: checkinForm.passport,
-      client_name: checkinForm.client_name || undefined,
-      shelter_location: checkinForm.shelter_location,
-      days_in_shelter: 1,
-      catering_meals_count: 3,
+      passport: checkinForm.passport.trim(),
+      client_name: checkinForm.client_name.trim() || undefined,
+      shelter_location: checkinForm.shelter_location.trim(),
+      days_in_shelter: 0,
+      catering_meals_count: 0,
       work_willingness: checkinForm.work_willingness,
       status: 'داخل الإيواء',
       created_at: new Date().toISOString(),
@@ -279,7 +284,7 @@ export const ShelterSuitePortalPage: React.FC = () => {
       nationality: 'الفلبين',
       passport: '',
       client_name: '',
-      shelter_location: 'الرياض - المقر الرئيسي (حي الياسمين)',
+      shelter_location: '',
       work_willingness: 'ترغب بالعمل',
     });
     addNotification({
@@ -291,24 +296,24 @@ export const ShelterSuitePortalPage: React.FC = () => {
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!roomForm.room) return;
-    const totalBeds = Number(roomForm.totalBeds) || 4;
+    const totalBeds = Number(roomForm.totalBeds);
+    if (!roomForm.room.trim() || !Number.isFinite(totalBeds) || totalBeds <= 0) return;
 
     const newR: ShelterRoom = {
       id: `RM-${Date.now().toString().slice(-4)}`,
-      room: roomForm.room,
+      room: roomForm.room.trim(),
       beds: `${totalBeds} أسرة`,
       totalBeds,
       occupied: 0,
       status: `شاغر بالكامل (متاح ${totalBeds} أسرة)`,
-      type: roomForm.type,
+      type: roomForm.type.trim() || 'إقامة عامة',
       clean: roomForm.clean,
     };
 
     const updated = await realErpDataStore.addRecord<ShelterRoom>('shelter_rooms', newR, rooms);
     setRooms(updated);
     setShowRoomModal(false);
-    setRoomForm({ room: '', totalBeds: '4', type: 'نزيلات الفلبين', clean: 'تم التعقيم' });
+    setRoomForm({ room: '', totalBeds: '', type: '', clean: 'تم التعقيم' });
     addNotification({
       title: 'إضافة مهجع / غرفة',
       message: `تم تسجيل الغرفة (${newR.room}) بسعة (${totalBeds} أسرة) بنجاح.`,
@@ -318,24 +323,33 @@ export const ShelterSuitePortalPage: React.FC = () => {
 
   const handleCreateMeal = async (e: React.FormEvent) => {
     e.preventDefault();
-    const count = Number(mealForm.count) || 1;
+    const count = Number(mealForm.count);
     const cost = Number(mealForm.cost) || 0;
+    if (!mealForm.place.trim() || !Number.isFinite(count) || count <= 0) return;
 
     const newM: ShelterCateringMeal = {
       id: `CAT-${Date.now().toString().slice(-4)}`,
       date: new Date().toISOString().slice(0, 10),
-      place: mealForm.place,
+      place: mealForm.place.trim(),
       meal: mealForm.meal,
       count,
-      vendor: mealForm.vendor,
+      vendor: mealForm.vendor.trim(),
       cost,
-      sup: mealForm.sup,
+      sup: mealForm.sup.trim() || currentUserName,
       status: 'تم الاستلام والتوزيع',
     };
 
     const updated = await realErpDataStore.addRecord<ShelterCateringMeal>('shelter_catering_logs', newM, cateringMeals);
     setCateringMeals(updated);
     setShowMealModal(false);
+    setMealForm({
+      place: '',
+      meal: 'وجبة غداء',
+      count: '',
+      vendor: '',
+      cost: '',
+      sup: currentUserName,
+    });
     addNotification({
       title: 'توثيق وجبة إعاشة',
       message: `تم توثيق وجبة (${newM.meal}) لعدد (${count} نزيلة) بنجاح.`,
@@ -345,28 +359,74 @@ export const ShelterSuitePortalPage: React.FC = () => {
 
   const handleCreateClinic = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clinicForm.inmate_name) return;
+    if (!clinicForm.inmate_name.trim()) return;
 
     const newC: ShelterMedicalCheck = {
       id: `MED-${Date.now().toString().slice(-4)}`,
-      inmate_name: clinicForm.inmate_name,
-      passport: clinicForm.passport,
+      inmate_name: clinicForm.inmate_name.trim(),
+      passport: clinicForm.passport.trim(),
       date: new Date().toISOString().slice(0, 10),
       check_type: clinicForm.check_type,
-      temperature: clinicForm.temperature,
-      blood_pressure: clinicForm.blood_pressure,
+      temperature: clinicForm.temperature.trim() || '—',
+      blood_pressure: clinicForm.blood_pressure.trim() || '—',
       result: clinicForm.result,
-      isolation_wing: clinicForm.isolation_wing,
-      notes: clinicForm.notes,
-      nurse_doctor: clinicForm.nurse_doctor,
+      isolation_wing: clinicForm.isolation_wing.trim(),
+      notes: clinicForm.notes.trim(),
+      nurse_doctor: clinicForm.nurse_doctor.trim() || currentUserName,
     };
 
     const updated = await realErpDataStore.addRecord<ShelterMedicalCheck>('shelter_medical_checks', newC, medicalChecks);
     setMedicalChecks(updated);
     setShowClinicModal(false);
+    setClinicForm({
+      inmate_name: '',
+      passport: '',
+      check_type: 'فحص وصول أولي',
+      temperature: '',
+      blood_pressure: '',
+      result: 'سليم ولائق صحياً',
+      isolation_wing: '',
+      notes: '',
+      nurse_doctor: currentUserName,
+    });
     addNotification({
       title: 'توثيق فحص طبي',
       message: `تم تسجيل الكشف الطبي للنزيلة (${newC.inmate_name}) بنجاح.`,
+      type: 'success',
+    });
+  };
+
+  const handleCreatePlace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const capacity = Number(placeForm.capacity);
+    if (!placeForm.name.trim() || !placeForm.city.trim() || !Number.isFinite(capacity) || capacity <= 0) return;
+
+    const newPlace: ShelterPlace = {
+      id: `PLC-${Date.now().toString().slice(-4)}`,
+      name: placeForm.name.trim(),
+      city: placeForm.city.trim(),
+      capacity,
+      sup: placeForm.sup.trim() || currentUserName,
+      phone: placeForm.phone.trim(),
+      license: placeForm.license.trim(),
+      status: placeForm.status,
+    };
+
+    const updated = await realErpDataStore.addRecord<ShelterPlace>('shelter_places', newPlace, places);
+    setPlaces(updated);
+    setShowPlaceModal(false);
+    setPlaceForm({
+      name: '',
+      city: '',
+      capacity: '',
+      sup: currentUserName,
+      phone: '',
+      license: '',
+      status: 'مرخص ونشط',
+    });
+    addNotification({
+      title: 'إضافة مقر إيواء',
+      message: `تم حفظ مقر (${newPlace.name}) بسعة (${newPlace.capacity} سرير) بنجاح.`,
       type: 'success',
     });
   };
@@ -507,7 +567,9 @@ export const ShelterSuitePortalPage: React.FC = () => {
             </div>
           </div>
           <div className="display-sm">{sidebarStats.availableBeds}</div>
-          <div className="pill-tag-shade mt-2">سرير متاح من إجمالي 120</div>
+          <div className="pill-tag-shade mt-2">
+            {roomsTotalBeds > 0 ? `سرير متاح من إجمالي ${roomsTotalBeds}` : 'لا توجد غرف مسجلة بعد'}
+          </div>
         </div>
 
         <div className="card-pistachio-band">
@@ -518,7 +580,9 @@ export const ShelterSuitePortalPage: React.FC = () => {
             </div>
           </div>
           <div className="display-sm">{sidebarStats.cateringToday}</div>
-          <div className="pill-tag-mint mt-2">موزعة عبر 3 وجبات معتمدة صحياً</div>
+          <div className="pill-tag-mint mt-2">
+            {cateringMeals.length > 0 ? `من إجمالي ${cateringMeals.length} دفعة إعاشة مسجلة` : 'لا توجد وجبات مسجلة اليوم'}
+          </div>
         </div>
 
         <div className="card-pricing">
@@ -579,61 +643,67 @@ export const ShelterSuitePortalPage: React.FC = () => {
                 {/* Visual Nationality & Willingness Matrix */}
                 <div className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-4">
                   <h3 className="text-sm font-bold text-[#141414] m-0">توزيع النزيلات حسب الجنسية</h3>
-                  <div className="space-y-3">
-                    {[
-                      { nat: 'الفلبين', count: 18, color: 'bg-[#141414]', pct: '41%' },
-                      { nat: 'إثيوبيا', count: 14, color: 'bg-[#262626]', pct: '32%' },
-                      { nat: 'أوغندا وكينيا', count: 8, color: 'bg-[#707070]', pct: '18%' },
-                      { nat: 'إندونيسيا', count: 4, color: 'bg-[#adadad]', pct: '9%' },
-                    ].map((item) => (
-                      <div key={item.nat}>
-                        <div className="flex justify-between text-xs mb-1">
-                          <span className="font-semibold text-[#141414]">{item.nat}</span>
-                          <span className="font-mono text-[#707070]">
-                            {item.count} نزيلة ({item.pct})
-                          </span>
+                  {nationalityDistribution.length === 0 ? (
+                    <div className="p-6 text-center bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] text-xs text-[#707070]">
+                      لا توجد نزيلات مسجلات لعرض التوزيع الفعلي حسب الجنسية.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {nationalityDistribution.map((item) => (
+                        <div key={item.nat}>
+                          <div className="flex justify-between text-xs mb-1">
+                            <span className="font-semibold text-[#141414]">{item.nat}</span>
+                            <span className="font-mono text-[#707070]">
+                              {item.count} نزيلة ({item.pct})
+                            </span>
+                          </div>
+                          <div className="w-full h-2 bg-[#f3f3f3] rounded-full overflow-hidden border border-[#e0e0e0]">
+                            <div className={`h-full ${item.color}`} style={{ width: item.pct }} />
+                          </div>
                         </div>
-                        <div className="w-full h-2 bg-[#f3f3f3] rounded-full overflow-hidden border border-[#e0e0e0]">
-                          <div className={`h-full ${item.color}`} style={{ width: item.pct }} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Operations & Capacity Summary */}
                 <div className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-4">
-                  <h3 className="text-sm font-bold text-[#141414] m-0">جاهزية مراكز الإيواء الميدانية</h3>
-                  <div className="space-y-2.5 text-xs text-[#141414]">
-                    <div className="p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Building2 className="w-4 h-4 text-[#141414]" />
-                        <span className="font-bold text-[#141414]">مقر الرياض الرئيسي</span>
-                      </div>
-                      <Badge text="طاقة: 40 سرير (إشغال 45%)" type="success" />
-                    </div>
-                    <div className="p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Building2 className="w-4 h-4 text-[#141414]" />
-                        <span className="font-bold text-[#141414]">مركز ترانزيت جدة (المطار)</span>
-                      </div>
-                      <Badge text="طاقة: 25 سرير (إشغال 20%)" type="info" />
-                    </div>
-                    <div className="p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Building2 className="w-4 h-4 text-[#141414]" />
-                        <span className="font-bold text-[#141414]">فرع المنطقة الشرقية (الدمام)</span>
-                      </div>
-                      <Badge text="طاقة: 30 سرير (إشغال 30%)" type="success" />
-                    </div>
-                    <div className="p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Building2 className="w-4 h-4 text-[#141414]" />
-                        <span className="font-bold text-[#141414]">فرع المجمعة وسدير</span>
-                      </div>
-                      <Badge text="طاقة: 25 سرير (إشغال 15%)" type="warning" />
-                    </div>
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-[#141414] m-0">جاهزية مراكز الإيواء الميدانية</h3>
+                    <button
+                      type="button"
+                      onClick={() => setShowPlaceModal(true)}
+                      className="text-[11px] font-bold text-[#141414] hover:underline cursor-pointer"
+                    >
+                      + إضافة مقر
+                    </button>
                   </div>
+                  {places.length === 0 ? (
+                    <div className="p-6 text-center bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] text-xs text-[#707070]">
+                      لا توجد مقرات إيواء مسجلة حالياً — أضف المراكز المعتمدة لعرض الطاقة والإشغال الفعلي.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 text-xs text-[#141414]">
+                      {places.map((p) => {
+                        const occCount = inmates.filter(
+                          (it) => it.status === 'داخل الإيواء' && (it.shelter_location || '').trim() === p.name.trim()
+                        ).length;
+                        const occPct = p.capacity > 0 ? Math.min(100, Math.round((occCount / p.capacity) * 100)) : 0;
+                        return (
+                          <div key={p.id} className="p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Building2 className="w-4 h-4 text-[#141414] shrink-0" />
+                              <span className="font-bold text-[#141414] truncate">{p.name}</span>
+                            </div>
+                            <Badge
+                              text={`طاقة: ${p.capacity} سرير (إشغال ${occPct}%)`}
+                              type={occPct >= 90 ? 'warning' : 'success'}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Compliance & Emergency */}
@@ -642,15 +712,15 @@ export const ShelterSuitePortalPage: React.FC = () => {
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-[#141414] flex items-center gap-1.5">
                         <ShieldCheck className="w-4 h-4" />
-                        <span>امتثال التفتيش الحكومي HRSD</span>
+                        <span>ملف الامتثال والتوثيق HRSD</span>
                       </span>
                       <span className="text-[10px] bg-white text-[#141414] border border-[#e0e0e0] px-2.5 py-0.5 rounded-full font-mono font-bold">
-                        100% متوافق
+                        {inmates.length} سجل | {medicalChecks.length} فحص طبي
                       </span>
                     </div>
-                    <h4 className="text-sm font-bold text-[#141414] mt-2">معايير السلامة والإعاشة المعتمدة</h4>
+                    <h4 className="text-sm font-bold text-[#141414] mt-2">ملخص السجلات الفعلية الموثقة</h4>
                     <p className="text-xs text-[#707070] mt-1 leading-relaxed">
-                      كافة السجلات الطبية، وثائق الإعاشة اليومية، خطط الإخلاء للطوارئ، ومقاييس الغرف متطابقة مع متطلبات مساند والدفاع المدني.
+                      يحتوي النظام حالياً على ({rooms.length} غرفة مسجلة)، ({cateringMeals.length} دفعة إعاشة)، و({medicalChecks.length} تقرير فحص طبي) مرتبطة بقاعدة البيانات.
                     </p>
                   </div>
 
@@ -663,7 +733,9 @@ export const ShelterSuitePortalPage: React.FC = () => {
                       <span>عرض سجلات التفتيش والتقارير</span>
                       <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
-                    <span className="text-[11px] font-mono text-[#707070]">آخر فحص: اليوم</span>
+                    <span className="text-[11px] font-mono text-[#707070]">
+                      {medicalChecks[0]?.date ? `آخر فحص طبي: ${medicalChecks[0].date}` : 'لا توجد فحوصات مسجلة'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -701,37 +773,45 @@ export const ShelterSuitePortalPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#f0f0f0]">
-                      {filteredInmates.slice(0, 5).map((item) => (
-                        <tr key={item.id} className="hover:bg-[#ffffff]">
-                          <td className="p-3 font-mono font-bold text-[#141414]">{item.id}</td>
-                          <td className="p-3 font-bold text-[#141414]">
-                            <div className="flex items-center gap-2">
-                              <CorporateAvatar name={item.maid_name} role="عاملة منزلية" isCandidate size="xs" />
-                              <span>{item.maid_name}</span>
-                            </div>
-                          </td>
-                          <td className="p-3 text-[#141414]">{item.nationality}</td>
-                          <td className="p-3 font-mono text-[#707070]">{item.passport}</td>
-                          <td className="p-3 text-[#141414]">{item.shelter_location}</td>
-                          <td className="p-3 font-mono font-bold text-[#141414]">{item.days_in_shelter} يوم</td>
-                          <td className="p-3 font-mono text-[#707070]">{item.catering_meals_count} وجبة</td>
-                          <td className="p-3">
-                            <Badge
-                              text={item.work_willingness}
-                              type={
-                                item.work_willingness === 'ترغب بالعمل'
-                                  ? 'success'
-                                  : item.work_willingness === 'لا ترغب بالعمل'
-                                  ? 'danger'
-                                  : 'warning'
-                              }
-                            />
-                          </td>
-                          <td className="p-3">
-                            <Badge text={item.status} type={item.status === 'داخل الإيواء' ? 'success' : 'info'} />
+                      {filteredInmates.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="py-10 text-center text-[#707070]">
+                            لا توجد نزيلات مسجلات حالياً في هذا النطاق.
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        filteredInmates.slice(0, 5).map((item) => (
+                          <tr key={item.id} className="hover:bg-[#ffffff]">
+                            <td className="p-3 font-mono font-bold text-[#141414]">{item.id}</td>
+                            <td className="p-3 font-bold text-[#141414]">
+                              <div className="flex items-center gap-2">
+                                <CorporateAvatar name={item.maid_name} role="عاملة منزلية" isCandidate size="xs" />
+                                <span>{item.maid_name}</span>
+                              </div>
+                            </td>
+                            <td className="p-3 text-[#141414]">{item.nationality}</td>
+                            <td className="p-3 font-mono text-[#707070]">{item.passport}</td>
+                            <td className="p-3 text-[#141414]">{item.shelter_location}</td>
+                            <td className="p-3 font-mono font-bold text-[#141414]">{item.days_in_shelter} يوم</td>
+                            <td className="p-3 font-mono text-[#707070]">{item.catering_meals_count} وجبة</td>
+                            <td className="p-3">
+                              <Badge
+                                text={item.work_willingness}
+                                type={
+                                  item.work_willingness === 'ترغب بالعمل'
+                                    ? 'success'
+                                    : item.work_willingness === 'لا ترغب بالعمل'
+                                    ? 'danger'
+                                    : 'warning'
+                                }
+                              />
+                            </td>
+                            <td className="p-3">
+                              <Badge text={item.status} type={item.status === 'داخل الإيواء' ? 'success' : 'info'} />
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -800,60 +880,68 @@ export const ShelterSuitePortalPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#f0f0f0]">
-                      {filteredInmates.map((item) => (
-                        <tr key={item.id} className="hover:bg-[#ffffff]">
-                          <td className="p-3 font-mono font-bold text-[#141414]">{item.id}</td>
-                          <td className="p-3 font-bold text-[#141414]">{item.maid_name}</td>
-                          <td className="p-3 text-[#141414]">{item.nationality}</td>
-                          <td className="p-3 font-mono text-[#707070]">{item.passport}</td>
-                          <td className="p-3 text-[#707070]">{item.client_name || '—'}</td>
-                          <td className="p-3 text-[#141414]">{item.shelter_location}</td>
-                          <td className="p-3 font-mono font-bold text-[#141414]">{item.days_in_shelter} يوم</td>
-                          <td className="p-3">
-                            <Badge
-                              text={item.work_willingness}
-                              type={
-                                item.work_willingness === 'ترغب بالعمل'
-                                  ? 'success'
-                                  : item.work_willingness === 'لا ترغب بالعمل'
-                                  ? 'danger'
-                                  : 'warning'
-                              }
-                            />
-                          </td>
-                          <td className="p-3">
-                            <Badge text={item.status} type={item.status === 'داخل الإيواء' ? 'success' : 'info'} />
-                          </td>
-                          <td className="p-3 text-center">
-                            <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateStatus(item, 'متاح للنقل')}
-                                className="px-2.5 py-1 rounded-full border border-[#e0e0e0] bg-[#f3f3f3] text-[#141414] hover:bg-[#262626] hover:text-[#141414] text-[10.5px] font-bold transition-all cursor-pointer"
-                                title="تحويل لمتاح للنقل والتنازل"
-                              >
-                                <span>نقل خدمات</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateStatus(item, 'مرحلة الترحيل')}
-                                className="px-2.5 py-1 rounded-full border border-[#e0e0e0] bg-white text-[#141414] hover:bg-[#262626] hover:text-[#141414] text-[10.5px] font-bold transition-all cursor-pointer"
-                                title="تحويل لمرحلة الترحيل والسفر"
-                              >
-                                <span>خروج نهائي</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setSelectedInmateForPrint(item)}
-                                className="p-1.5 rounded-full border border-[#e0e0e0] bg-[#f3f3f3] text-[#141414] hover:bg-[#262626] hover:text-[#141414] transition-all cursor-pointer"
-                                title="طباعة بطاقة نزيلة الإيواء المعتمدة"
-                              >
-                                <Printer className="w-3 h-3" />
-                              </button>
-                            </div>
+                      {filteredInmates.length === 0 ? (
+                        <tr>
+                          <td colSpan={10} className="py-10 text-center text-[#707070]">
+                            {isLoading ? 'جاري استرجاع سجلات الإيواء...' : 'لا توجد نزيلات مسجلات حالياً في هذا النطاق.'}
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        filteredInmates.map((item) => (
+                          <tr key={item.id} className="hover:bg-[#ffffff]">
+                            <td className="p-3 font-mono font-bold text-[#141414]">{item.id}</td>
+                            <td className="p-3 font-bold text-[#141414]">{item.maid_name}</td>
+                            <td className="p-3 text-[#141414]">{item.nationality}</td>
+                            <td className="p-3 font-mono text-[#707070]">{item.passport}</td>
+                            <td className="p-3 text-[#707070]">{item.client_name || '—'}</td>
+                            <td className="p-3 text-[#141414]">{item.shelter_location}</td>
+                            <td className="p-3 font-mono font-bold text-[#141414]">{item.days_in_shelter} يوم</td>
+                            <td className="p-3">
+                              <Badge
+                                text={item.work_willingness}
+                                type={
+                                  item.work_willingness === 'ترغب بالعمل'
+                                    ? 'success'
+                                    : item.work_willingness === 'لا ترغب بالعمل'
+                                    ? 'danger'
+                                    : 'warning'
+                                }
+                              />
+                            </td>
+                            <td className="p-3">
+                              <Badge text={item.status} type={item.status === 'داخل الإيواء' ? 'success' : 'info'} />
+                            </td>
+                            <td className="p-3 text-center">
+                              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateStatus(item, 'متاح للنقل')}
+                                  className="px-2.5 py-1 rounded-full border border-[#e0e0e0] bg-[#f3f3f3] text-[#141414] hover:bg-[#262626] hover:text-[#141414] text-[10.5px] font-bold transition-all cursor-pointer"
+                                  title="تحويل لمتاح للنقل والتنازل"
+                                >
+                                  <span>نقل خدمات</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateStatus(item, 'مرحلة الترحيل')}
+                                  className="px-2.5 py-1 rounded-full border border-[#e0e0e0] bg-white text-[#141414] hover:bg-[#262626] hover:text-[#141414] text-[10.5px] font-bold transition-all cursor-pointer"
+                                  title="تحويل لمرحلة الترحيل والسفر"
+                                >
+                                  <span>خروج نهائي</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedInmateForPrint(item)}
+                                  className="p-1.5 rounded-full border border-[#e0e0e0] bg-[#f3f3f3] text-[#141414] hover:bg-[#262626] hover:text-[#141414] transition-all cursor-pointer"
+                                  title="طباعة بطاقة نزيلة الإيواء المعتمدة"
+                                >
+                                  <Printer className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -891,6 +979,13 @@ export const ShelterSuitePortalPage: React.FC = () => {
               </div>
 
               {/* Room Cards Grid */}
+              {rooms.length === 0 ? (
+                <div className="p-10 text-center bg-white rounded-2xl border border-[#e0e0e0] space-y-2">
+                  <Bed className="w-7 h-7 text-[#707070] mx-auto" />
+                  <p className="text-sm font-bold text-[#141414] m-0">لا توجد غرف أو أجنحة مسجلة حالياً</p>
+                  <p className="text-xs text-[#707070] m-0">استخدم زر «+ إضافة غرفة / مهجع جديد» لإضافة الغرف الفعلية وسعتها السريرية.</p>
+                </div>
+              ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                 {rooms.map((r) => (
                   <div
@@ -902,7 +997,7 @@ export const ShelterSuitePortalPage: React.FC = () => {
                         <span className="font-bold text-[#141414] text-sm">{r.room}</span>
                         <Badge
                           text={r.status}
-                          type={r.status.includes('شاغر') || r.status.includes('متاح') ? 'success' : 'danger'}
+                          type={r.occupied < r.totalBeds ? 'success' : 'danger'}
                         />
                       </div>
                       <p className="text-xs text-[#707070] mb-2">{r.type}</p>
@@ -916,7 +1011,7 @@ export const ShelterSuitePortalPage: React.FC = () => {
                         <div className="w-full h-1.5 bg-white rounded-full overflow-hidden border border-[#e0e0e0]">
                           <div
                             className="h-full bg-[#141414]"
-                            style={{ width: `${Math.min(100, (r.occupied / r.totalBeds) * 100)}%` }}
+                            style={{ width: `${Math.min(100, r.totalBeds > 0 ? (r.occupied / r.totalBeds) * 100 : 0)}%` }}
                           />
                         </div>
                       </div>
@@ -929,18 +1024,27 @@ export const ShelterSuitePortalPage: React.FC = () => {
                       </span>
                       <button
                         type="button"
+                        disabled={r.occupied >= r.totalBeds}
                         onClick={() => {
-                          const updated = rooms.map((rm) =>
-                            rm.id === r.id ? { ...rm, occupied: Math.min(rm.totalBeds, rm.occupied + 1) } : rm
-                          );
+                          const updated = rooms.map((rm) => {
+                            if (rm.id !== r.id) return rm;
+                            const nextOcc = Math.min(rm.totalBeds, rm.occupied + 1);
+                            const remaining = rm.totalBeds - nextOcc;
+                            return {
+                              ...rm,
+                              occupied: nextOcc,
+                              status: remaining <= 0 ? 'مكتمل الإشغال' : `متاح ${remaining} أسرة`,
+                            };
+                          });
                           setRooms(updated);
+                          void realErpDataStore.saveRecords('shelter_rooms', updated);
                           addNotification({
                             title: 'تسكين سرير',
                             message: `تم حجز وتسكين سرير إضافي في (${r.room}).`,
                             type: 'success',
                           });
                         }}
-                        className="px-2.5 py-1 rounded-full border border-[#e0e0e0] bg-[#f3f3f3] text-[#141414] hover:bg-[#262626] hover:text-[#141414] text-[11px] font-bold transition-all cursor-pointer"
+                        className="px-2.5 py-1 rounded-full border border-[#e0e0e0] bg-[#f3f3f3] text-[#141414] hover:bg-[#141414] hover:text-white text-[11px] font-bold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         + تسكين سريع
                       </button>
@@ -948,6 +1052,7 @@ export const ShelterSuitePortalPage: React.FC = () => {
                   </div>
                 ))}
               </div>
+              )}
             </div>
           )}
 
@@ -982,32 +1087,29 @@ export const ShelterSuitePortalPage: React.FC = () => {
 
               {/* Meals Schedule Cards */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#707070]">وجبة الإفطار (07:30 AM)</span>
-                    <Badge text="تم التوزيع" type="success" />
-                  </div>
-                  <div className="text-sm font-bold text-[#141414]">إفطار صباحي متكامل + حليب وعصائر طازجة</div>
-                  <div className="text-[11px] text-[#707070]">متعهد الإعاشة: مخابز وحلويات الريان</div>
-                </div>
-
-                <div className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#707070]">وجبة الغداء (01:30 PM)</span>
-                    <Badge text="تم التوزيع" type="success" />
-                  </div>
-                  <div className="text-sm font-bold text-[#141414]">أرز ولحوم طازجة وخضار وفواكه</div>
-                  <div className="text-[11px] text-[#707070]">متعهد الإعاشة: مطابخ ومطاعم السليم المعتمدة</div>
-                </div>
-
-                <div className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#707070]">وجبة العشاء (08:00 PM)</span>
-                    <Badge text="جاهز للتوزيع" type="warning" />
-                  </div>
-                  <div className="text-sm font-bold text-[#141414]">وجبة خفيفة، معجنات صحية وفاكهة</div>
-                  <div className="text-[11px] text-[#707070]">المشرفة المسؤولة: أميرة الشمري</div>
-                </div>
+                {(['وجبة إفطار', 'وجبة غداء', 'وجبة عشاء'] as const).map((mealType) => {
+                  const todayStr = new Date().toISOString().slice(0, 10);
+                  const logsToday = cateringMeals.filter((m) => m.date === todayStr && m.meal.includes(mealType));
+                  const totalMealsCount = logsToday.reduce((acc, m) => acc + m.count, 0);
+                  const latestLog = logsToday[0];
+                  return (
+                    <div key={mealType} className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-[#707070]">{mealType} (سجل اليوم)</span>
+                        <Badge
+                          text={logsToday.length > 0 ? `تم تسجيل ${totalMealsCount} وجبة` : 'لم يُسجَّل بعد'}
+                          type={logsToday.length > 0 ? 'success' : 'warning'}
+                        />
+                      </div>
+                      <div className="text-sm font-bold text-[#141414]">
+                        {latestLog?.place ? `المقر: ${latestLog.place}` : 'لا توجد دفعة مسجلة بتاريخ اليوم'}
+                      </div>
+                      <div className="text-[11px] text-[#707070]">
+                        {latestLog?.vendor ? `متعهد الإعاشة: ${latestLog.vendor}` : 'سيظهر المتعهد والمشرف فور تسجيل الدفعة'}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Catering Table */}
@@ -1027,20 +1129,28 @@ export const ShelterSuitePortalPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#f0f0f0]">
-                      {cateringMeals.map((row) => (
-                        <tr key={row.id} className="hover:bg-[#ffffff]">
-                          <td className="p-3 font-mono text-[#707070]">{row.date}</td>
-                          <td className="p-3 font-bold text-[#141414]">{row.place}</td>
-                          <td className="p-3 font-semibold text-[#141414]">{row.meal}</td>
-                          <td className="p-3 font-mono font-bold text-[#141414]">{row.count} وجبة</td>
-                          <td className="p-3 text-[#707070]">{row.vendor}</td>
-                          <td className="p-3 font-mono font-bold text-[#141414]">{row.cost.toLocaleString()} ⃁</td>
-                          <td className="p-3 text-[#141414]">{row.sup}</td>
-                          <td className="p-3">
-                            <Badge text={row.status} type="success" />
+                      {cateringMeals.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-10 text-center text-[#707070]">
+                            لا توجد وجبات إعاشة مسجلة حالياً — أضف الدفعات الفعلية عبر زر «+ تسجيل وجبة جماعية».
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        cateringMeals.map((row) => (
+                          <tr key={row.id} className="hover:bg-[#ffffff]">
+                            <td className="p-3 font-mono text-[#707070]">{row.date}</td>
+                            <td className="p-3 font-bold text-[#141414]">{row.place}</td>
+                            <td className="p-3 font-semibold text-[#141414]">{row.meal}</td>
+                            <td className="p-3 font-mono font-bold text-[#141414]">{row.count} وجبة</td>
+                            <td className="p-3 text-[#707070]">{row.vendor || '—'}</td>
+                            <td className="p-3 font-mono font-bold text-[#141414]">{row.cost.toLocaleString()} ⃁</td>
+                            <td className="p-3 text-[#141414]">{row.sup || '—'}</td>
+                            <td className="p-3">
+                              <Badge text={row.status} type="success" />
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -1078,49 +1188,57 @@ export const ShelterSuitePortalPage: React.FC = () => {
               </div>
 
               {/* Medical Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {medicalChecks.map((med) => (
-                  <div key={med.id} className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-3">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <div className="font-bold text-[#141414] text-sm">{med.inmate_name}</div>
-                        <div className="text-xs font-mono text-[#707070]">{med.passport}</div>
-                      </div>
-                      <Badge
-                        text={med.result}
-                        type={med.result.includes('سليم') ? 'success' : med.result.includes('عزل') ? 'danger' : 'warning'}
-                      />
-                    </div>
-
-                    <div className="p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] space-y-1.5 text-xs text-[#141414]">
-                      <div className="flex justify-between">
-                        <span className="text-[#707070]">نوع الفحص:</span>
-                        <span className="font-semibold text-[#141414]">{med.check_type}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#707070]">درجة الحرارة:</span>
-                        <span className="font-mono font-bold text-[#141414]">{med.temperature}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#707070]">ضغط الدم:</span>
-                        <span className="font-mono font-bold text-[#141414]">{med.blood_pressure}</span>
-                      </div>
-                      {med.isolation_wing && (
-                        <div className="flex justify-between text-[#141414] font-bold">
-                          <span>جناح العزل:</span>
-                          <span>{med.isolation_wing}</span>
+              {medicalChecks.length === 0 ? (
+                <div className="p-10 text-center bg-white rounded-2xl border border-[#e0e0e0] space-y-2">
+                  <Stethoscope className="w-7 h-7 text-[#707070] mx-auto" />
+                  <p className="text-sm font-bold text-[#141414] m-0">لا توجد كشوفات طبية مسجلة حالياً</p>
+                  <p className="text-xs text-[#707070] m-0">سجّل الكشف الطبي الفعلي للنزيلات عبر زر «+ توثيق كشف طبي جديد».</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {medicalChecks.map((med) => (
+                    <div key={med.id} className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-3">
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <div className="font-bold text-[#141414] text-sm">{med.inmate_name}</div>
+                          <div className="text-xs font-mono text-[#707070]">{med.passport || '—'}</div>
                         </div>
-                      )}
-                    </div>
+                        <Badge
+                          text={med.result}
+                          type={med.result.includes('سليم') ? 'success' : med.result.includes('عزل') ? 'danger' : 'warning'}
+                        />
+                      </div>
 
-                    <p className="text-xs text-[#707070] leading-relaxed m-0">{med.notes}</p>
-                    <div className="pt-2 border-t border-[#f0f0f0] flex justify-between text-[11px] text-[#707070]">
-                      <span>الفاحص: {med.nurse_doctor}</span>
-                      <span className="font-mono">{med.date}</span>
+                      <div className="p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0] space-y-1.5 text-xs text-[#141414]">
+                        <div className="flex justify-between">
+                          <span className="text-[#707070]">نوع الفحص:</span>
+                          <span className="font-semibold text-[#141414]">{med.check_type}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#707070]">درجة الحرارة:</span>
+                          <span className="font-mono font-bold text-[#141414]">{med.temperature || '—'}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#707070]">ضغط الدم:</span>
+                          <span className="font-mono font-bold text-[#141414]">{med.blood_pressure || '—'}</span>
+                        </div>
+                        {med.isolation_wing && (
+                          <div className="flex justify-between text-[#141414] font-bold">
+                            <span>جناح العزل:</span>
+                            <span>{med.isolation_wing}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-[#707070] leading-relaxed m-0">{med.notes || '—'}</p>
+                      <div className="pt-2 border-t border-[#f0f0f0] flex justify-between text-[11px] text-[#707070]">
+                        <span>الفاحص: {med.nurse_doctor || '—'}</span>
+                        <span className="font-mono">{med.date}</span>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1279,9 +1397,15 @@ export const ShelterSuitePortalPage: React.FC = () => {
                               <td className="p-3 font-bold text-[#141414]">{item.maid_name}</td>
                               <td className="p-3 text-[#141414]">{item.nationality}</td>
                               <td className="p-3 font-mono text-[#707070]">{item.passport}</td>
-                              <td className="p-3 text-[#141414] font-bold">صادرة ومسددة (أبشر)</td>
-                              <td className="p-3 font-mono text-[#141414]">SV-824 (مؤكد)</td>
-                              <td className="p-3 text-[#141414]">مطار الملك خالد الدولي (الرياض)</td>
+                              <td className="p-3 text-[#707070] font-semibold">
+                                {(item as Record<string, any>).exit_visa_status || 'غير مسجل'}
+                              </td>
+                              <td className="p-3 font-mono text-[#707070]">
+                                {(item as Record<string, any>).flight_number || 'غير مسجل'}
+                              </td>
+                              <td className="p-3 text-[#707070]">
+                                {(item as Record<string, any>).departure_airport || 'غير مسجل'}
+                              </td>
                               <td className="p-3">
                                 <Badge text="مرحلة الترحيل" type="danger" />
                               </td>
@@ -1309,91 +1433,73 @@ export const ShelterSuitePortalPage: React.FC = () => {
              ========================================================================= */}
           {activeDepartment === 'branches' && (
             <div className="space-y-6">
-              <div className="bg-white p-5 rounded-2xl border border-[#e0e0e0]">
-                <h2 className="text-base font-bold text-[#141414] m-0">شبكة فروع ومقرات مراكز الإيواء بالمملكة</h2>
-                <p className="text-xs text-[#707070] m-0 mt-1">
-                  المراكز المعتمدة والمرخصة من وزارة الموارد البشرية للتسكين المؤقت والإعاشة لشركات المجموعة
-                </p>
+              <div className="bg-white p-5 rounded-2xl border border-[#e0e0e0] flex items-center justify-between flex-wrap gap-4">
+                <div>
+                  <h2 className="text-base font-bold text-[#141414] m-0">شبكة فروع ومقرات مراكز الإيواء بالمملكة</h2>
+                  <p className="text-xs text-[#707070] m-0 mt-1">
+                    المراكز المعتمدة والمرخصة من وزارة الموارد البشرية للتسكين المؤقت والإعاشة لشركات المجموعة
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPlaceModal(true)}
+                  className="btn-pill-dark px-4 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 ml-1" />
+                  <span>+ إضافة مقر إيواء</span>
+                </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {[
-                  {
-                    name: 'مركز إيواء الرياض الرئيسي (مقر حي الياسمين)',
-                    city: 'الرياض - حي الياسمين / طريق الملك عبدالعزيز',
-                    capacity: '40 سرير',
-                    current: '18 نزيلة',
-                    manager: 'أ. أميرة الشمري',
-                    phone: '+966 11 488 9201',
-                    license: 'HRSD-SH-2024-0012',
-                    status: 'نشط ويعمل بكامل طاقته',
-                  },
-                  {
-                    name: 'مركز ترانزيت واستقبال مطار جدة',
-                    city: 'جدة - حي النزهة (بالقرب من الصالة الشمالية)',
-                    capacity: '25 سرير',
-                    current: '5 نزيلات',
-                    manager: 'أ. خالد باوزير',
-                    phone: '+966 12 654 3201',
-                    license: 'HRSD-SH-2024-0019',
-                    status: 'نشط ويعمل 24/7 للرحلات',
-                  },
-                  {
-                    name: 'مركز المنطقة الشرقية (الدمام والخبر)',
-                    city: 'الدمام - حي الشاطئ / طريق الملك فهد',
-                    capacity: '30 سرير',
-                    current: '12 نزيلة',
-                    manager: 'أ. فاطمة العلي',
-                    phone: '+966 13 833 4201',
-                    license: 'HRSD-SH-2024-0027',
-                    status: 'نشط ويعمل بكامل طاقته',
-                  },
-                  {
-                    name: 'مركز فرع المجمعة ومحافظات سدير',
-                    city: 'المجمعة - حي الروضة',
-                    capacity: '25 سرير',
-                    current: '9 نزيلات',
-                    manager: 'أ. سلطان المطيري',
-                    phone: '+966 16 432 1102',
-                    license: 'HRSD-SH-2024-0033',
-                    status: 'نشط وجاهز للاستقبال',
-                  },
-                ].map((branch) => (
-                  <div key={branch.name} className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-3">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <h3 className="text-sm font-bold text-[#141414] m-0">{branch.name}</h3>
-                        <p className="text-xs text-[#707070] m-0 mt-0.5">{branch.city}</p>
-                      </div>
-                      <Badge text="مرخص ومعتمد" type="success" />
-                    </div>
+              {places.length === 0 ? (
+                <div className="p-10 text-center bg-white rounded-2xl border border-[#e0e0e0] space-y-2">
+                  <MapPin className="w-7 h-7 text-[#707070] mx-auto" />
+                  <p className="text-sm font-bold text-[#141414] m-0">لا توجد مقرات أو فروع إيواء مسجلة حالياً</p>
+                  <p className="text-xs text-[#707070] m-0">أضف المقر الفعلي وتراخيصه وسعته الاستيعابية من زر «+ إضافة مقر إيواء».</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {places.map((branch) => {
+                    const currentOcc = inmates.filter(
+                      (it) => it.status === 'داخل الإيواء' && (it.shelter_location || '').trim() === branch.name.trim()
+                    ).length;
+                    return (
+                      <div key={branch.id} className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-3">
+                        <div className="flex items-start justify-between">
+                          <div>
+                            <h3 className="text-sm font-bold text-[#141414] m-0">{branch.name}</h3>
+                            <p className="text-xs text-[#707070] m-0 mt-0.5">{branch.city}</p>
+                          </div>
+                          <Badge text={branch.status} type="success" />
+                        </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-xs text-[#141414] p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0]">
-                      <div>
-                        <span className="text-[#707070] block text-[10.5px]">السعة القصوى:</span>
-                        <span className="font-bold text-[#141414]">{branch.capacity}</span>
-                      </div>
-                      <div>
-                        <span className="text-[#707070] block text-[10.5px]">الإشغال الحالي:</span>
-                        <span className="font-bold text-[#141414]">{branch.current}</span>
-                      </div>
-                      <div>
-                        <span className="text-[#707070] block text-[10.5px]">المشرف المسؤول:</span>
-                        <span className="font-bold text-[#141414]">{branch.manager}</span>
-                      </div>
-                      <div>
-                        <span className="text-[#707070] block text-[10.5px]">هاتف المركز:</span>
-                        <span className="font-mono text-[#141414]">{branch.phone}</span>
-                      </div>
-                    </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs text-[#141414] p-3 bg-[#f3f3f3] rounded-xl border border-[#e0e0e0]">
+                          <div>
+                            <span className="text-[#707070] block text-[10.5px]">السعة القصوى:</span>
+                            <span className="font-bold text-[#141414]">{branch.capacity} سرير</span>
+                          </div>
+                          <div>
+                            <span className="text-[#707070] block text-[10.5px]">الإشغال الفعلي:</span>
+                            <span className="font-bold text-[#141414]">{currentOcc} نزيلة</span>
+                          </div>
+                          <div>
+                            <span className="text-[#707070] block text-[10.5px]">المشرف المسؤول:</span>
+                            <span className="font-bold text-[#141414]">{branch.sup || '—'}</span>
+                          </div>
+                          <div>
+                            <span className="text-[#707070] block text-[10.5px]">هاتف المركز:</span>
+                            <span className="font-mono text-[#141414]">{branch.phone || '—'}</span>
+                          </div>
+                        </div>
 
-                    <div className="flex items-center justify-between text-[11px] text-[#707070] pt-2 border-t border-[#f0f0f0]">
-                      <span>رقم الترخيص: <span className="font-mono font-bold text-[#141414]">{branch.license}</span></span>
-                      <span className="text-[#141414] font-bold">{branch.status}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                        <div className="flex items-center justify-between text-[11px] text-[#707070] pt-2 border-t border-[#f0f0f0]">
+                          <span>رقم الترخيص: <span className="font-mono font-bold text-[#141414]">{branch.license || '—'}</span></span>
+                          <span className="text-[#141414] font-bold">{branch.status}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1423,38 +1529,44 @@ export const ShelterSuitePortalPage: React.FC = () => {
                   {
                     title: '1. كشف النزيلات اليومي المعتمد',
                     desc: 'يتضمن أرقام الجوازات، الجنسيات، تاريخ الدخول، ورقم العقد بمساند.',
-                    status: 'جاهز للتصدير',
+                    hasData: filteredInmates.length > 0,
+                    status: filteredInmates.length > 0 ? `${filteredInmates.length} سجل موثق` : 'لا توجد سجلات بعد',
                   },
                   {
                     title: '2. سجل الوجبات والتغذية الثلاث',
-                    desc: 'يتضمن كشف توقيعات المشرفة ومطاعم الإعاشة المعتمدة وسجل السعرات.',
-                    status: 'مكتمل وموثق',
+                    desc: 'يتضمن كشف توقيعات المشرفة ومطاعم الإعاشة المعتمدة وسجل الوجبات.',
+                    hasData: cateringMeals.length > 0,
+                    status: cateringMeals.length > 0 ? `${cateringMeals.length} دفعة مسجلة` : 'لا توجد وجبات بعد',
                   },
                   {
                     title: '3. سجل العيادة والفحص الطبي المخبري',
                     desc: 'يشمل كشف الحرارة، الضغط، فحص الأمراض السارية، وإجراءات العزل.',
-                    status: 'معتمد طبياً',
+                    hasData: medicalChecks.length > 0,
+                    status: medicalChecks.length > 0 ? `${medicalChecks.length} فحص موثق` : 'لا توجد فحوصات بعد',
                   },
                   {
-                    title: '4. سجلات الدفاع المدني والسلامة',
-                    desc: 'شهادات طفايات الحريق، مخارج الطوارئ، وكاميرات المراقبة بالأسوار.',
-                    status: 'ساري المفعول',
+                    title: '4. سجل مقرات الإيواء والتراخيص',
+                    desc: 'توثيق المقرات المعتمدة والسعة الاستيعابية وتراخيص الجهات المختصة.',
+                    hasData: places.length > 0,
+                    status: places.length > 0 ? `${places.length} مقر مسجل` : 'لا توجد مقرات بعد',
                   },
                   {
                     title: '5. وثائق الترحيل والخروج النهائي',
                     desc: 'تأشيرات الخروج النهائي الصادرة من الجوازات وحجوزات التذاكر.',
-                    status: 'مطابق للجوازات',
+                    hasData: sidebarStats.deportationCount > 0,
+                    status: sidebarStats.deportationCount > 0 ? `${sidebarStats.deportationCount} حالة ترحيل` : 'لا توجد حالات ترحيل',
                   },
                   {
-                    title: '6. محاضر النظافة والتعقيم الدوري',
-                    desc: 'عقود شركات مكافحة الحشرات والتعقيم المعتمدة من أمانة المنطقة.',
-                    status: 'محدث أسبوعياً',
+                    title: '6. محاضر الغرف والتعقيم الدوري',
+                    desc: 'حالة الغرف والأسرة الشاغرة وسجل جاهزيتها للاستقبال.',
+                    hasData: rooms.length > 0,
+                    status: rooms.length > 0 ? `${rooms.length} غرفة مسجلة` : 'لا توجد غرف بعد',
                   },
                 ].map((card) => (
                   <div key={card.title} className="p-5 bg-white rounded-2xl border border-[#e0e0e0] space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-[#141414] text-xs">{card.title}</span>
-                      <Badge text={card.status} type="success" />
+                      <Badge text={card.status} type={card.hasData ? 'success' : 'warning'} />
                     </div>
                     <p className="text-xs text-[#707070] leading-relaxed m-0">{card.desc}</p>
                     <div className="pt-2 border-t border-[#f0f0f0] flex items-center justify-between">
@@ -1542,17 +1654,21 @@ export const ShelterSuitePortalPage: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-bold text-[#707070] mb-1">مركز / فرع الإيواء المحدد *</label>
-                <select
+                <input
+                  type="text"
+                  required
+                  list="portal-checkin-places-list"
                   aria-label="مركز أو فرع الإيواء المحدد"
+                  placeholder="أدخل اسم مقر الإيواء الفعلي..."
                   value={checkinForm.shelter_location}
                   onChange={(e) => setCheckinForm({ ...checkinForm, shelter_location: e.target.value })}
                   className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
-                >
-                  <option value="الرياض - المقر الرئيسي (حي الياسمين)">الرياض - المقر الرئيسي (حي الياسمين)</option>
-                  <option value="جدة - مركز ترانزيت المطار">جدة - مركز ترانزيت المطار</option>
-                  <option value="الدمام - فرع المنطقة الشرقية">الدمام - فرع المنطقة الشرقية</option>
-                  <option value="المجمعة - فرع سدير">المجمعة - فرع سدير</option>
-                </select>
+                />
+                <datalist id="portal-checkin-places-list">
+                  {places.map((p) => (
+                    <option key={p.id} value={p.name} />
+                  ))}
+                </datalist>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1635,23 +1751,23 @@ export const ShelterSuitePortalPage: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-[#707070] mb-1">عدد الأسرة *</label>
-                  <select
+                  <input
+                    type="number"
+                    required
+                    min="1"
                     aria-label="عدد الأسرة"
+                    placeholder="مثال: 4"
                     value={roomForm.totalBeds}
                     onChange={(e) => setRoomForm({ ...roomForm, totalBeds: e.target.value })}
-                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
-                  >
-                    <option value="2">2 سرير</option>
-                    <option value="4">4 أسرة</option>
-                    <option value="6">6 أسرة</option>
-                    <option value="8">8 أسرة</option>
-                  </select>
+                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#707070] mb-1">تخصيص النزيلات</label>
                   <input
                     type="text"
                     aria-label="تخصيص النزيلات"
+                    placeholder="مثال: إقامة عامة / عزل صحي"
                     value={roomForm.type}
                     onChange={(e) => setRoomForm({ ...roomForm, type: e.target.value })}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
@@ -1696,6 +1812,25 @@ export const ShelterSuitePortalPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleCreateMeal} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-[#707070] mb-1">مقر الإيواء *</label>
+                <input
+                  type="text"
+                  required
+                  list="portal-meal-places-list"
+                  aria-label="مقر الإيواء"
+                  placeholder="اسم مقر الإيواء الفعلي..."
+                  value={mealForm.place}
+                  onChange={(e) => setMealForm({ ...mealForm, place: e.target.value })}
+                  className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
+                />
+                <datalist id="portal-meal-places-list">
+                  {places.map((p) => (
+                    <option key={p.id} value={p.name} />
+                  ))}
+                </datalist>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-[#707070] mb-1">نوع الوجبة</label>
@@ -1712,10 +1847,13 @@ export const ShelterSuitePortalPage: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-[#707070] mb-1">عدد الوجبات</label>
+                  <label className="block text-xs font-bold text-[#707070] mb-1">عدد الوجبات *</label>
                   <input
                     type="number"
+                    required
+                    min="1"
                     aria-label="عدد الوجبات"
+                    placeholder="0"
                     value={mealForm.count}
                     onChange={(e) => setMealForm({ ...mealForm, count: e.target.value })}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono"
@@ -1728,6 +1866,7 @@ export const ShelterSuitePortalPage: React.FC = () => {
                 <input
                   type="text"
                   aria-label="المطعم أو متعهد الإعاشة"
+                  placeholder="اسم متعهد الإعاشة الفعلي..."
                   value={mealForm.vendor}
                   onChange={(e) => setMealForm({ ...mealForm, vendor: e.target.value })}
                   className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
@@ -1739,7 +1878,9 @@ export const ShelterSuitePortalPage: React.FC = () => {
                   <label className="block text-xs font-bold text-[#707070] mb-1">التكلفة (⃁)</label>
                   <input
                     type="number"
+                    min="0"
                     aria-label="التكلفة بالريال"
+                    placeholder="0"
                     value={mealForm.cost}
                     onChange={(e) => setMealForm({ ...mealForm, cost: e.target.value })}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono"
@@ -1750,6 +1891,7 @@ export const ShelterSuitePortalPage: React.FC = () => {
                   <input
                     type="text"
                     aria-label="المشرف المستلم"
+                    placeholder="اسم المشرف..."
                     value={mealForm.sup}
                     onChange={(e) => setMealForm({ ...mealForm, sup: e.target.value })}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
@@ -1844,6 +1986,7 @@ export const ShelterSuitePortalPage: React.FC = () => {
                   <input
                     type="text"
                     aria-label="درجة الحرارة"
+                    placeholder="مثال: 36.8°C"
                     value={clinicForm.temperature}
                     onChange={(e) => setClinicForm({ ...clinicForm, temperature: e.target.value })}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono"
@@ -1854,6 +1997,7 @@ export const ShelterSuitePortalPage: React.FC = () => {
                   <input
                     type="text"
                     aria-label="ضغط الدم"
+                    placeholder="مثال: 120/80"
                     value={clinicForm.blood_pressure}
                     onChange={(e) => setClinicForm({ ...clinicForm, blood_pressure: e.target.value })}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono"
@@ -1862,10 +2006,23 @@ export const ShelterSuitePortalPage: React.FC = () => {
               </div>
 
               <div>
+                <label className="block text-xs font-bold text-[#707070] mb-1">اسم الطبيب / الممرض</label>
+                <input
+                  type="text"
+                  aria-label="اسم الطبيب أو الممرض"
+                  placeholder="اسم الفاحص الطبي..."
+                  value={clinicForm.nurse_doctor}
+                  onChange={(e) => setClinicForm({ ...clinicForm, nurse_doctor: e.target.value })}
+                  className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-bold text-[#707070] mb-1">ملاحظات الطبيب / الممرضة</label>
                 <textarea
                   rows={2}
                   aria-label="ملاحظات الطبيب أو الممرضة"
+                  placeholder="تفاصيل الفحص والتوصيات الطبية..."
                   value={clinicForm.notes}
                   onChange={(e) => setClinicForm({ ...clinicForm, notes: e.target.value })}
                   className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414]"
@@ -1885,6 +2042,117 @@ export const ShelterSuitePortalPage: React.FC = () => {
                   className="px-5 py-2 rounded-full bg-[#141414] text-white font-bold text-xs cursor-pointer"
                 >
                   حفظ التقرير الطبي
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 5. Add Shelter Place Modal */}
+      {showPlaceModal && (
+        <div role="dialog" aria-modal="true" onClick={() => setShowPlaceModal(false)} className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[2000] flex items-center justify-center p-4">
+          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-white rounded-[24px] border border-[#e0e0e0] text-[#141414] max-h-[90vh] overflow-y-auto">
+            <div className="p-4 bg-[#f3f3f3] border-b border-[#e0e0e0] text-[#141414] flex items-center justify-between">
+              <h3 className="font-bold text-sm text-[#141414] m-0">إضافة مقر أو فرع إيواء جديد</h3>
+              <button
+                type="button"
+                aria-label="إغلاق نافذة إضافة مقر إيواء"
+                onClick={() => setShowPlaceModal(false)}
+                className="text-[#707070] hover:text-[#141414] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreatePlace} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-[#707070] mb-1">اسم المقر أو الفرع *</label>
+                <input
+                  type="text"
+                  required
+                  aria-label="اسم المقر أو الفرع"
+                  placeholder="اسم مقر الإيواء الفعلي..."
+                  value={placeForm.name}
+                  onChange={(e) => setPlaceForm({ ...placeForm, name: e.target.value })}
+                  className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#707070] mb-1">المدينة / العنوان *</label>
+                  <input
+                    type="text"
+                    required
+                    aria-label="المدينة والعنوان"
+                    placeholder="المدينة والحي..."
+                    value={placeForm.city}
+                    onChange={(e) => setPlaceForm({ ...placeForm, city: e.target.value })}
+                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#707070] mb-1">السعة القصوى (سرير) *</label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    aria-label="السعة القصوى"
+                    placeholder="0"
+                    value={placeForm.capacity}
+                    onChange={(e) => setPlaceForm({ ...placeForm, capacity: e.target.value })}
+                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#707070] mb-1">المشرف المسؤول</label>
+                  <input
+                    type="text"
+                    aria-label="المشرف المسؤول"
+                    placeholder="اسم المشرف..."
+                    value={placeForm.sup}
+                    onChange={(e) => setPlaceForm({ ...placeForm, sup: e.target.value })}
+                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#707070] mb-1">هاتف المركز</label>
+                  <input
+                    type="text"
+                    aria-label="هاتف المركز"
+                    placeholder="011..."
+                    value={placeForm.phone}
+                    onChange={(e) => setPlaceForm({ ...placeForm, phone: e.target.value })}
+                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#707070] mb-1">رقم الترخيص الوزاري</label>
+                <input
+                  type="text"
+                  aria-label="رقم الترخيص"
+                  placeholder="رقم ترخيص HRSD..."
+                  value={placeForm.license}
+                  onChange={(e) => setPlaceForm({ ...placeForm, license: e.target.value })}
+                  className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono"
+                />
+              </div>
+              <div className="pt-3 border-t border-[#f0f0f0] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPlaceModal(false)}
+                  className="px-4 py-2 rounded-full border border-[#e0e0e0] bg-[#f3f3f3] text-[#141414] text-xs font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-full bg-[#141414] text-white font-bold text-xs cursor-pointer"
+                >
+                  حفظ المقر
                 </button>
               </div>
             </form>

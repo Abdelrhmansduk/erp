@@ -10,27 +10,60 @@ import { KAS_ALLOWED_EMPLOYEES } from '../config/kasAllowedEmails';
 import { Building2, UserCheck, ShieldCheck, ArrowLeft, Check, X, ShieldAlert, Users, TrendingUp, Layers } from 'lucide-react';
 
 export const GroupCommandCenterPage: React.FC = () => {
-  const { companies, setActiveCompanyId } = useCompany();
+  const { companies: allVisibleCompanies, activeCompanyId, setActiveCompanyId } = useCompany();
+  // KAS Trading information & data appear ONLY inside KAS — never in the general Group Recruitment Command Center
+  const companies = React.useMemo(
+    () =>
+      String(activeCompanyId || '').toUpperCase() === 'KAS'
+        ? allVisibleCompanies.filter((c) => c.id === 'KAS')
+        : allVisibleCompanies.filter((c) => c.id !== 'KAS'),
+    [allVisibleCompanies, activeCompanyId]
+  );
   const { startImpersonation, auditLogs } = useImpersonation();
 
-  const [selectedEmpId, setSelectedEmpId] = useState<string>('EMP-1042');
-  const [selectedEmpName, setSelectedEmpName] = useState<string>('فهد العتيبي');
-  const [selectedEmpTitle, setSelectedEmpTitle] = useState<string>('مسؤول عقود واستقدام');
+  const [selectedEmpId, setSelectedEmpId] = useState<string>('');
+  const [selectedEmpName, setSelectedEmpName] = useState<string>('');
+  const [selectedEmpTitle, setSelectedEmpTitle] = useState<string>('');
   const [selectedTargetCompany, setSelectedTargetCompany] = useState<CompanyId>('SAF');
-  const [impersonationReason, setImpersonationReason] = useState<string>('معاينة طلبات الاستقدام ومطابقة العروض مع العميل');
+  const [impersonationReason, setImpersonationReason] = useState<string>('');
   const [showImpersonateModal, setShowImpersonateModal] = useState<boolean>(false);
 
   const entityEmployeeFallback = companies.reduce((sum, c) => sum + Number(c.employeesCount || 0), 0) || KAS_ALLOWED_EMPLOYEES.length;
   const [liveEmployeeCount, setLiveEmployeeCount] = useState<number>(entityEmployeeFallback);
-  const [liveSaudizationRate, setLiveSaudizationRate] = useState<number>(68.4);
+  const [liveSaudizationRate, setLiveSaudizationRate] = useState<number>(0);
   const [liveHrComplianceAlertsCount, setLiveHrComplianceAlertsCount] = useState<number>(0);
+  const [liveRevenueYTD, setLiveRevenueYTD] = useState<number>(0);
+  const [liveActiveOrdersCount, setLiveActiveOrdersCount] = useState<number>(0);
+  const [liveContractsSummary, setLiveContractsSummary] = useState<{ recruitment: number; rental: number }>({
+    recruitment: 0,
+    rental: 0,
+  });
+  const [liveAtsCount, setLiveAtsCount] = useState<number>(0);
+  const [liveAtsOfficesCount, setLiveAtsOfficesCount] = useState<number>(0);
+  const [liveCompanyMetrics, setLiveCompanyMetrics] = useState<
+    Record<string, { branches: number; employees: number; orders: number; revenue: number }>
+  >({});
 
   const loadGroupHrLiveMetrics = useCallback(async () => {
     try {
-      const [hrEmps, legacyEmps, smartAlerts] = await Promise.all([
+      const [
+        hrEmps,
+        legacyEmps,
+        smartAlerts,
+        contracts,
+        rentContracts,
+        orders,
+        atsCandidates,
+        branchEntities,
+      ] = await Promise.all([
         realErpDataStore.getRecords<any>('hr_employees', [], 'all'),
         realErpDataStore.getRecords<any>('employees', [], 'all'),
         realErpDataStore.getRecords<any>('hr_smart_alerts', [], 'all'),
+        realErpDataStore.getRecords<any>('contracts', [], 'all'),
+        realErpDataStore.getRecords<any>('rent_contracts', [], 'all'),
+        realErpDataStore.getRecords<any>('orders', [], 'all'),
+        realErpDataStore.getRecords<any>('ats_candidates', [], 'all'),
+        realErpDataStore.getRecords<any>('branch_entities', [], 'all'),
       ]);
 
       const mergedMap = new Map<string, any>();
@@ -57,16 +90,56 @@ export const GroupCommandCenterPage: React.FC = () => {
             String(e.national_id || e.id_number || '').startsWith('1')
           );
         }).length;
-        const rate = Math.round(((saudiCount || Math.ceil(mergedList.length * 0.65)) / mergedList.length) * 1000) / 10;
+        const rate = Math.round((saudiCount / mergedList.length) * 1000) / 10;
         setLiveSaudizationRate(rate);
       } else {
-        setLiveSaudizationRate(72.5);
+        setLiveSaudizationRate(0);
       }
 
       const activeAlerts = smartAlerts.filter(
         (a: any) => !a.is_dismissed && a.status !== 'RESOLVED' && a.status !== 'مغلق'
       );
       setLiveHrComplianceAlertsCount(activeAlerts.length);
+
+      const getAmt = (row: any) => Number(row?.total_amount ?? row?.amount ?? row?.contract_amount ?? 0) || 0;
+      const contractsRev = contracts.reduce((s: number, c: any) => s + getAmt(c), 0);
+      const rentRev = rentContracts.reduce((s: number, c: any) => s + getAmt(c), 0);
+      setLiveRevenueYTD(contractsRev + rentRev);
+      setLiveActiveOrdersCount(orders.length + contracts.length + rentContracts.length);
+      setLiveContractsSummary({ recruitment: contracts.length, rental: rentContracts.length });
+      setLiveAtsCount(atsCandidates.length);
+      const officeNames = new Set(
+        atsCandidates
+          .map((a: any) => String(a.externalOfficeName || a.external_office_name || '').trim())
+          .filter(Boolean)
+      );
+      setLiveAtsOfficesCount(officeNames.size);
+
+      const normComp = (val: any): string => {
+        const s = String(val || '').trim().toUpperCase();
+        if (s === 'MASI') return 'SAF';
+        if (s === 'YAQOOT') return 'YAQ';
+        if (s === 'TOPAZ') return 'TOP';
+        if (s === 'RUWAD') return 'DAR';
+        return s;
+      };
+      const metricsMap: Record<string, { branches: number; employees: number; orders: number; revenue: number }> = {};
+      for (const comp of companies) {
+        if (comp.id === 'KAS') continue;
+        const cid = comp.id;
+        metricsMap[cid] = {
+          branches: branchEntities.filter((b: any) => normComp(b.company_id) === cid).length,
+          employees: mergedList.filter((e: any) => normComp(e.company_id) === cid).length,
+          orders:
+            orders.filter((o: any) => normComp(o.company_id) === cid).length +
+            contracts.filter((c: any) => normComp(c.company_id) === cid).length +
+            rentContracts.filter((r: any) => normComp(r.company_id) === cid).length,
+          revenue:
+            contracts.filter((c: any) => normComp(c.company_id) === cid).reduce((s: number, c: any) => s + getAmt(c), 0) +
+            rentContracts.filter((r: any) => normComp(r.company_id) === cid).reduce((s: number, r: any) => s + getAmt(r), 0),
+        };
+      }
+      setLiveCompanyMetrics(metricsMap);
     } catch {
       setLiveEmployeeCount(entityEmployeeFallback);
     }
@@ -159,8 +232,14 @@ export const GroupCommandCenterPage: React.FC = () => {
       <div className="stat-card-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
         <div className="card-pistachio-band" style={{ padding: '24px', borderRadius: '16px' }}>
           <div style={{ fontSize: '13px', color: '#141414', fontWeight: 550 }}>إجمالي إيرادات المجموعة YTD</div>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>28,500,000 ⃁</div>
-          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>+14.2% مقارنة بالعام الماضي</span>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {liveRevenueYTD.toLocaleString('en-US')} ⃁
+          </div>
+          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>
+            {liveContractsSummary.recruitment + liveContractsSummary.rental > 0
+              ? `${liveContractsSummary.recruitment} عقد استقدام • ${liveContractsSummary.rental} تأجير`
+              : 'محدث لحظياً من العقود الفعلية'}
+          </span>
         </div>
 
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
@@ -180,14 +259,20 @@ export const GroupCommandCenterPage: React.FC = () => {
 
         <div className="card-pricing-featured" style={{ padding: '24px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
           <div style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>الطلبات السارية في الشركات</div>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>1,240 طلب</div>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {liveActiveOrdersCount.toLocaleString('en-US')} طلب
+          </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>استقدام وتأجير وتشغيل</span>
         </div>
 
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
           <div style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>مرشحو مسار ATS الدولي</div>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>3,410 مرشح</div>
-          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>من 5 مكاتب خارجية</span>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {liveAtsCount.toLocaleString('en-US')} مرشح
+          </div>
+          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>
+            {liveAtsOfficesCount > 0 ? `من ${liveAtsOfficesCount} مكاتب خارجية` : 'بوابة الفرز والاستقطاب الدولي'}
+          </span>
         </div>
       </div>
 
@@ -214,7 +299,13 @@ export const GroupCommandCenterPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#e0e0e0]">
-              {companies.map((c) => (
+              {companies.map((c) => {
+                const m = liveCompanyMetrics[c.id];
+                const branches = c.id === 'KAS' ? c.branchesCount : (m?.branches ?? c.branchesCount);
+                const employees = c.id === 'KAS' ? c.employeesCount : (m?.employees ?? c.employeesCount);
+                const ordersCount = c.id === 'KAS' ? c.activeOrdersCount : (m?.orders ?? c.activeOrdersCount);
+                const revenue = c.id === 'KAS' ? c.revenueYTD : (m?.revenue ?? c.revenueYTD);
+                return (
                 <tr key={c.id} className="hover:bg-[#f3f3f3] transition-colors">
                   <td className="p-3.5 font-bold text-[#141414]">
                     <div className="flex items-center gap-2.5">
@@ -222,15 +313,15 @@ export const GroupCommandCenterPage: React.FC = () => {
                       <span>{c.name}</span>
                     </div>
                   </td>
-                  <td className="p-3.5">{c.branchesCount} فروع</td>
-                  <td className="p-3.5 font-bold text-[#141414]">{c.employeesCount} موظف</td>
-                  <td className="p-3.5 font-mono">{c.activeOrdersCount} طلب</td>
+                  <td className="p-3.5">{branches} فروع</td>
+                  <td className="p-3.5 font-bold text-[#141414]">{employees} موظف</td>
+                  <td className="p-3.5 font-mono">{ordersCount} طلب</td>
                   <td className="p-3.5 font-mono font-bold text-[#141414]">
-                    {c.revenueYTD.toLocaleString('ar-SA')} ⃁
+                    {revenue.toLocaleString('en-US')} ⃁
                   </td>
                   <td className="p-3.5">
                     <span className="bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] px-2.5 py-0.5 rounded-full text-[10px] font-bold">
-                      مستقل 100% (ZATCA Ready)
+                      مستقل ومحمي (ZATCA Ready)
                     </span>
                   </td>
                   <td className="p-3.5 text-center">
@@ -244,7 +335,8 @@ export const GroupCommandCenterPage: React.FC = () => {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

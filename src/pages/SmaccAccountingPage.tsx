@@ -42,6 +42,7 @@ import { journalEngine } from '../services/accounting/journalEngine';
 import { IFRS_MAPPING_CODES } from '../services/accounting/ifrsFinancialEngineService';
 import { enterpriseAccountingSuiteService } from '../services/accounting/enterpriseAccountingSuiteService';
 import { getCompanyIfrsClassifications, isKasTradeCompany } from '../services/accounting/ifrsExtendedReferenceData';
+import { scopeRecordsForCompany } from '../services/kasTradeScope';
 import { realErpDataStore } from '../services/realErpDataStore';
 import { IfrsFinancialEngineWorkspace } from '../components/finance/IfrsFinancialEngineWorkspace';
 
@@ -67,20 +68,26 @@ export interface SmaccAccountNode {
 export interface SmaccJournalRecord {
   id: string;
   company_id: string;
+  entry_number?: string;
   ref_no: string;
+  entry_date?: string;
   date: string;
   branch: string;
+  branch_name?: string;
   description: string;
   total_debit: number;
   total_credit: number;
-  status: 'معتمد' | 'مسودة' | 'ملغي';
+  status: 'معتمد' | 'مسودة' | 'ملغي' | string;
+  _autoJournalPosted?: boolean;
   lines: Array<{
     accountCode: string;
     accountName: string;
     debit: number;
     credit: number;
+    description?: string;
     memo?: string;
     costCenter?: string;
+    costCenterCode?: string;
   }>;
   created_at: string;
 }
@@ -89,15 +96,21 @@ export interface VoucherRecord {
   id: string;
   company_id: string;
   voucher_no: string;
+  voucher_number?: string;
   date: string;
   type: 'قبض' | 'صرف';
   account_code: string;
   amount: number;
   payee: string;
+  beneficiary?: string;
   treasury: string;
+  payment_method?: string;
   cost_center: string;
+  branch?: string;
   notes: string;
-  status: 'معتمد' | 'معلق';
+  description?: string;
+  status: 'معتمد' | 'معلق' | string;
+  _autoJournalPosted?: boolean;
   created_at: string;
 }
 
@@ -150,6 +163,7 @@ export const SmaccAccountingPage: React.FC = () => {
       case 'finance-smacc-cost':
         return 'cost-centers';
       case 'period-closing':
+      case 'fiscal-closing':
         return 'fiscal-closing';
       case 'ifrs-engine':
         return 'ifrs-engine';
@@ -160,15 +174,24 @@ export const SmaccAccountingPage: React.FC = () => {
     }
   };
 
+  const resolveInitialLedgerAccount = (tabKey: string): string => {
+    if (tabKey === 'smacc-ar' || tabKey === 'finance-smacc-ar') return '110401';
+    if (tabKey === 'smacc-ap' || tabKey === 'finance-smacc-ap') return '210101';
+    return '110101';
+  };
+
   const [activeTab, setActiveTab] = useState<
     'coa' | 'cost-centers' | 'journals' | 'vouchers' | 'ledger' | 'trial-balance' | 'income-statement' | 'balance-sheet' | 'fiscal-closing' | 'ifrs-engine' | 'financial-ratios'
   >(() => mapStoreTabToSmaccTab(storeActiveTab));
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showSmaccClosingCols, setShowSmaccClosingCols] = useState<boolean>(true);
-  const [selectedLedgerAccount, setSelectedLedgerAccount] = useState('1101');
+  const [selectedLedgerAccount, setSelectedLedgerAccount] = useState(() =>
+    resolveInitialLedgerAccount(storeActiveTab)
+  );
   const [ledgerDateFrom, setLedgerDateFrom] = useState('2026-01-01');
   const [ledgerDateTo, setLedgerDateTo] = useState('2026-12-31');
+  const [closingFiscalYear] = useState('2026');
 
   // Modals state
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
@@ -183,9 +206,10 @@ export const SmaccAccountingPage: React.FC = () => {
   const [rawAccounts, setRawAccounts] = useState<AccountItem[]>([]);
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({ '1': true, '2': true, '3': true, '4': true, '5': true, '11': true });
 
-  // Persistence for Journals and Vouchers (Strictly Isolated Per Company)
+  // Persistence for Journals, Vouchers, and Cost Centers (Strictly Isolated Per Company)
   const [journals, setJournals] = useState<SmaccJournalRecord[]>([]);
   const [vouchers, setVouchers] = useState<VoucherRecord[]>([]);
+  const [liveCostCenters, setLiveCostCenters] = useState<any[]>([]);
 
   // Load Accounts & Persisted Data (Isolated by activeCompanyId)
   const loadData = async () => {
@@ -193,32 +217,179 @@ export const SmaccAccountingPage: React.FC = () => {
     setRawAccounts(accs);
 
     try {
-      const storedJournals = await realErpDataStore.getRecords<SmaccJournalRecord>('company_journal_entries');
-      const allJournals = [...(storedJournals || []), ...DEFAULT_MOCK_JOURNALS];
-      const filteredJv = activeCompanyId === 'all'
-        ? allJournals
-        : allJournals.filter(j => (j.company_id || 'SAF') === activeCompanyId);
-      setJournals(filteredJv);
+      const engineJvs = journalEngine.getJournalsByCompany(activeCompanyId);
+      const storedJournals = await realErpDataStore.getRecords<any>(
+        'company_journal_entries',
+        [],
+        activeCompanyId
+      );
 
-      const storedVouchers = await realErpDataStore.getRecords<VoucherRecord>('finance_vouchers');
-      const allVouchers = [...(storedVouchers || []), ...DEFAULT_MOCK_VOUCHERS];
-      const filteredVou = activeCompanyId === 'all'
-        ? allVouchers
-        : allVouchers.filter(v => (v.company_id || 'SAF') === activeCompanyId);
-      setVouchers(filteredVou);
+      const dedupMap = new Map<string, SmaccJournalRecord>();
+      const seenRefs = new Set<string>();
+
+      engineJvs.forEach((ej) => {
+        const entryNo = String(ej.entryNumber || ej.id).trim();
+        const srcRef = String(ej.sourceReference || '').trim();
+        const statusAr =
+          ej.status === 'POSTED'
+            ? 'معتمد'
+            : ej.status === 'DRAFT'
+            ? 'مسودة'
+            : ej.status === 'REVERSED'
+            ? 'ملغي'
+            : 'معتمد';
+        const mapped: SmaccJournalRecord = {
+          id: ej.id,
+          company_id: ej.companyId,
+          entry_number: entryNo,
+          ref_no: entryNo,
+          entry_date: ej.entryDate,
+          date: ej.entryDate || ej.date || '',
+          branch: ej.branchName || 'الفرع الرئيسي',
+          branch_name: ej.branchName || 'الفرع الرئيسي',
+          description: ej.description || '',
+          total_debit: Number(ej.totalDebit) || 0,
+          total_credit: Number(ej.totalCredit) || 0,
+          status: statusAr,
+          _autoJournalPosted: true,
+          lines: (Array.isArray(ej.lines) ? ej.lines : []).map((l) => ({
+            accountCode: l.accountCode,
+            accountName: l.accountName,
+            debit: Number(l.debit) || 0,
+            credit: Number(l.credit) || 0,
+            description: l.description || '',
+            memo: l.description || '',
+            costCenter: l.costCenterCode || '',
+            costCenterCode: l.costCenterCode || '',
+          })),
+          created_at: ej.createdAt || new Date().toISOString(),
+        };
+        dedupMap.set(entryNo, mapped);
+        seenRefs.add(entryNo);
+        if (srcRef) seenRefs.add(srcRef);
+      });
+
+      const scopedStoredJvs = scopeRecordsForCompany(
+        [...(storedJournals || []), ...DEFAULT_MOCK_JOURNALS],
+        activeCompanyId
+      );
+      scopedStoredJvs.forEach((sj: any) => {
+        const compId = String(sj.company_id || sj.companyId || 'SAF');
+        if (activeCompanyId !== 'all' && compId !== activeCompanyId) return;
+        const entryNo = String(sj.entry_number || sj.entryNumber || sj.ref_no || sj.id || '').trim();
+        const refNo = String(sj.ref_no || sj.entry_number || sj.entryNumber || sj.id || '').trim();
+        if (!entryNo || seenRefs.has(entryNo) || (refNo && seenRefs.has(refNo))) return;
+
+        const normDate = String(sj.entry_date || sj.entryDate || sj.date || '').slice(0, 10);
+        const normDebit = Number(sj.total_debit ?? sj.totalDebit ?? sj.amount ?? 0) || 0;
+        const normCredit = Number(sj.total_credit ?? sj.totalCredit ?? normDebit) || 0;
+        const rawLines = Array.isArray(sj.lines) ? sj.lines : [];
+        const normStatus =
+          sj.status === 'POSTED' || sj.status === 'مرحل'
+            ? 'معتمد'
+            : sj.status === 'DRAFT'
+            ? 'مسودة'
+            : sj.status || 'معتمد';
+
+        seenRefs.add(entryNo);
+        if (refNo) seenRefs.add(refNo);
+        dedupMap.set(entryNo, {
+          id: String(sj.id || entryNo),
+          company_id: compId === 'all' ? 'SAF' : compId,
+          entry_number: entryNo,
+          ref_no: refNo || entryNo,
+          entry_date: normDate,
+          date: normDate,
+          branch: String(sj.branch || sj.branch_name || sj.branchName || 'الفرع الرئيسي'),
+          branch_name: String(sj.branch_name || sj.branch || sj.branchName || 'الفرع الرئيسي'),
+          description: String(sj.description || ''),
+          total_debit: normDebit,
+          total_credit: normCredit,
+          status: normStatus,
+          _autoJournalPosted: true,
+          lines: rawLines.map((l: any) => ({
+            accountCode: String(l.accountCode || l.account_code || ''),
+            accountName: String(l.accountName || l.account_name || ''),
+            debit: Number(l.debit) || 0,
+            credit: Number(l.credit) || 0,
+            description: String(l.description || l.memo || ''),
+            memo: String(l.memo || l.description || ''),
+            costCenter: String(l.costCenter || l.costCenterCode || l.cost_center || ''),
+            costCenterCode: String(l.costCenterCode || l.costCenter || l.cost_center || ''),
+          })),
+          created_at: String(sj.created_at || sj.createdAt || new Date().toISOString()),
+        });
+      });
+
+      const mergedJournals = Array.from(dedupMap.values()).toSorted((a, b) =>
+        String(b.date || '').localeCompare(String(a.date || ''))
+      );
+      setJournals(mergedJournals);
+
+      const [storedVouchers, legacyVouchers, storedCostCenters] = await Promise.all([
+        realErpDataStore.getRecords<any>('finance_vouchers', [], activeCompanyId),
+        realErpDataStore.getRecords<any>('vouchers', [], activeCompanyId),
+        realErpDataStore.getRecords<any>('cost_centers', [], activeCompanyId),
+      ]);
+
+      const vouDedup = new Map<string, VoucherRecord>();
+      scopeRecordsForCompany(
+        [...(legacyVouchers || []), ...(storedVouchers || []), ...DEFAULT_MOCK_VOUCHERS],
+        activeCompanyId
+      ).forEach((v: any) => {
+        const compId = String(v.company_id || v.companyId || 'SAF');
+        if (activeCompanyId !== 'all' && compId !== activeCompanyId) return;
+        const vNo = String(v.voucher_no || v.voucher_number || v.id || '').trim();
+        if (!vNo) return;
+        const rawType = String(v.type || v.voucher_type || '');
+        const isReceipt = rawType.includes('قبض') || rawType.toUpperCase().includes('RECEIPT');
+        const payeeVal = String(v.payee || v.beneficiary || v.payee_payer || '');
+        const treasuryVal = String(v.treasury || v.payment_method || 'بنك الراجحي الرئيسي');
+        const ccVal = String(v.cost_center || v.branch || 'الفرع الرئيسي');
+        const notesVal = String(v.notes || v.description || '');
+        vouDedup.set(vNo, {
+          id: String(v.id || vNo),
+          company_id: compId === 'all' ? 'SAF' : compId,
+          voucher_no: vNo,
+          voucher_number: vNo,
+          date: String(v.date || '').slice(0, 10),
+          type: isReceipt ? 'قبض' : 'صرف',
+          account_code: String(v.account_code || (isReceipt ? '110401' : '210101')),
+          amount: Number(v.amount) || 0,
+          payee: payeeVal,
+          beneficiary: payeeVal,
+          treasury: treasuryVal,
+          payment_method: treasuryVal,
+          cost_center: ccVal,
+          branch: ccVal,
+          notes: notesVal,
+          description: notesVal,
+          status: String(v.status || 'معتمد'),
+          _autoJournalPosted: true,
+          created_at: String(v.created_at || new Date().toISOString()),
+        });
+      });
+      setVouchers(Array.from(vouDedup.values()));
+      setLiveCostCenters(scopeRecordsForCompany(storedCostCenters || [], activeCompanyId));
     } catch (e) {
       console.warn('Could not fetch real journals/vouchers:', e);
     }
   };
 
   useEffect(() => {
-    loadData();
-    const handleDataUpdated = () => loadData();
+    void loadData();
+    const handleDataUpdated = () => {
+      void loadData();
+    };
     window.addEventListener('erp-data-updated', handleDataUpdated);
+    window.addEventListener('alsulaim_erp_journals_updated', handleDataUpdated);
+    window.addEventListener('erp_journals_updated', handleDataUpdated);
     window.addEventListener('alsulaim_erp_accounting_synced', handleDataUpdated);
     window.addEventListener('alsulaim_erp_storage_hydrated', handleDataUpdated);
     return () => {
       window.removeEventListener('erp-data-updated', handleDataUpdated);
+      window.removeEventListener('alsulaim_erp_journals_updated', handleDataUpdated);
+      window.removeEventListener('erp_journals_updated', handleDataUpdated);
       window.removeEventListener('alsulaim_erp_accounting_synced', handleDataUpdated);
       window.removeEventListener('alsulaim_erp_storage_hydrated', handleDataUpdated);
     };
@@ -226,14 +397,22 @@ export const SmaccAccountingPage: React.FC = () => {
 
   useEffect(() => {
     setActiveTab(mapStoreTabToSmaccTab(storeActiveTab));
-    if (storeActiveTab === 'receipt-vouchers') {
+    if (
+      storeActiveTab === 'receipt-vouchers' ||
+      storeActiveTab === 'smacc-cash' ||
+      storeActiveTab === 'finance-smacc-cash'
+    ) {
       setVoucherType('قبض');
     } else if (storeActiveTab === 'payment-vouchers') {
       setVoucherType('صرف');
+    } else if (storeActiveTab === 'smacc-ar' || storeActiveTab === 'finance-smacc-ar') {
+      setSelectedLedgerAccount('110401');
+    } else if (storeActiveTab === 'smacc-ap' || storeActiveTab === 'finance-smacc-ap') {
+      setSelectedLedgerAccount('210101');
     }
   }, [storeActiveTab]);
 
-  // Convert raw accounts list to SMACC Tree Hierarchy
+  // Convert raw accounts list to Unified COA Tree Hierarchy
   const accountTree: SmaccAccountNode[] = useMemo(() => {
     const list = rawAccounts.length > 0 ? rawAccounts : [];
     const map = new Map<string, SmaccAccountNode>();
@@ -313,7 +492,7 @@ export const SmaccAccountingPage: React.FC = () => {
   const [newVoucher, setNewVoucher] = useState({
     voucherNo: `VOU-2026-${String(Math.floor(Math.random() * 900) + 100)}`,
     date: new Date().toISOString().slice(0, 10),
-    accountCode: '1102',
+    accountCode: '110401',
     amount: '',
     payeeName: '',
     treasury: 'بنك الراجحي الرئيسي',
@@ -337,8 +516,8 @@ export const SmaccAccountingPage: React.FC = () => {
     memo: string;
     costCenter: string;
   }>>([
-    { accountCode: '1102', accountName: 'بنك الراجحي التشغيلي', debit: '10000', credit: '0', memo: 'إيداع تحصيل', costCenter: 'CC-OPS-01' },
-    { accountCode: '4101', accountName: 'إيرادات وساطة عقود الاستقدام', debit: '0', credit: '10000', memo: 'إثبات إيراد عقد', costCenter: 'CC-OPS-01' },
+    { accountCode: '110201', accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي', debit: '10000', credit: '0', memo: 'إيداع تحصيل', costCenter: 'CC-OPS-01' },
+    { accountCode: '410101', accountName: 'إيرادات استقدام العمالة المنزلية - عقود مساند للأفراد', debit: '0', credit: '10000', memo: 'إثبات إيراد عقد', costCenter: 'CC-OPS-01' },
   ]);
 
   const totalDebit = journalLines.reduce((acc, line) => acc + (parseFloat(line.debit) || 0), 0);
@@ -348,7 +527,7 @@ export const SmaccAccountingPage: React.FC = () => {
   const handleAddJournalLine = () => {
     setJournalLines(prev => [
       ...prev,
-      { accountCode: '1101', accountName: 'الصندوق الرئيسي (Cash)', debit: '0', credit: '0', memo: '', costCenter: 'CC-OPS-01' }
+      { accountCode: '110101', accountName: 'الصندوق الرئيسي - الخزينة المركزية بالرياض', debit: '0', credit: '0', memo: '', costCenter: 'CC-OPS-01' }
     ]);
   };
 
@@ -448,6 +627,31 @@ export const SmaccAccountingPage: React.FC = () => {
   // Save Journal Entry Handler
   const handleSaveJournal = async (e: React.FormEvent) => {
     e.preventDefault();
+    const hasSimultaneousDebitCredit = journalLines.some(
+      (l) => (parseFloat(l.debit) || 0) > 0 && (parseFloat(l.credit) || 0) > 0
+    );
+    if (hasSimultaneousDebitCredit) {
+      addNotification({
+        title: 'خطأ في أسطر القيد',
+        message: 'لا يمكن إدخال مبلغ مدين ومبلغ دائن في نفس السطر المحاسبي في آن واحد.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const hasHeaderAccount = journalLines.some((l) => {
+      const acc = rawAccounts.find((a) => a.code === l.accountCode);
+      return Boolean(acc?.isHeader);
+    });
+    if (hasHeaderAccount) {
+      addNotification({
+        title: 'حساب تجميعي غير مسموح',
+        message: 'يجب الترحيل إلى الحسابات الفرعية التشغيلية (المستوى الرابع) فقط وليس الحسابات الرئيسية.',
+        type: 'error',
+      });
+      return;
+    }
+
     if (!isJournalBalanced) {
       addNotification({
         title: 'خطأ في توازن القيد',
@@ -457,36 +661,20 @@ export const SmaccAccountingPage: React.FC = () => {
       return;
     }
 
-    const newJv: SmaccJournalRecord = {
-      id: `jv-${Date.now()}`,
-      company_id: activeCompanyId,
-      ref_no: journalHeader.refNo,
-      date: journalHeader.date,
-      branch: journalHeader.branch,
-      description: journalHeader.description,
-      total_debit: totalDebit,
-      total_credit: totalCredit,
-      status: 'معتمد',
-      lines: journalLines.map(l => ({
-        accountCode: l.accountCode,
-        accountName: l.accountName,
-        debit: parseFloat(l.debit) || 0,
-        credit: parseFloat(l.credit) || 0,
-        memo: l.memo,
-        costCenter: l.costCenter
-      })),
-      created_at: new Date().toISOString()
-    };
+    const writeCompanyId = activeCompanyId === 'all' ? 'SAF' : activeCompanyId;
+    const activeLines = journalLines.filter(
+      (l) => (parseFloat(l.debit) || 0) > 0 || (parseFloat(l.credit) || 0) > 0
+    );
 
-    const jeRes = journalEngine.createJournalEntry(activeCompanyId, {
+    const jeRes = journalEngine.createJournalEntry(writeCompanyId, {
       entryDate: journalHeader.date,
       entryType: 'MANUAL',
       sourceModule: 'SMACC_GENERAL_LEDGER',
       sourceReference: journalHeader.refNo,
       description: journalHeader.description || `قيد يومية مزدوج رقم ${journalHeader.refNo}`,
       branchName: journalHeader.branch,
-      createdBy: 'المحاسب العام - SMACC',
-      lines: journalLines.map((l) => ({
+      createdBy: 'المحاسب العام - النظام المالي والمحاسبي الموحد',
+      lines: activeLines.map((l) => ({
         accountCode: l.accountCode,
         accountName: l.accountName,
         debit: parseFloat(l.debit) || 0,
@@ -497,19 +685,45 @@ export const SmaccAccountingPage: React.FC = () => {
       autoPost: true,
     });
 
-    if (jeRes.error) {
+    if (jeRes.error || !jeRes.entry) {
       addNotification({
         title: 'رفض ترحيل القيد المحاسبي',
-        message: jeRes.error,
+        message: jeRes.error || 'تعذر ترحيل القيد المحاسبي للفترة المحددة.',
         type: 'error',
       });
       return;
     }
 
-    const updated = [newJv, ...journals];
-    setJournals(updated);
+    const canonicalNo = jeRes.entry.entryNumber;
+    const newJv: SmaccJournalRecord = {
+      id: jeRes.entry.id,
+      company_id: writeCompanyId,
+      entry_number: canonicalNo,
+      ref_no: canonicalNo,
+      entry_date: jeRes.entry.entryDate,
+      date: jeRes.entry.entryDate,
+      branch: journalHeader.branch,
+      branch_name: journalHeader.branch,
+      description: jeRes.entry.description,
+      total_debit: jeRes.entry.totalDebit,
+      total_credit: jeRes.entry.totalCredit,
+      status: 'معتمد',
+      _autoJournalPosted: true,
+      lines: jeRes.entry.lines.map((l) => ({
+        accountCode: l.accountCode,
+        accountName: l.accountName,
+        debit: l.debit,
+        credit: l.credit,
+        description: l.description || '',
+        memo: l.description || '',
+        costCenter: l.costCenterCode || '',
+        costCenterCode: l.costCenterCode || '',
+      })),
+      created_at: jeRes.entry.createdAt,
+    };
+
     await realErpDataStore.addRecord('company_journal_entries', newJv);
-    setRawAccounts(chartOfAccountsService.getAccountsByCompany(activeCompanyId));
+    await loadData();
 
     setIsJournalModalOpen(false);
     addNotification({
@@ -535,84 +749,101 @@ export const SmaccAccountingPage: React.FC = () => {
       return;
     }
 
-    const newVou: VoucherRecord = {
-      id: `vou-${Date.now()}`,
-      company_id: activeCompanyId,
-      voucher_no: newVoucher.voucherNo,
-      date: newVoucher.date,
-      type: voucherType,
-      account_code: newVoucher.accountCode,
-      amount: amountNum,
-      payee: newVoucher.payeeName,
-      treasury: newVoucher.treasury,
-      cost_center: newVoucher.costCenter,
-      notes: newVoucher.notes,
-      status: 'معتمد',
-      created_at: new Date().toISOString()
-    };
-
-    // Auto-generate balanced double-entry journal for this voucher
-    const autoJv: SmaccJournalRecord = {
-      id: `jv-auto-${Date.now()}`,
-      company_id: activeCompanyId,
-      ref_no: `JV-VOU-${newVou.voucher_no}`,
-      date: newVou.date,
-      branch: newVou.cost_center,
-      description: `قيد آلي ناتج عن سند ${voucherType} رقم ${newVou.voucher_no} - ${newVou.payee}`,
-      total_debit: amountNum,
-      total_credit: amountNum,
-      status: 'معتمد',
-      lines: voucherType === 'قبض' ? [
-        { accountCode: '1102', accountName: 'بنك الراجحي الرئيسي', debit: amountNum, credit: 0, memo: newVou.notes, costCenter: newVou.cost_center },
-        { accountCode: '4101', accountName: 'إيرادات وساطة عقود الاستقدام', debit: 0, credit: amountNum, memo: newVou.payee, costCenter: newVou.cost_center }
-      ] : [
-        { accountCode: '5101', accountName: 'مصروفات تشغيل ومراكز إيواء', debit: amountNum, credit: 0, memo: newVou.notes, costCenter: newVou.cost_center },
-        { accountCode: '1101', accountName: 'الصندوق الرئيسي (Cash)', debit: 0, credit: amountNum, memo: newVou.payee, costCenter: newVou.cost_center }
-      ],
-      created_at: new Date().toISOString()
-    };
+    const writeCompanyId = activeCompanyId === 'all' ? 'SAF' : activeCompanyId;
+    const isCash = newVoucher.treasury.includes('نقد') || newVoucher.treasury.includes('صندوق');
+    const voucherDesc = `سند ${voucherType} رقم ${newVoucher.voucherNo} - ${newVoucher.payeeName}${
+      newVoucher.notes ? ` (${newVoucher.notes})` : ''
+    }`;
 
     const voucherPostRes = journalEngine.autoPostOperationalTransaction({
-      companyId: activeCompanyId,
+      companyId: writeCompanyId,
       transactionType: voucherType === 'قبض' ? 'RECEIPT_VOUCHER' : 'PAYMENT_VOUCHER',
-      referenceNumber: newVou.voucher_no,
-      description: autoJv.description,
+      referenceNumber: newVoucher.voucherNo,
+      partyName: newVoucher.payeeName,
+      description: voucherDesc,
       amount: amountNum,
-      paymentChannel: newVou.treasury.includes('نقد') || newVou.treasury.includes('صندوق') ? 'CASH' : 'BANK',
-      costCenterCode: newVou.cost_center,
-      entryDate: newVou.date,
-      createdBy: 'أمين الخزينة - SMACC',
+      paymentChannel: isCash ? 'CASH' : 'BANK',
+      costCenterCode: newVoucher.costCenter,
+      branchName: newVoucher.costCenter,
+      entryDate: newVoucher.date,
+      createdBy: 'أمين الخزينة - النظام المالي والمحاسبي الموحد',
     });
 
-    if (voucherPostRes.error) {
+    if (voucherPostRes.error || !voucherPostRes.entry) {
       addNotification({
         title: 'رفض ترحيل السند',
-        message: voucherPostRes.error,
+        message: voucherPostRes.error || 'تعذر ترحيل السند في الفترة المحاسبية المحددة.',
         type: 'error',
       });
       return;
     }
 
-    const updatedVouchers = [newVou, ...vouchers];
-    setVouchers(updatedVouchers);
-    await realErpDataStore.addRecord('finance_vouchers', newVou);
+    const counterpartyLeaf = voucherType === 'قبض' ? '110401' : '210101';
+    const newVou: VoucherRecord = {
+      id: `vou-${Date.now()}`,
+      company_id: writeCompanyId,
+      voucher_no: newVoucher.voucherNo,
+      voucher_number: newVoucher.voucherNo,
+      date: newVoucher.date,
+      type: voucherType,
+      account_code: counterpartyLeaf,
+      amount: amountNum,
+      payee: newVoucher.payeeName,
+      beneficiary: newVoucher.payeeName,
+      treasury: newVoucher.treasury,
+      payment_method: newVoucher.treasury,
+      cost_center: newVoucher.costCenter,
+      branch: newVoucher.costCenter,
+      notes: newVoucher.notes || voucherDesc,
+      description: newVoucher.notes || voucherDesc,
+      status: 'معتمد',
+      _autoJournalPosted: true,
+      created_at: new Date().toISOString(),
+    };
 
-    const updatedJournals = [autoJv, ...journals];
-    setJournals(updatedJournals);
-    await realErpDataStore.addRecord('company_journal_entries', autoJv);
-    setRawAccounts(chartOfAccountsService.getAccountsByCompany(activeCompanyId));
+    const postedEntry = voucherPostRes.entry;
+    const canonicalJv: SmaccJournalRecord = {
+      id: postedEntry.id,
+      company_id: writeCompanyId,
+      entry_number: postedEntry.entryNumber,
+      ref_no: postedEntry.entryNumber,
+      entry_date: postedEntry.entryDate,
+      date: postedEntry.entryDate,
+      branch: newVou.cost_center,
+      branch_name: newVou.cost_center,
+      description: postedEntry.description,
+      total_debit: postedEntry.totalDebit,
+      total_credit: postedEntry.totalCredit,
+      status: 'معتمد',
+      _autoJournalPosted: true,
+      lines: postedEntry.lines.map((l) => ({
+        accountCode: l.accountCode,
+        accountName: l.accountName,
+        debit: l.debit,
+        credit: l.credit,
+        description: l.description || newVou.notes,
+        memo: l.description || newVou.notes,
+        costCenter: l.costCenterCode || newVou.cost_center,
+        costCenterCode: l.costCenterCode || newVou.cost_center,
+      })),
+      created_at: postedEntry.createdAt,
+    };
+
+    await realErpDataStore.addRecord('finance_vouchers', newVou);
+    await realErpDataStore.addRecord('company_journal_entries', canonicalJv);
+    await loadData();
 
     setIsVoucherModalOpen(false);
     addNotification({
       title: `اعتماد سند ${voucherType}`,
-      message: `تم اعتماد سند ${voucherType} رقم (${newVou.voucher_no}) بقيمة ${amountNum.toLocaleString()} ⃁ وتوليد القيد المحاسبي آلياً.`,
+      message: `تم اعتماد سند ${voucherType} رقم (${newVou.voucher_no}) بقيمة ${amountNum.toLocaleString()} ⃁ وترحيل القيد المحاسبي (${postedEntry.entryNumber}) آلياً.`,
       type: 'success',
     });
 
     setNewVoucher({
       voucherNo: `VOU-2026-${String(Math.floor(Math.random() * 900) + 100)}`,
       date: new Date().toISOString().slice(0, 10),
-      accountCode: '1102',
+      accountCode: '110401',
       amount: '',
       payeeName: '',
       treasury: 'بنك الراجحي الرئيسي',
@@ -621,11 +852,65 @@ export const SmaccAccountingPage: React.FC = () => {
     });
   };
 
-  // General Ledger Dynamic Calculation
+  // General Ledger Dynamic Calculation (starting strictly from openingBalance, chronologically sorted, filtered by date range)
   const ledgerEntries = useMemo(() => {
-    const selectedAcc = rawAccounts.find(a => a.code === selectedLedgerAccount);
-    const initialBal = selectedAcc?.balance || 0;
+    const selectedAcc = rawAccounts.find((a) => a.code === selectedLedgerAccount);
+    const isDebitNature = (selectedAcc?.nature || 'مدين') === 'مدين';
+    const baseOpeningBal = Number(selectedAcc?.openingBalance) || 0;
 
+    const rawMovements: Array<{
+      date: string;
+      createdAt: string;
+      refNo: string;
+      desc: string;
+      debit: number;
+      credit: number;
+    }> = [];
+
+    journals
+      .filter((jv) => jv.status !== 'ملغي' && jv.status !== 'مسودة')
+      .forEach((jv) => {
+        const jvDate = String(jv.date || jv.entry_date || '').slice(0, 10);
+        jv.lines?.forEach((line) => {
+          const lineMatches = selectedAcc?.isHeader
+            ? String(line.accountCode || '').startsWith(selectedLedgerAccount)
+            : line.accountCode === selectedLedgerAccount;
+          if (lineMatches) {
+            rawMovements.push({
+              date: jvDate,
+              createdAt: String(jv.created_at || ''),
+              refNo: jv.ref_no || jv.entry_number || jv.id,
+              desc: line.memo || line.description || jv.description,
+              debit: Number(line.debit) || 0,
+              credit: Number(line.credit) || 0,
+            });
+          }
+        });
+      });
+
+    // Sort chronologically ascending
+    rawMovements.sort((a, b) => {
+      const cmp = a.date.localeCompare(b.date);
+      if (cmp !== 0) return cmp;
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+
+    // Calculate brought-forward balance up to ledgerDateFrom
+    let broughtForward = baseOpeningBal;
+    const inRangeMovements: typeof rawMovements = [];
+    for (const mv of rawMovements) {
+      if (ledgerDateFrom && mv.date && mv.date < ledgerDateFrom) {
+        broughtForward = isDebitNature
+          ? broughtForward + mv.debit - mv.credit
+          : broughtForward + mv.credit - mv.debit;
+      } else if (ledgerDateTo && mv.date && mv.date > ledgerDateTo) {
+        continue;
+      } else {
+        inRangeMovements.push(mv);
+      }
+    }
+
+    const roundedBf = Math.round(broughtForward * 100) / 100;
     const matchedEntries: Array<{
       date: string;
       refNo: string;
@@ -635,40 +920,32 @@ export const SmaccAccountingPage: React.FC = () => {
       cumulative: number;
     }> = [
       {
-        date: '2026-01-01',
+        date: ledgerDateFrom || '2026-01-01',
         refNo: 'OB-2026',
         desc: 'رصيد أول المدة الافتتاحي المرحل',
-        debit: selectedAcc?.nature === 'مدين' ? initialBal : 0,
-        credit: selectedAcc?.nature === 'دائن' ? initialBal : 0,
-        cumulative: initialBal
-      }
+        debit: isDebitNature ? Math.max(0, roundedBf) : Math.max(0, -roundedBf),
+        credit: !isDebitNature ? Math.max(0, roundedBf) : Math.max(0, -roundedBf),
+        cumulative: roundedBf,
+      },
     ];
 
-    let running = initialBal;
-    journals.forEach(jv => {
-      jv.lines?.forEach(line => {
-        if (line.accountCode === selectedLedgerAccount) {
-          const deb = Number(line.debit) || 0;
-          const cred = Number(line.credit) || 0;
-          if (selectedAcc?.nature === 'مدين') {
-            running = running + deb - cred;
-          } else {
-            running = running + cred - deb;
-          }
-          matchedEntries.push({
-            date: jv.date,
-            refNo: jv.ref_no,
-            desc: line.memo || jv.description,
-            debit: deb,
-            credit: cred,
-            cumulative: running
-          });
-        }
+    let running = roundedBf;
+    for (const mv of inRangeMovements) {
+      running = isDebitNature
+        ? Math.round((running + mv.debit - mv.credit) * 100) / 100
+        : Math.round((running + mv.credit - mv.debit) * 100) / 100;
+      matchedEntries.push({
+        date: mv.date,
+        refNo: mv.refNo,
+        desc: mv.desc,
+        debit: mv.debit,
+        credit: mv.credit,
+        cumulative: running,
       });
-    });
+    }
 
     return matchedEntries;
-  }, [selectedLedgerAccount, rawAccounts, journals]);
+  }, [selectedLedgerAccount, rawAccounts, journals, ledgerDateFrom, ledgerDateTo]);
 
   // Financial Statements Dynamic Rollups (using leaf accounts only to prevent parent/child double counting)
   const leafAccountsOnly = rawAccounts.filter(a => !a.isHeader);
@@ -691,6 +968,373 @@ export const SmaccAccountingPage: React.FC = () => {
     .filter(a => a.ifrsCode === 'R-02')
     .reduce((sum, a) => sum + (a.nature === 'مدين' ? (a.balance || 0) : -(a.balance || 0)), 0);
   const netProfit = totalRevenues - totalExpenses;
+
+  const trialBalanceExportRows = useMemo(
+    () =>
+      leafAccountsOnly.map((a) => {
+        const openBal = Number(a.openingBalance) || 0;
+        const openingDebit = a.nature === 'مدين' ? Math.max(0, openBal) : Math.max(0, -openBal);
+        const openingCredit = a.nature === 'دائن' ? Math.max(0, openBal) : Math.max(0, -openBal);
+        const periodDebit = Number(a.currentDebit) || 0;
+        const periodCredit = Number(a.currentCredit) || 0;
+        const bal = Number(a.balance) || 0;
+        const closingDebit = a.nature === 'مدين' ? Math.max(0, bal) : Math.max(0, -bal);
+        const closingCredit = a.nature === 'دائن' ? Math.max(0, bal) : Math.max(0, -bal);
+        return {
+          code: a.code,
+          name: a.nameAr,
+          type: `${a.category} (${a.ifrsCode || '-'})`,
+          openingDebit,
+          openingCredit,
+          periodDebit,
+          periodCredit,
+          closingDebit,
+          closingCredit,
+        };
+      }),
+    [leafAccountsOnly]
+  );
+
+  const incomeStatementExportRows = useMemo(() => {
+    const grossProfit = totalRevenues - directCostOfRevenues;
+    const operatingAndOtherExpenses = totalExpenses - directCostOfRevenues;
+    return [
+      {
+        code: 'R-01',
+        category: 'الإيرادات التشغيلية (IFRS 15)',
+        title: '1. إجمالي الإيرادات التشغيلية والعوائد المكتسبة (R-01 / R-05 / R-08)',
+        amount: totalRevenues,
+      },
+      {
+        code: 'R-02',
+        category: 'تكلفة الإيرادات (IAS 1.99)',
+        title: '2. (-) تكلفة الإيرادات والتشغيل المباشرة (R-02)',
+        amount: -directCostOfRevenues,
+      },
+      {
+        code: 'GP',
+        category: 'مجمل الربح',
+        title: '= مجمل الربح التشغيلي (Gross Profit)',
+        amount: grossProfit,
+      },
+      {
+        code: 'R-03..R-10',
+        category: 'المصروفات التشغيلية والإدارية والزكاة',
+        title: '3. (-) مصروفات البيع والتسويق والعمومية والإهلاك والتمويل والزكاة',
+        amount: -operatingAndOtherExpenses,
+      },
+      {
+        code: 'NET',
+        category: 'صافي الربح (IAS 1 / IFRS 18)',
+        title: '=== صافي أرباح الفترة والدخل الشامل ===',
+        amount: netProfit,
+      },
+    ];
+  }, [totalRevenues, directCostOfRevenues, totalExpenses, netProfit]);
+
+  const balanceSheetExportRows = useMemo(() => {
+    const contraAssetCodes = new Set(['110501', '120401', '120402']);
+    const contraEquityCodes = new Set(['320201']);
+    return [
+      ...leafAccountsOnly
+        .filter((a) => a.category === 'أصول')
+        .map((a) => {
+          const isContra = a.nature === 'دائن' || contraAssetCodes.has(a.code);
+          const sign = isContra ? -1 : 1;
+          return {
+            code: a.ifrsCode || a.code,
+            main_category: isContra ? 'مقابل أصول (يخصم)' : 'الأصول',
+            item_name: a.nameAr,
+            previous_year: (Number(a.openingBalance) || 0) * sign,
+            current_value: (Number(a.balance) || 0) * sign,
+          };
+        }),
+      {
+        code: 'ASSETS',
+        main_category: 'إجمالي الأصول',
+        item_name: '=== إجمالي الأصول الصافية (Total Net Assets) ===',
+        previous_year: leafAccountsOnly
+          .filter((a) => a.category === 'أصول')
+          .reduce(
+            (s, a) =>
+              s +
+              (Number(a.openingBalance) || 0) *
+                (a.nature === 'دائن' || contraAssetCodes.has(a.code) ? -1 : 1),
+            0
+          ),
+        current_value: totalAssets,
+      },
+      ...leafAccountsOnly
+        .filter((a) => a.category === 'خصوم' || a.category === 'حقوق ملكية')
+        .map((a) => {
+          const isContra = a.nature === 'مدين' || contraEquityCodes.has(a.code);
+          const sign = isContra ? -1 : 1;
+          return {
+            code: a.ifrsCode || a.code,
+            main_category: a.category,
+            item_name: a.nameAr,
+            previous_year: (Number(a.openingBalance) || 0) * sign,
+            current_value: (Number(a.balance) || 0) * sign,
+          };
+        }),
+      {
+        code: 'E-03',
+        main_category: 'حقوق ملكية',
+        item_name: 'صافي أرباح الفترة الجارية المرحلة',
+        previous_year: 0,
+        current_value: netProfit,
+      },
+      {
+        code: 'EQ+LIAB',
+        main_category: 'إجمالي الخصوم والملكية',
+        item_name: '=== إجمالي الخصوم وحقوق الملكية ===',
+        previous_year: leafAccountsOnly
+          .filter((a) => a.category === 'خصوم' || a.category === 'حقوق ملكية')
+          .reduce(
+            (s, a) =>
+              s +
+              (Number(a.openingBalance) || 0) *
+                (a.nature === 'مدين' || contraEquityCodes.has(a.code) ? -1 : 1),
+            0
+          ),
+        current_value: totalLiabilities + totalEquity + netProfit,
+      },
+    ];
+  }, [leafAccountsOnly, totalAssets, totalLiabilities, totalEquity, netProfit]);
+
+  const computedCostCenters = useMemo(() => {
+    const fallbackSeeds = isKasTrade
+      ? [
+          { code: 'CC-KAS-SHW', name: 'المعرض التجاري الرئيسي — الرياض', manager_name: 'بلال اللبودي', budget: 0, actual_spent: 0 },
+          { code: 'CC-KAS-IML', name: 'قطاع الأميال والعقود التجارية', manager_name: 'ماجد الصالح', budget: 0, actual_spent: 0 },
+          { code: 'CC-KAS-ETM', name: 'إدارة المنافسات وتوريدات اعتماد', manager_name: 'فيصل الحسن', budget: 0, actual_spent: 0 },
+        ]
+      : [
+          { code: 'CC-OPS-01', name: 'مركز عمليات الاستقدام والتفويج', manager_name: 'فهد العتيبي', budget: 0, actual_spent: 0 },
+          { code: 'CC-RENT-02', name: 'مركز عقود التأجير والتشغيل المرن', manager_name: 'محمد مصطفى', budget: 0, actual_spent: 0 },
+          { code: 'CC-SHELTER-03', name: 'مركز تشغيل وإيواء الكوادر بالرياض', manager_name: 'سهام الشاذلي', budget: 0, actual_spent: 0 },
+        ];
+
+    const baseList = liveCostCenters.length > 0 ? liveCostCenters : fallbackSeeds;
+    const postedEngineJvs = journalEngine
+      .getJournalsByCompany(activeCompanyId)
+      .filter((j) => j.status === 'POSTED');
+
+    return baseList.map((rawCc: any) => {
+      const code = String(rawCc.code || rawCc.id || 'CC-01');
+      const name = String(rawCc.name || rawCc.name_ar || 'مركز تكلفة');
+      const budget = Number(rawCc.budget ?? rawCc.budget_limit ?? 0) || 0;
+      const storedSpent = Number(rawCc.actual_spent ?? rawCc.total_expenses ?? 0) || 0;
+
+      let glExpenseNet = 0;
+      let selfPostedOnCc = 0;
+      postedEngineJvs.forEach((j) => {
+        const isCcDirect =
+          j.sourceModule === 'COST_CENTER_EXPENSE' || j.sourceModule === 'HR_COST_CENTER_ALLOCATION';
+        j.lines.forEach((l) => {
+          const matchesCc =
+            l.costCenterCode === code ||
+            (!l.costCenterCode && j.costCenterCode === code) ||
+            l.costCenterName === name;
+          if (matchesCc && String(l.accountCode || '').startsWith('5')) {
+            const netExp = (Number(l.debit) || 0) - (Number(l.credit) || 0);
+            glExpenseNet += netExp;
+            if (isCcDirect) selfPostedOnCc += netExp;
+          }
+        });
+      });
+
+      const unpostedBaseline = Math.max(0, storedSpent - Math.max(0, selfPostedOnCc));
+      const actual_spent = Math.round((Math.max(0, glExpenseNet) + unpostedBaseline) * 100) / 100;
+
+      return {
+        code,
+        name,
+        manager_name: String(rawCc.manager_name || 'مشرف المركز'),
+        budget,
+        actual_spent,
+      };
+    });
+  }, [liveCostCenters, activeCompanyId, isKasTrade, journals.length]);
+
+  const handleExecuteFiscalYearClosing = async () => {
+    const writeCompanyId = activeCompanyId === 'all' ? 'SAF' : activeCompanyId;
+    const closingDate = `${closingFiscalYear}-12-31`;
+    const closingPeriodYm = `${closingFiscalYear}-12`;
+    const closingRef = `CLOSE-${writeCompanyId}-${closingFiscalYear}`;
+
+    const existingJvs = journalEngine.getJournalsByCompany(writeCompanyId);
+    const alreadyClosed = existingJvs.some(
+      (j) =>
+        j.status === 'POSTED' &&
+        (j.entryType === 'CLOSING' || j.sourceReference === closingRef) &&
+        String(j.entryDate || '').startsWith(closingFiscalYear)
+    );
+    if (alreadyClosed) {
+      addNotification({
+        title: 'تم إقفال السنة المالية مسبقاً',
+        message: `تم تنفيذ وترحيل قيد إقفال السنة المالية (${closingFiscalYear}) لهذه الشركة مسبقاً ولا يُسمح بازدواجية الإقفال.`,
+        type: 'warning',
+      });
+      return;
+    }
+
+    if (journalEngine.isPeriodLocked(writeCompanyId, closingDate)) {
+      addNotification({
+        title: 'الفترة المالية مقفلة',
+        message: `الفترة المحاسبية (${closingPeriodYm}) مقفلة مالياً — لا يمكن ترحيل قيد إقفال جديد.`,
+        type: 'error',
+      });
+      return;
+    }
+
+    const companyLeafAccounts = chartOfAccountsService
+      .getAccountsByCompany(writeCompanyId)
+      .filter((a) => !a.isHeader && (a.category === 'إيرادات' || a.category === 'مصروفات'));
+
+    const tempClosingLines: Array<{
+      accountCode: string;
+      accountName: string;
+      debit: number;
+      credit: number;
+      description: string;
+    }> = [];
+
+    let totalDebitHalalas = 0;
+    let totalCreditHalalas = 0;
+
+    for (const acc of companyLeafAccounts) {
+      const bal = Math.round((Number(acc.balance) || 0) * 100) / 100;
+      if (Math.abs(bal) < 0.01) continue;
+
+      if (acc.nature === 'دائن') {
+        if (bal > 0) {
+          tempClosingLines.push({
+            accountCode: acc.code,
+            accountName: acc.nameAr,
+            debit: bal,
+            credit: 0,
+            description: `إقفال رصيد حساب إيرادات نهاية السنة ${closingFiscalYear}`,
+          });
+          totalDebitHalalas += Math.round(bal * 100);
+        } else {
+          const absBal = Math.abs(bal);
+          tempClosingLines.push({
+            accountCode: acc.code,
+            accountName: acc.nameAr,
+            debit: 0,
+            credit: absBal,
+            description: `إقفال رصيد عكسي لحساب إيرادات نهاية السنة ${closingFiscalYear}`,
+          });
+          totalCreditHalalas += Math.round(absBal * 100);
+        }
+      } else {
+        if (bal > 0) {
+          tempClosingLines.push({
+            accountCode: acc.code,
+            accountName: acc.nameAr,
+            debit: 0,
+            credit: bal,
+            description: `إقفال رصيد حساب مصروفات نهاية السنة ${closingFiscalYear}`,
+          });
+          totalCreditHalalas += Math.round(bal * 100);
+        } else {
+          const absBal = Math.abs(bal);
+          tempClosingLines.push({
+            accountCode: acc.code,
+            accountName: acc.nameAr,
+            debit: absBal,
+            credit: 0,
+            description: `إقفال رصيد عكسي لحساب مصروفات نهاية السنة ${closingFiscalYear}`,
+          });
+          totalDebitHalalas += Math.round(absBal * 100);
+        }
+      }
+    }
+
+    if (tempClosingLines.length === 0) {
+      addNotification({
+        title: 'لا توجد أرصدة مؤقتة للإقفال',
+        message: 'جميع حسابات الإيرادات والمصروفات للفترة تساوي صفراً حالياً.',
+        type: 'warning',
+      });
+      return;
+    }
+
+    const netDiffHalalas = totalDebitHalalas - totalCreditHalalas;
+    if (netDiffHalalas > 0) {
+      tempClosingLines.push({
+        accountCode: '320101',
+        accountName: 'الأرباح المبقاة المتراكمة وصافي فائض الدخل المرحل',
+        debit: 0,
+        credit: netDiffHalalas / 100,
+        description: `ترحيل صافي ربح السنة المالية ${closingFiscalYear} إلى الأرباح المبقاة`,
+      });
+    } else if (netDiffHalalas < 0) {
+      tempClosingLines.push({
+        accountCode: '320101',
+        accountName: 'الأرباح المبقاة المتراكمة وصافي فائض الدخل المرحل',
+        debit: Math.abs(netDiffHalalas) / 100,
+        credit: 0,
+        description: `ترحيل صافي خسارة السنة المالية ${closingFiscalYear} إلى الأرباح المبقاة`,
+      });
+    }
+
+    const closeRes = journalEngine.createJournalEntry(writeCompanyId, {
+      entryDate: closingDate,
+      entryType: 'CLOSING',
+      sourceModule: 'FISCAL_YEAR_CLOSING',
+      sourceReference: closingRef,
+      description: `قيد إقفال السنة المالية ${closingFiscalYear} وترحيل صافي النتيجة إلى الأرباح المبقاة (320101)`,
+      branchName: 'المركز المالي الرئيسي',
+      createdBy: 'المدير المالي - الإقفال السنوي',
+      lines: tempClosingLines,
+      autoPost: true,
+    });
+
+    if (closeRes.error || !closeRes.entry) {
+      addNotification({
+        title: 'تعذر تنفيذ الإقفال السنوي',
+        message: closeRes.error || 'حدث خطأ أثناء إنشاء قيد الإقفال السنوي.',
+        type: 'error',
+      });
+      return;
+    }
+
+    await realErpDataStore.addRecord('company_journal_entries', {
+      id: closeRes.entry.id,
+      company_id: writeCompanyId,
+      entry_number: closeRes.entry.entryNumber,
+      ref_no: closeRes.entry.entryNumber,
+      entry_date: closeRes.entry.entryDate,
+      date: closeRes.entry.entryDate,
+      branch: 'المركز المالي الرئيسي',
+      branch_name: 'المركز المالي الرئيسي',
+      description: closeRes.entry.description,
+      total_debit: closeRes.entry.totalDebit,
+      total_credit: closeRes.entry.totalCredit,
+      status: 'معتمد',
+      _autoJournalPosted: true,
+      lines: closeRes.entry.lines.map((l) => ({
+        accountCode: l.accountCode,
+        accountName: l.accountName,
+        debit: l.debit,
+        credit: l.credit,
+        description: l.description || '',
+        memo: l.description || '',
+      })),
+      created_at: closeRes.entry.createdAt,
+    });
+
+    journalEngine.lockFiscalPeriod(writeCompanyId, closingPeriodYm);
+    await loadData();
+
+    addNotification({
+      title: 'تم إقفال السنة المالية وقفل الفترة المحاسبية',
+      message: `تم ترحيل قيد الإقفال السنوي (${closeRes.entry.entryNumber}) إلى حساب الأرباح المبقاة (320101) وقفل الفترة (${closingPeriodYm}) رسمياً.`,
+      type: 'success',
+    });
+  };
 
   // Render Account Node Tree Item
   const renderAccountNode = (node: SmaccAccountNode, depth = 0) => {
@@ -763,22 +1407,40 @@ export const SmaccAccountingPage: React.FC = () => {
           <td className="p-3">
             <select
               value={node.type}
-              onChange={(e) =>
-                handleInlineUpdateSmaccAccount(node.code, {
-                  category: e.target.value as any,
-                  nature:
-                    e.target.value === 'خصوم' || e.target.value === 'حقوق ملكية' || e.target.value === 'إيرادات'
+              onChange={(e) => {
+                const nextType = e.target.value as AccountItem['category'];
+                const isContraAsset =
+                  node.code.startsWith('1105') ||
+                  node.code.startsWith('1204') ||
+                  node.ifrsCode === 'A-02' ||
+                  node.ifrsCode === 'A-08';
+                const isContraEquity =
+                  node.code.startsWith('3202') || node.ifrsCode === 'E-04';
+                let nextNature: 'مدين' | 'دائن';
+                if (nextType === node.type) {
+                  nextNature = node.nature;
+                } else if (nextType === 'أصول' && isContraAsset) {
+                  nextNature = 'دائن';
+                } else if (nextType === 'حقوق ملكية' && isContraEquity) {
+                  nextNature = 'مدين';
+                } else {
+                  nextNature =
+                    nextType === 'خصوم' || nextType === 'حقوق ملكية' || nextType === 'إيرادات'
                       ? 'دائن'
-                      : 'مدين',
-                })
-              }
+                      : 'مدين';
+                }
+                handleInlineUpdateSmaccAccount(node.code, {
+                  category: nextType,
+                  nature: nextNature,
+                });
+              }}
               className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-lg py-1 px-2 text-[10.5px] font-bold text-[#141414]"
             >
-              <option value="أصول">أصول (مدين)</option>
-              <option value="خصوم">خصوم (دائن)</option>
-              <option value="حقوق ملكية">حقوق ملكية (دائن)</option>
-              <option value="إيرادات">إيرادات (دائن)</option>
-              <option value="مصروفات">مصروفات (مدين)</option>
+              <option value="أصول">أصول ({node.type === 'أصول' ? node.nature : 'مدين'})</option>
+              <option value="خصوم">خصوم ({node.type === 'خصوم' ? node.nature : 'دائن'})</option>
+              <option value="حقوق ملكية">حقوق ملكية ({node.type === 'حقوق ملكية' ? node.nature : 'دائن'})</option>
+              <option value="إيرادات">إيرادات ({node.type === 'إيرادات' ? node.nature : 'دائن'})</option>
+              <option value="مصروفات">مصروفات ({node.type === 'مصروفات' ? node.nature : 'مدين'})</option>
             </select>
           </td>
           <td className="p-3">
@@ -1112,23 +1774,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const flattened = rawAccounts.map(a => ({
-                    'رمز الحساب': a.code,
-                    'اسم الحساب': a.nameAr,
-                    'الاسم اللاتيني': a.nameEn,
-                    'النوع': a.category,
-                    'الطبيعة': a.nature,
-                    'المستوى': a.level,
-                    'كود البند الرئيسي (34)': a.ifrsCode || '-',
-                    'اسم البند الرئيسي': a.ifrsItemName || '-',
-                    'كود التصنيف الفرعي الموسع (314)': a.ifrsSubCode || '-',
-                    'اسم البند الفرعي الموسع': a.ifrsSubItemName || '-',
-                    'القسم في القوائم': a.ifrsSection || '-',
-                    'مرجع المعيار (IFRS / IAS)': a.ifrsRef || '-',
-                    'نوع التدفق النقدي': a.cashFlowType || '-',
-                    'الرصيد': a.balance || 0
-                  }));
-                  exportData(flattened, `دليل_الحسابات_${activeCompany.code}`, 'excel');
+                  exportData('chart_of_accounts', rawAccounts, 'excel', `دليل الحسابات - ${activeCompany.name}`);
                   addNotification({ title: 'تصدير الدليل', message: 'تم تصدير دليل الحسابات بنجاح إلى ملف Excel.', type: 'success' });
                 }}
                 className="button-outline-on-light"
@@ -1187,16 +1833,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const exportRows = journals.map(j => ({
-                    'رقم القيد': j.ref_no,
-                    'التاريخ': j.date,
-                    'الفرع': j.branch,
-                    'البيان': j.description,
-                    'إجمالي المدين': j.total_debit,
-                    'إجمالي الدائن': j.total_credit,
-                    'الحالة': j.status
-                  }));
-                  exportData(exportRows, 'سجل_القيود_المحاسبية', 'excel');
+                  exportData('journals', journals, 'excel', `سجل القيود المحاسبية - ${activeCompany.name}`);
                   addNotification({ title: 'تصدير القيود', message: 'تم تصدير سجل القيود المحاسبية إلى Excel بنجاح.', type: 'success' });
                 }}
                 className="button-outline-on-light"
@@ -1359,26 +1996,42 @@ export const SmaccAccountingPage: React.FC = () => {
                 onChange={e => setSelectedLedgerAccount(e.target.value)}
                 className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-full py-1.5 px-3 text-xs text-[#141414] font-semibold focus:border-[#141414] focus:outline-none"
               >
-                {rawAccounts.map(a => (
+                {leafAccountsOnly.map(a => (
                   <option key={a.code} value={a.code}>
                     {a.code} - {a.nameAr}
                   </option>
                 ))}
               </select>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="text-xs font-bold text-[#707070]">من:</label>
+                <input
+                  type="date"
+                  aria-label="من تاريخ"
+                  value={ledgerDateFrom}
+                  onChange={(e) => setLedgerDateFrom(e.target.value)}
+                  className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-full py-1 px-3 text-xs font-mono text-[#141414] focus:border-[#141414] focus:outline-none"
+                />
+                <label className="text-xs font-bold text-[#707070]">إلى:</label>
+                <input
+                  type="date"
+                  aria-label="إلى تاريخ"
+                  value={ledgerDateTo}
+                  onChange={(e) => setLedgerDateTo(e.target.value)}
+                  className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-full py-1 px-3 text-xs font-mono text-[#141414] focus:border-[#141414] focus:outline-none"
+                />
+              </div>
             </div>
 
             <div className="flex items-center gap-2">
               <button
                 onClick={() => {
-                  const exportRows = ledgerEntries.map(e => ({
-                    'التاريخ': e.date,
-                    'رقم المرجع': e.refNo,
-                    'البيان والشرح': e.desc,
-                    'مدين': e.debit,
-                    'دائن': e.credit,
-                    'الرصيد التراكمي': e.cumulative
-                  }));
-                  exportData(exportRows, `كشف_حساب_${selectedLedgerAccount}`, 'excel');
+                  exportData(
+                    'general-ledger',
+                    ledgerEntries,
+                    'excel',
+                    `كشف حساب دفتر الأستاذ (${selectedLedgerAccount}) - ${activeCompany.name}`
+                  );
                   addNotification({ title: 'تصدير كشف الحساب', message: 'تم تصدير كشف حساب دفتر الأستاذ العام بنجاح.', type: 'success' });
                 }}
                 className="button-outline-on-light"
@@ -1389,15 +2042,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const exportRows = ledgerEntries.map(e => ({
-                    'التاريخ': e.date,
-                    'المرجع': e.refNo,
-                    'البيان': e.desc,
-                    'مدين': e.debit,
-                    'دائن': e.credit,
-                    'الرصيد التراكمي': e.cumulative
-                  }));
-                  exportData('general-ledger', exportRows, 'pdf', `كشف حساب دفتر الأستاذ (${selectedLedgerAccount}) - ${activeCompany.name}`);
+                  exportData('general-ledger', ledgerEntries, 'pdf', `كشف حساب دفتر الأستاذ (${selectedLedgerAccount}) - ${activeCompany.name}`);
                 }}
                 className="button-outline-on-light"
                 style={{ padding: '6px 14px', fontSize: '12px', minHeight: '34px' }}
@@ -1407,15 +2052,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const exportRows = ledgerEntries.map(e => ({
-                    'التاريخ': e.date,
-                    'المرجع': e.refNo,
-                    'البيان': e.desc,
-                    'مدين': e.debit,
-                    'دائن': e.credit,
-                    'الرصيد التراكمي': e.cumulative
-                  }));
-                  exportData('general-ledger', exportRows, 'print', `كشف حساب دفتر الأستاذ (${selectedLedgerAccount}) - ${activeCompany.name}`);
+                  exportData('general-ledger', ledgerEntries, 'print', `كشف حساب دفتر الأستاذ (${selectedLedgerAccount}) - ${activeCompany.name}`);
                 }}
                 className="button-primary-pill"
                 style={{ padding: '6px 16px', fontSize: '12px', minHeight: '34px' }}
@@ -1486,20 +2123,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const flattened = leafAccountsOnly.map(a => ({
-                    'رمز الحساب': a.code,
-                    'اسم الحساب': a.nameAr,
-                    'النوع': a.category,
-                    'كود البند الرئيسي (34)': a.ifrsCode || '-',
-                    'اسم البند الرئيسي': a.ifrsItemName || '-',
-                    'كود التصنيف الفرعي الموسع (314)': a.ifrsSubCode || '-',
-                    'اسم البند الفرعي الموسع': a.ifrsSubItemName || '-',
-                    'القسم في القوائم': a.ifrsSection || '-',
-                    'مرجع المعيار (IFRS / IAS)': a.ifrsRef || '-',
-                    'الرصيد النهائي مدين': a.nature === 'مدين' ? a.balance : 0,
-                    'الرصيد النهائي دائن': a.nature === 'دائن' ? a.balance : 0,
-                  }));
-                  exportData(flattened, 'ميزان_المراجعة', 'excel');
+                  exportData('trial-balance', trialBalanceExportRows, 'excel', `ميزان المراجعة - ${activeCompany.name}`);
                   addNotification({ title: 'تصدير ميزان المراجعة', message: 'تم التصدير بنجاح.', type: 'success' });
                 }}
                 className="button-outline-on-light"
@@ -1510,14 +2134,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <ExportDropdown
                 sectionKey="trial-balance"
-                data={leafAccountsOnly.map(a => ({
-                  'رمز الحساب': a.code,
-                  'اسم الحساب': a.nameAr,
-                  'النوع': a.category,
-                  'كود البند الرئيسي (34)': a.ifrsCode || '-',
-                  'الرصيد النهائي مدين': a.nature === 'مدين' ? a.balance : 0,
-                  'الرصيد النهائي دائن': a.nature === 'دائن' ? a.balance : 0,
-                }))}
+                data={trialBalanceExportRows}
                 customTitle={`ميزان المراجعة - ${activeCompany.name}`}
                 buttonLabel="جميع صيغ التصدير"
                 variant="outline-light"
@@ -1579,7 +2196,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </tbody>
               <tfoot className="bg-[#f3f3f3] text-[#141414] font-bold border-t-2 border-[#141414]">
                 <tr>
-                  <td colSpan={5} className="p-3">إجمالي الأرصدة النهائية للحسابات الفرعية (متزن ✔)</td>
+                  <td colSpan={5} className="p-3">إجمالي الأرصدة النهائية للحسابات الفرعية (متزن)</td>
                   {showSmaccClosingCols && (
                     <td className="p-3 font-mono">
                       {leafAccountsOnly.filter(a => a.nature === 'مدين').reduce((s, a) => s + (a.balance || 0), 0).toLocaleString()} ⃁
@@ -1615,14 +2232,7 @@ export const SmaccAccountingPage: React.FC = () => {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={() => {
-                  const rows = [
-                    { 'البند في قائمة الدخل': '1. إجمالي الإيرادات التشغيلية المكتسبة (R-01)', 'الرمز المعياري': 'R-01', 'المعيار المرجعي': 'IFRS 15', 'السنة الحالية': totalRevenues },
-                    { 'البند في قائمة الدخل': '2. (-) تكلفة الإيرادات والتشغيل المباشرة (R-02)', 'الرمز المعياري': 'R-02', 'المعيار المرجعي': 'IAS 1.99', 'السنة الحالية': -Math.round(totalExpenses * 0.62) },
-                    { 'البند في قائمة الدخل': '= مجمل الربح التشغيلي (Gross Profit)', 'الرمز المعياري': 'GP', 'المعيار المرجعي': 'IAS 1', 'السنة الحالية': totalRevenues - Math.round(totalExpenses * 0.62) },
-                    { 'البند في قائمة الدخل': '3. (-) المصروفات البيعية والعمومية والإدارية (R-03/R-04)', 'الرمز المعياري': 'R-03/R-04', 'المعيار المرجعي': 'IAS 1.99', 'السنة الحالية': -(totalExpenses - Math.round(totalExpenses * 0.62)) },
-                    { 'البند في قائمة الدخل': '=== صافي أرباح الفترة والدخل الشامل ===', 'الرمز المعياري': 'NET', 'المعيار المرجعي': 'IAS 1 / IFRS 18', 'السنة الحالية': netProfit },
-                  ];
-                  exportData('income-statement', rows, 'excel', `قائمة الدخل الشاملة - ${activeCompany.name}`);
+                  exportData('income-statement', incomeStatementExportRows, 'excel', `قائمة الدخل الشاملة - ${activeCompany.name}`);
                 }}
                 className="button-outline-on-light"
                 style={{ padding: '6px 14px', fontSize: '12px', minHeight: '34px' }}
@@ -1632,14 +2242,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const rows = [
-                    { 'البند في قائمة الدخل': '1. إجمالي الإيرادات التشغيلية المكتسبة (R-01)', 'الرمز المعياري': 'R-01', 'المعيار المرجعي': 'IFRS 15', 'السنة الحالية': totalRevenues },
-                    { 'البند في قائمة الدخل': '2. (-) تكلفة الإيرادات والتشغيل المباشرة (R-02)', 'الرمز المعياري': 'R-02', 'المعيار المرجعي': 'IAS 1.99', 'السنة الحالية': -Math.round(totalExpenses * 0.62) },
-                    { 'البند في قائمة الدخل': '= مجمل الربح التشغيلي (Gross Profit)', 'الرمز المعياري': 'GP', 'المعيار المرجعي': 'IAS 1', 'السنة الحالية': totalRevenues - Math.round(totalExpenses * 0.62) },
-                    { 'البند في قائمة الدخل': '3. (-) المصروفات البيعية والعمومية والإدارية (R-03/R-04)', 'الرمز المعياري': 'R-03/R-04', 'المعيار المرجعي': 'IAS 1.99', 'السنة الحالية': -(totalExpenses - Math.round(totalExpenses * 0.62)) },
-                    { 'البند في قائمة الدخل': '=== صافي أرباح الفترة والدخل الشامل ===', 'الرمز المعياري': 'NET', 'المعيار المرجعي': 'IAS 1 / IFRS 18', 'السنة الحالية': netProfit },
-                  ];
-                  exportData('income-statement', rows, 'pdf', `قائمة الدخل الشاملة - ${activeCompany.name}`);
+                  exportData('income-statement', incomeStatementExportRows, 'pdf', `قائمة الدخل الشاملة - ${activeCompany.name}`);
                 }}
                 className="button-outline-on-light"
                 style={{ padding: '6px 14px', fontSize: '12px', minHeight: '34px' }}
@@ -1649,14 +2252,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const rows = [
-                    { 'البند في قائمة الدخل': '1. إجمالي الإيرادات التشغيلية المكتسبة (R-01)', 'الرمز المعياري': 'R-01', 'المعيار المرجعي': 'IFRS 15', 'السنة الحالية': totalRevenues },
-                    { 'البند في قائمة الدخل': '2. (-) تكلفة الإيرادات والتشغيل المباشرة (R-02)', 'الرمز المعياري': 'R-02', 'المعيار المرجعي': 'IAS 1.99', 'السنة الحالية': -Math.round(totalExpenses * 0.62) },
-                    { 'البند في قائمة الدخل': '= مجمل الربح التشغيلي (Gross Profit)', 'الرمز المعياري': 'GP', 'المعيار المرجعي': 'IAS 1', 'السنة الحالية': totalRevenues - Math.round(totalExpenses * 0.62) },
-                    { 'البند في قائمة الدخل': '3. (-) المصروفات البيعية والعمومية والإدارية (R-03/R-04)', 'الرمز المعياري': 'R-03/R-04', 'المعيار المرجعي': 'IAS 1.99', 'السنة الحالية': -(totalExpenses - Math.round(totalExpenses * 0.62)) },
-                    { 'البند في قائمة الدخل': '=== صافي أرباح الفترة والدخل الشامل ===', 'الرمز المعياري': 'NET', 'المعيار المرجعي': 'IAS 1 / IFRS 18', 'السنة الحالية': netProfit },
-                  ];
-                  exportData('income-statement', rows, 'print', `قائمة الدخل الشاملة - ${activeCompany.name}`);
+                  exportData('income-statement', incomeStatementExportRows, 'print', `قائمة الدخل الشاملة - ${activeCompany.name}`);
                 }}
                 className="button-primary-pill"
                 style={{ padding: '6px 16px', fontSize: '12px', minHeight: '34px' }}
@@ -1718,28 +2314,7 @@ export const SmaccAccountingPage: React.FC = () => {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={() => {
-                  const rows = [
-                    ...leafAccountsOnly
-                      .filter(a => a.category === 'أصول')
-                      .map(a => ({
-                        'البند في قائمة المركز المالي': a.nameAr,
-                        'الرمز المعياري': a.ifrsCode || a.code,
-                        'التصنيف المحاسبي': 'الأصول',
-                        'الرصيد الحالي': a.balance,
-                      })),
-                    { 'البند في قائمة المركز المالي': '=== إجمالي الأصول (Total Assets) ===', 'الرمز المعياري': 'ASSETS', 'التصنيف المحاسبي': 'إجمالي الأصول', 'الرصيد الحالي': totalAssets },
-                    ...leafAccountsOnly
-                      .filter(a => a.category === 'خصوم' || a.category === 'حقوق ملكية')
-                      .map(a => ({
-                        'البند في قائمة المركز المالي': a.nameAr,
-                        'الرمز المعياري': a.ifrsCode || a.code,
-                        'التصنيف المحاسبي': a.category,
-                        'الرصيد الحالي': a.balance,
-                      })),
-                    { 'البند في قائمة المركز المالي': 'صافي أرباح الفترة الجارية المرحلة', 'الرمز المعياري': 'E-03', 'التصنيف المحاسبي': 'حقوق ملكية', 'الرصيد الحالي': netProfit },
-                    { 'البند في قائمة المركز المالي': '=== إجمالي الخصوم وحقوق الملكية ===', 'الرمز المعياري': 'EQ+LIAB', 'التصنيف المحاسبي': 'إجمالي الخصوم والملكية', 'الرصيد الحالي': totalLiabilities + totalEquity + netProfit },
-                  ];
-                  exportData('balance-sheet', rows, 'excel', `قائمة المركز المالي - ${activeCompany.name}`);
+                  exportData('balance-sheet', balanceSheetExportRows, 'excel', `قائمة المركز المالي - ${activeCompany.name}`);
                 }}
                 className="button-outline-on-light"
                 style={{ padding: '6px 14px', fontSize: '12px', minHeight: '34px' }}
@@ -1749,28 +2324,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const rows = [
-                    ...leafAccountsOnly
-                      .filter(a => a.category === 'أصول')
-                      .map(a => ({
-                        'البند في قائمة المركز المالي': a.nameAr,
-                        'الرمز المعياري': a.ifrsCode || a.code,
-                        'التصنيف المحاسبي': 'الأصول',
-                        'الرصيد الحالي': a.balance,
-                      })),
-                    { 'البند في قائمة المركز المالي': '=== إجمالي الأصول (Total Assets) ===', 'الرمز المعياري': 'ASSETS', 'التصنيف المحاسبي': 'إجمالي الأصول', 'الرصيد الحالي': totalAssets },
-                    ...leafAccountsOnly
-                      .filter(a => a.category === 'خصوم' || a.category === 'حقوق ملكية')
-                      .map(a => ({
-                        'البند في قائمة المركز المالي': a.nameAr,
-                        'الرمز المعياري': a.ifrsCode || a.code,
-                        'التصنيف المحاسبي': a.category,
-                        'الرصيد الحالي': a.balance,
-                      })),
-                    { 'البند في قائمة المركز المالي': 'صافي أرباح الفترة الجارية المرحلة', 'الرمز المعياري': 'E-03', 'التصنيف المحاسبي': 'حقوق ملكية', 'الرصيد الحالي': netProfit },
-                    { 'البند في قائمة المركز المالي': '=== إجمالي الخصوم وحقوق الملكية ===', 'الرمز المعياري': 'EQ+LIAB', 'التصنيف المحاسبي': 'إجمالي الخصوم والملكية', 'الرصيد الحالي': totalLiabilities + totalEquity + netProfit },
-                  ];
-                  exportData('balance-sheet', rows, 'pdf', `قائمة المركز المالي - ${activeCompany.name}`);
+                  exportData('balance-sheet', balanceSheetExportRows, 'pdf', `قائمة المركز المالي - ${activeCompany.name}`);
                 }}
                 className="button-outline-on-light"
                 style={{ padding: '6px 14px', fontSize: '12px', minHeight: '34px' }}
@@ -1780,28 +2334,7 @@ export const SmaccAccountingPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const rows = [
-                    ...leafAccountsOnly
-                      .filter(a => a.category === 'أصول')
-                      .map(a => ({
-                        'البند في قائمة المركز المالي': a.nameAr,
-                        'الرمز المعياري': a.ifrsCode || a.code,
-                        'التصنيف المحاسبي': 'الأصول',
-                        'الرصيد الحالي': a.balance,
-                      })),
-                    { 'البند في قائمة المركز المالي': '=== إجمالي الأصول (Total Assets) ===', 'الرمز المعياري': 'ASSETS', 'التصنيف المحاسبي': 'إجمالي الأصول', 'الرصيد الحالي': totalAssets },
-                    ...leafAccountsOnly
-                      .filter(a => a.category === 'خصوم' || a.category === 'حقوق ملكية')
-                      .map(a => ({
-                        'البند في قائمة المركز المالي': a.nameAr,
-                        'الرمز المعياري': a.ifrsCode || a.code,
-                        'التصنيف المحاسبي': a.category,
-                        'الرصيد الحالي': a.balance,
-                      })),
-                    { 'البند في قائمة المركز المالي': 'صافي أرباح الفترة الجارية المرحلة', 'الرمز المعياري': 'E-03', 'التصنيف المحاسبي': 'حقوق ملكية', 'الرصيد الحالي': netProfit },
-                    { 'البند في قائمة المركز المالي': '=== إجمالي الخصوم وحقوق الملكية ===', 'الرمز المعياري': 'EQ+LIAB', 'التصنيف المحاسبي': 'إجمالي الخصوم والملكية', 'الرصيد الحالي': totalLiabilities + totalEquity + netProfit },
-                  ];
-                  exportData('balance-sheet', rows, 'print', `قائمة المركز المالي - ${activeCompany.name}`);
+                  exportData('balance-sheet', balanceSheetExportRows, 'print', `قائمة المركز المالي - ${activeCompany.name}`);
                 }}
                 className="button-primary-pill"
                 style={{ padding: '6px 16px', fontSize: '12px', minHeight: '34px' }}
@@ -1866,19 +2399,7 @@ export const SmaccAccountingPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <ExportDropdown
                 sectionKey="cost-centers"
-                data={
-                  isKasTrade
-                    ? [
-                        { 'كود المركز': 'CC-KAS-SHW', 'اسم مركز التكلفة': 'المعرض التجاري الرئيسي — الرياض', 'النوع': 'تجاري', 'الموازنة المرصودة (⃁)': 180000, 'المنصرف الفعلي (⃁)': 142500, 'الوفر المتبقي (⃁)': 37500 },
-                        { 'كود المركز': 'CC-KAS-IML', 'اسم مركز التكلفة': 'قطاع الأميال والعقود التجارية', 'النوع': 'تجاري', 'الموازنة المرصودة (⃁)': 150000, 'المنصرف الفعلي (⃁)': 118200, 'الوفر المتبقي (⃁)': 31800 },
-                        { 'كود المركز': 'CC-KAS-ETM', 'اسم مركز التكلفة': 'إدارة المنافسات وتوريدات اعتماد', 'النوع': 'مشاريع', 'الموازنة المرصودة (⃁)': 240000, 'المنصرف الفعلي (⃁)': 196000, 'الوفر المتبقي (⃁)': 44000 },
-                      ]
-                    : [
-                        { 'كود المركز': 'CC-OPS-01', 'اسم مركز التكلفة': 'مركز عمليات الاستقدام والتفويج', 'النوع': 'تشغيلي', 'الموازنة المرصودة (⃁)': 120000, 'المنصرف الفعلي (⃁)': 95400, 'الوفر المتبقي (⃁)': 24600 },
-                        { 'كود المركز': 'CC-SHL-01', 'اسم مركز التكلفة': 'مركز تشغيل وإيواء الكوادر بالرياض', 'النوع': 'خدمي', 'الموازنة المرصودة (⃁)': 85000, 'المنصرف الفعلي (⃁)': 72100, 'الوفر المتبقي (⃁)': 12900 },
-                        { 'كود المركز': 'CC-RNT-01', 'اسم مركز التكلفة': 'مركز عقود التأجير والتشغيل المرن', 'النوع': 'استثماري', 'الموازنة المرصودة (⃁)': 110000, 'المنصرف الفعلي (⃁)': 88500, 'الوفر المتبقي (⃁)': 21500 },
-                      ]
-                }
+                data={computedCostCenters}
                 customTitle={`تقرير مراكز التكلفة التشغيلية - ${activeCompany.name}`}
                 buttonLabel="تصدير مراكز التكلفة (12 صيغة)"
                 variant="outline-light"
@@ -1887,33 +2408,22 @@ export const SmaccAccountingPage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {(isKasTrade
-              ? [
-                  { code: 'CC-KAS-SHW', name: 'المعرض التجاري الرئيسي — الرياض', budget: 180000, actual: 142500, type: 'تجاري' },
-                  { code: 'CC-KAS-IML', name: 'قطاع الأميال والعقود التجارية', budget: 150000, actual: 118200, type: 'تجاري' },
-                  { code: 'CC-KAS-ETM', name: 'إدارة المنافسات وتوريدات اعتماد', budget: 240000, actual: 196000, type: 'مشاريع' },
-                ]
-              : [
-                  { code: 'CC-OPS-01', name: 'مركز عمليات الاستقدام والتفويج', budget: 120000, actual: 95400, type: 'تشغيلي' },
-                  { code: 'CC-SHL-01', name: 'مركز تشغيل وإيواء الكوادر بالرياض', budget: 85000, actual: 72100, type: 'خدمي' },
-                  { code: 'CC-RNT-01', name: 'مركز عقود التأجير والتشغيل المرن', budget: 110000, actual: 88500, type: 'استثماري' },
-                ]
-            ).map(cc => (
+            {computedCostCenters.map(cc => (
               <div key={cc.code} className="card-pricing p-5 bg-white rounded-2xl border border-[#e0e0e0]">
                 <span className="pill-tag-shade text-[10.5px]">{cc.code}</span>
                 <h4 className="font-bold text-sm text-[#141414] mt-2">{cc.name}</h4>
                 <div className="mt-3 space-y-1.5 text-xs text-[#707070]">
                   <div className="flex justify-between">
                     <span>الميزانية المرصودة:</span>
-                    <span className="font-mono font-bold text-[#141414]">{cc.budget.toLocaleString()} ⃁</span>
+                    <span className="font-mono font-bold text-[#141414]">{(Number(cc.budget) || 0).toLocaleString()} ⃁</span>
                   </div>
                   <div className="flex justify-between">
                     <span>المنصرف الفعلي:</span>
-                    <span className="font-mono font-bold text-[#141414]">{cc.actual.toLocaleString()} ⃁</span>
+                    <span className="font-mono font-bold text-[#141414]">{(Number(cc.actual_spent) || 0).toLocaleString()} ⃁</span>
                   </div>
                   <div className="flex justify-between pt-2 border-t border-[#e0e0e0] font-bold text-[#141414]">
                     <span>الوفر المتبقي:</span>
-                    <span className="font-mono">{(cc.budget - cc.actual).toLocaleString()} ⃁</span>
+                    <span className="font-mono">{((Number(cc.budget) || 0) - (Number(cc.actual_spent) || 0)).toLocaleString()} ⃁</span>
                   </div>
                 </div>
               </div>
@@ -1931,14 +2441,14 @@ export const SmaccAccountingPage: React.FC = () => {
             </div>
             <div>
               <h3 className="text-sm font-bold text-[#141414] m-0">إقفال السنة المالية وترحيل الأرباح والخسائر</h3>
-              <p className="text-xs text-[#707070] m-0">إقفال الحسابات المؤقتة وترحيل صافي الربح إلى الأرباح المبقاة (حساب #141414)</p>
+              <p className="text-xs text-[#707070] m-0">إقفال الحسابات المؤقتة وترحيل صافي الربح إلى الأرباح المبقاة (حساب الأرباح المبقاة 320101)</p>
             </div>
           </div>
 
           <div className="p-4 bg-[#f3f3f3] rounded-2xl space-y-2 text-xs border border-[#e0e0e0]">
             <div className="flex justify-between">
               <span className="text-[#707070]">السنة المالية:</span>
-              <span className="font-mono font-bold text-[#141414]">2026</span>
+              <span className="font-mono font-bold text-[#141414]">{closingFiscalYear}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#707070]">صافي الربح المعد للترحيل:</span>
@@ -1952,12 +2462,8 @@ export const SmaccAccountingPage: React.FC = () => {
 
           <button
             onClick={() => {
-              if (window.confirm('هل أنت متأكد من تنفيذ إجراء الإقفال المحاسبي للسنة؟ سيتم قفل التعديل على قيود الفترة.')) {
-                addNotification({
-                  title: 'إقفال السنة المالية',
-                  message: `تم إقفال السنة المالية بنجاح وترحيل صافي الربح (${netProfit.toLocaleString()} ⃁) إلى الأرباح المبقاة.`,
-                  type: 'success'
-                });
+              if (window.confirm('هل أنت متأكد من تنفيذ إجراء الإقفال المحاسبي للسنة؟ سيتم ترحيل قيد الإقفال وقفل التعديل على قيود الفترة.')) {
+                void handleExecuteFiscalYearClosing();
               }
             }}
             className="button-primary-pill"
@@ -2157,12 +2663,12 @@ export const SmaccAccountingPage: React.FC = () => {
                         value={line.accountCode}
                         onChange={e => {
                           const val = e.target.value;
-                          const acc = rawAccounts.find(a => a.code === val);
+                          const acc = leafAccountsOnly.find(a => a.code === val);
                           setJournalLines(prev => prev.map((l, i) => i === idx ? { ...l, accountCode: val, accountName: acc ? acc.nameAr : l.accountName } : l));
                         }}
                         className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-lg p-1 text-xs font-mono text-[#141414]"
                       >
-                        {rawAccounts.map(a => (
+                        {leafAccountsOnly.map(a => (
                           <option key={a.code} value={a.code}>{a.code} - {a.nameAr}</option>
                         ))}
                       </select>
@@ -2171,10 +2677,17 @@ export const SmaccAccountingPage: React.FC = () => {
                     <td className="p-2">
                       <input
                         type="number"
+                        min="0"
+                        step="0.01"
                         value={line.debit}
                         onChange={e => {
                           const val = e.target.value;
-                          setJournalLines(prev => prev.map((l, i) => i === idx ? { ...l, debit: val } : l));
+                          const num = parseFloat(val) || 0;
+                          setJournalLines(prev =>
+                            prev.map((l, i) =>
+                              i === idx ? { ...l, debit: val, credit: num > 0 ? '0' : l.credit } : l
+                            )
+                          );
                         }}
                         className="w-24 bg-[#f3f3f3] border border-[#e0e0e0] rounded-lg p-1 text-xs font-mono font-bold text-[#141414]"
                       />
@@ -2182,10 +2695,17 @@ export const SmaccAccountingPage: React.FC = () => {
                     <td className="p-2">
                       <input
                         type="number"
+                        min="0"
+                        step="0.01"
                         value={line.credit}
                         onChange={e => {
                           const val = e.target.value;
-                          setJournalLines(prev => prev.map((l, i) => i === idx ? { ...l, credit: val } : l));
+                          const num = parseFloat(val) || 0;
+                          setJournalLines(prev =>
+                            prev.map((l, i) =>
+                              i === idx ? { ...l, credit: val, debit: num > 0 ? '0' : l.debit } : l
+                            )
+                          );
                         }}
                         className="w-24 bg-[#f3f3f3] border border-[#e0e0e0] rounded-lg p-1 text-xs font-mono font-bold text-[#141414]"
                       />
@@ -2364,7 +2884,9 @@ export const SmaccAccountingPage: React.FC = () => {
               <div className="flex items-center justify-between border-b-2 border-[#141414] pb-3">
                 <div>
                   <h2 className="text-base font-bold text-[#141414] m-0">{activeCompany.name}</h2>
-                  <p className="text-[11px] text-[#707070] font-mono">س.ت: 1010892819 | الرقم الضريبي: 310928374900003</p>
+                  <p className="text-[11px] text-[#707070] font-mono">
+                    س.ت: {(activeCompany as any).crNumber || (activeCompany as any).cr_number || '1010892019'} | الرقم الضريبي: {(activeCompany as any).taxNumber || (activeCompany as any).vat_number || '310928374100003'}
+                  </p>
                 </div>
                 <div className="text-left font-mono">
                   <span className="font-bold text-sm block">{selectedJournalForPreview.ref_no}</span>
@@ -2457,7 +2979,9 @@ export const SmaccAccountingPage: React.FC = () => {
               <div className="flex items-center justify-between border-b-2 border-[#141414] pb-3">
                 <div>
                   <h2 className="text-base font-bold text-[#141414] m-0">{activeCompany.name}</h2>
-                  <p className="text-[11px] text-[#707070] font-mono">الرقم الضريبي: 310928374900003</p>
+                  <p className="text-[11px] text-[#707070] font-mono">
+                    س.ت: {(activeCompany as any).crNumber || (activeCompany as any).cr_number || '1010892019'} | الرقم الضريبي: {(activeCompany as any).taxNumber || (activeCompany as any).vat_number || '310928374100003'}
+                  </p>
                 </div>
                 <div className="text-left font-mono">
                   <span className="font-bold text-sm block border border-[#141414] px-2 py-0.5 rounded-lg">سند {selectedVoucherForPreview.type}</span>

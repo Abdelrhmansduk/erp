@@ -4,6 +4,7 @@ import worker, { isAllowedAiOrigin, sanitizeAiMessages } from '../../../cloudfla
 // @ts-expect-error - pure ESM Node helper (no type declarations)
 import * as cfNode from '../cloudflareAiVoiceServer.mjs';
 import { evaluateAiPrivacyGuard, isPrivilegedAiCrossSectionUser } from '../localAiService';
+import { cleanSpeechText } from '../audioVoiceService';
 import { ALWAYS_ALLOWED_HREFS } from '../moduleVisibility';
 import { wmsEngineService } from '../wms/wmsEngineService';
 
@@ -243,5 +244,46 @@ describe('Faris & Noura active-section privacy, internal mail access & WMS inlin
     expect(wh.nameAr).toBe('مستودع الدمام الجديد');
     expect(wh.branch).toBe('الدمام');
     expect(wmsEngineService.getState().warehouses.some((w) => w.id === wh.id)).toBe(true);
+  });
+
+  it('cleans Arabic speech text smoothly without dropping parenthesized Arabic or splitting numbers', () => {
+    const sample =
+      'أبشر/أبشري! أهلاً بك في نطاق (مجموعة خالد السليم) (ZATCA):\n• إجمالي المبيعات: **485,200.00 ⃁**\n- قل أو اكتب: "أنشئ فاتورة"';
+    const farisOut = cleanSpeechText(sample, 'faris');
+    const nouraOut = cleanSpeechText(sample, 'noura');
+
+    expect(farisOut).toContain('أبشر!');
+    expect(nouraOut).toContain('أبشري!');
+    expect(farisOut).toContain('مجموعة خالد السليم');
+    expect(farisOut).toContain('485200 ريال سعودي');
+    expect(farisOut).not.toContain('485,200');
+    expect(farisOut).not.toContain('قل أو اكتب');
+    expect(farisOut).not.toContain(':،');
+  });
+
+  it('matches pre-baked studio clips via rawText even when cleaned text differs', async () => {
+    const rawPhrase = 'مرحباً بك في (نظام الموارد البشرية)';
+    const digest = await crypto.subtle.digest(
+      'SHA-1',
+      new TextEncoder().encode(`680a2504|16|${rawPhrase}`)
+    );
+    const sha1 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const studioBytes = new Uint8Array(1500).fill(5);
+
+    const assetsFetch = vi.fn(async (req: Request) => {
+      if (new URL(req.url).pathname === `/audio/salim1/${sha1}.mp3`) {
+        return new Response(studioBytes, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const env = baseEnv({ ASSETS: { fetch: assetsFetch } });
+    const res = await worker.fetch(
+      post('/api/tts', { text: 'مرحباً بك في نظام الموارد البشرية', rawText: rawPhrase, persona: 'faris' }),
+      env,
+      ctx
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-TTS-Engine')).toBe('studio-clip');
   });
 });

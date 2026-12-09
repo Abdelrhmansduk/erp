@@ -44,15 +44,15 @@ const MOCK_VISITORS: Visitor[] = [];
 const MOCK_POPULAR_CVS: PopularCV[] = [];
 
 const normalizeVisitor = (v: any): Visitor => ({
-  id: String(v?.id || `VIS-${Math.floor(Math.random() * 900 + 100)}`),
-  ip_address: String(v?.ip_address || v?.visitor_ip || '185.220.101.5'),
-  country: String(v?.country || 'المملكة العربية السعودية'),
-  city: String(v?.city || 'الرياض'),
-  device: String(v?.device || v?.device_type || 'Windows 11'),
-  browser: String(v?.browser || 'Chrome'),
+  id: String(v?.id || ''),
+  ip_address: String(v?.ip_address || v?.visitor_ip || 'غير متاح'),
+  country: String(v?.country || 'غير محدد'),
+  city: String(v?.city || 'غير محدد'),
+  device: String(v?.device || v?.device_type || 'غير محدد'),
+  browser: String(v?.browser || 'غير محدد'),
   page_visited: String(v?.page_visited || 'الرئيسية'),
   source: (v?.source as Visitor['source']) || 'Direct',
-  duration_sec: Number(v?.duration_sec) || 120,
+  duration_sec: Number(v?.duration_sec) || 0,
   is_lead: Boolean(v?.is_lead),
   phone: v?.phone ? String(v.phone) : undefined,
   visit_time: String(v?.visit_time || (v?.visited_at ? new Date(v.visited_at).toLocaleTimeString('ar-SA') : 'الآن')),

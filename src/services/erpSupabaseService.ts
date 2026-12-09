@@ -1,4 +1,9 @@
-import { supabase, isSupabaseConfigured, supabaseConfigError } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  supabaseConfigError,
+  canAccessCloudTable,
+} from './supabaseClient';
 
 const NOT_CONFIGURED = supabaseConfigError || 'قاعدة البيانات غير مُعدّة';
 
@@ -51,6 +56,11 @@ export type ErpTableName =
   | 'escrow_settlements'
   | 'ecommerce_store_sync_logs'
   | 'user_biometrics'
+  | 'hr_housing_properties'
+  | 'hr_housing_rooms'
+  | 'hr_housing_assignments'
+  | 'hr_housing_maintenance_tickets'
+  | 'hr_housing_utility_and_safety_logs'
   | (string & {});
 
 export type ListOptions = {
@@ -66,6 +76,35 @@ export type ListOptions = {
  * Get records from any table with optional filtering, ordering, and pagination.
  * Returns a discriminated { data, error, count } so the UI can react to failures.
  */
+const NO_COMPANY_ID_ERP_TABLES = new Set([
+  'accounts',
+  'branch_departments',
+  'companies',
+  'iam_companies',
+  'journal_entries',
+  'leave_requests',
+  'master_constants',
+  'module_visibility_settings',
+  'shared_master_reference',
+]);
+
+const UUID_COMPANY_ID_ERP_TABLES = new Set([
+  'iam_access_requests',
+  'iam_access_reviews',
+  'iam_audit_logs',
+  'iam_branches',
+  'iam_delegations',
+  'iam_departments',
+  'iam_memberships',
+  'iam_roles',
+  'kas_boq_items',
+  'kas_monafasat_master',
+  'kas_tenders',
+]);
+
+const isErpUuid = (val: string): boolean =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+
 export const getTableRecords = async <T = Record<string, unknown>>(
   tableName: ErpTableName,
   options: ListOptions = {}
@@ -73,12 +112,20 @@ export const getTableRecords = async <T = Record<string, unknown>>(
   if (!isSupabaseConfigured) {
     return { data: [], error: NOT_CONFIGURED, count: 0 };
   }
+  if (!canAccessCloudTable(tableName, 'select')) {
+    return { data: [], error: null, count: 0 };
+  }
 
   try {
     const selectColumns = options.select ?? '*';
     let query = supabase.from(tableName).select(selectColumns, { count: 'exact' });
 
-    if (options.companyId && options.companyId !== 'all') {
+    if (
+      options.companyId &&
+      options.companyId !== 'all' &&
+      !NO_COMPANY_ID_ERP_TABLES.has(tableName) &&
+      (!UUID_COMPANY_ID_ERP_TABLES.has(tableName) || isErpUuid(options.companyId))
+    ) {
       query = query.eq('company_id', options.companyId);
     }
 
@@ -126,6 +173,9 @@ export const insertTableRecord = async <T = Record<string, unknown>>(
   if (!isSupabaseConfigured) {
     return { data: null, error: NOT_CONFIGURED };
   }
+  if (!canAccessCloudTable(tableName, 'insert')) {
+    return { data: null, error: 'يتطلب الحفظ السحابي جلسة مصادقة مفعّلة.' };
+  }
   const { data, error } = await supabase
     .from(tableName)
     .insert([recordData])
@@ -148,6 +198,9 @@ export const updateTableRecord = async <T = Record<string, unknown>>(
   if (!isSupabaseConfigured) {
     return { data: null, error: NOT_CONFIGURED };
   }
+  if (!canAccessCloudTable(tableName, 'write')) {
+    return { data: null, error: 'يتطلب التحديث السحابي جلسة مصادقة مفعّلة.' };
+  }
   const { data, error } = await supabase
     .from(tableName)
     .update(recordData)
@@ -169,6 +222,9 @@ export const deleteTableRecord = async (
 ): Promise<{ success: boolean; error: string | null }> => {
   if (!isSupabaseConfigured) {
     return { success: false, error: NOT_CONFIGURED };
+  }
+  if (!canAccessCloudTable(tableName, 'write')) {
+    return { success: false, error: 'يتطلب الحذف السحابي جلسة مصادقة مفعّلة.' };
   }
   const { error } = await supabase.from(tableName).delete().eq('id', id);
   if (error) {

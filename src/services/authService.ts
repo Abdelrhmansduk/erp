@@ -1,4 +1,15 @@
-import { supabase, isSupabaseConfigured, supabaseConfigError } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+  supabaseConfigError,
+  clearStaleSupabaseAuthStorage,
+} from './supabaseClient';
+import { queryClient } from '../lib/queryClient';
+import { erpIndexedStorage } from './storage/erpIndexedStorage';
+import { multiTierCacheEngine } from './edgePerformanceAndDatabaseEngine';
 import {
   isFirebaseConfigured,
   signInWithGoogleFirebase,
@@ -31,7 +42,11 @@ import {
 } from '../config/kasEmployeePasswordHashes';
 import { SIDEBAR_MENU } from '../data/sidebarMenu';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
-import { ensureSupabaseSession } from './supabaseSessionBridge';
+import {
+  ensureSupabaseSession,
+  ensureSupabaseSessionFromGoogleToken,
+  syncServerGoogleBinding,
+} from './supabaseSessionBridge';
 import {
   resolveUserVisibilityAccess,
   isVisibilityControllerUser,
@@ -40,9 +55,11 @@ import {
 import {
   EXECUTIVE_ANALYTICS_VIEWERS,
   EXECUTIVE_ANALYTICS_TABS,
+  EXECUTIVE_INTERVIEW_EXCLUSIVE_TABS,
   KAS_COMPANY_EXECUTIVE_VIEWERS,
   KHALID_ALLOWED_ANALYTICS_TABS,
   canExecutiveAccessKasCompany,
+  canAccessExecutiveInterviews,
   isExecutiveAnalyticsViewerEmail,
   isKhalidAnalyticsOnlyUser,
 } from '../config/executiveAnalyticsAccess';
@@ -187,6 +204,9 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'hr-expenses',
       'hr-cards-rollover',
       'hr-arrears-b2b',
+      'employee-housing',
+      'hr-employee-housing',
+      'staff-housing',
       'corporate-mail',
       'unified-communication',
       'profile',
@@ -357,6 +377,9 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'employees',
       'employee-list',
       'add-employee',
+      'employee-housing',
+      'hr-employee-housing',
+      'staff-housing',
       'maids-hr',
       'payroll',
       'payrolls',
@@ -420,6 +443,8 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
     descriptionAr: 'سجل العملاء، بوابة المستفيدين، معالجة الشكاوى والتعويضات، والتواصل المؤسسي.',
     allowedSections: ['crm-section', 'operations-section', 'complaints-group', 'messages-section'],
     allowedTabs: [
+      'kas-car-showroom',
+      'kas-imal',
       'kas-commercial',
       'crm-marketing-hub',
       'marketing-campaigns',
@@ -870,12 +895,91 @@ export function getCustomStaffDirectory(): StaffDirectoryEntry[] {
   return [];
 }
 
+/**
+ * Executes ensureSupabaseSession with a bounded timeout and classifies explicit auth rejections
+ * separately from transient network timeouts or offline/test execution.
+ */
+async function establishSupabaseSessionSafely(
+  email: string,
+  password: string,
+  linkedGoogleEmail?: string,
+  timeoutMs = 7000
+): Promise<{ ok: boolean; timedOut: boolean; rejected: boolean; error?: string }> {
+  if (!isSupabaseConfigured || import.meta.env?.MODE === 'test') {
+    if (import.meta.env?.MODE === 'test') {
+      void ensureSupabaseSession(email, password, linkedGoogleEmail);
+    }
+    return { ok: false, timedOut: false, rejected: false, error: 'Supabase not configured' };
+  }
+
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const outcome = await Promise.race([
+      ensureSupabaseSession(email, password, linkedGoogleEmail)
+        .then((res) => ({ kind: 'result' as const, res }))
+        .catch((err: unknown) => ({
+          kind: 'result' as const,
+          res: {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Supabase session bridge error',
+          },
+        })),
+      new Promise<{ kind: 'timeout' }>((resolve) => {
+        timerId = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+      }),
+    ]);
+
+    if (outcome.kind === 'timeout') {
+      console.warn('[auth] ensureSupabaseSession timed out; falling back to verified local session without cloud JWT.');
+      return { ok: false, timedOut: true, rejected: false, error: 'Session bridge timeout' };
+    }
+
+    if (outcome.res.ok) {
+      return { ok: true, timedOut: false, rejected: false };
+    }
+
+    const errMsg = outcome.res.error || 'Unknown session bridge failure';
+    if (errMsg === 'Supabase not configured') {
+      return { ok: false, timedOut: false, rejected: false, error: errMsg };
+    }
+
+    const isExplicitRejection =
+      /(401|403|invalid|unauthorized|forbidden|reject|disabled|banned|suspended|رفض|غير صحيح|معطل)/i.test(
+        errMsg
+      );
+    if (!isExplicitRejection) {
+      console.warn('[auth] ensureSupabaseSession unavailable; continuing with verified local session:', errMsg);
+    }
+    return {
+      ok: false,
+      timedOut: false,
+      rejected: isExplicitRejection,
+      error: errMsg,
+    };
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
 export function getFullStaffDirectory(): StaffDirectoryEntry[] {
+  const excludedUsernames = new Set(['o.saeed', 'o.saeed.hospitality', 'mustafa.marketing']);
   const custom = getCustomStaffDirectory()
-    .filter((c) => c?.email && !getExcludedEmailReason(c.email))
-    .map((c) => {
-      const official = findAllowedKasEmployee(c.email);
-      if (!official) return c;
+    .map((c): StaffDirectoryEntry | null => {
+      if (!c?.email) return null;
+      const cleanEmail = c.email.trim().toLowerCase();
+      const cleanUsername = (c.username || '').trim().toLowerCase();
+      if (
+        !cleanEmail.endsWith('@kas.sa') ||
+        excludedUsernames.has(cleanUsername) ||
+        getExcludedEmailReason(cleanEmail) ||
+        (cleanUsername && getExcludedEmailReason(`${cleanUsername}@kas.sa`))
+      ) {
+        return null;
+      }
+      const official = findAllowedKasEmployee(cleanEmail);
+      if (!official) return null;
       // Enforce authoritative RBAC scope & updated official job title for @kas.sa accounts even if localStorage was modified
       return {
         ...c,
@@ -894,11 +998,19 @@ export function getFullStaffDirectory(): StaffDirectoryEntry[] {
         suffixCode: official.suffixCode,
         branch: official.branch,
       };
-    });
+    })
+    .filter((c): c is StaffDirectoryEntry => Boolean(c));
   const seenEmails = new Set(custom.map((c) => c.email.toLowerCase()));
   return [
     ...custom,
-    ...CORPORATE_STAFF_DIRECTORY.filter((d) => !seenEmails.has(d.email.toLowerCase())),
+    ...CORPORATE_STAFF_DIRECTORY.filter(
+      (d) =>
+        d.email.toLowerCase().endsWith('@kas.sa') &&
+        !excludedUsernames.has((d.username || '').trim().toLowerCase()) &&
+        !getExcludedEmailReason(d.email) &&
+        Boolean(findAllowedKasEmployee(d.email)) &&
+        !seenEmails.has(d.email.toLowerCase())
+    ),
   ];
 }
 
@@ -1132,7 +1244,7 @@ export function resolveDepartmentAndCompany(
     clean.startsWith('smacc') ||
     roleStr.includes('محاسب') ||
     roleStr.includes('مالي') ||
-    roleStr.includes('سماك')
+    roleStr.includes('النظام المالي')
   ) {
     departmentId = 'finance';
   } else if (
@@ -1366,6 +1478,7 @@ export const authService = {
     window.dispatchEvent(
       new CustomEvent('alsulaim-google-binding-updated', { detail: { binding: newBinding } })
     );
+    void syncServerGoogleBinding(cleanGoogle);
 
     return { data: newBinding, error: null };
   },
@@ -1431,6 +1544,11 @@ export const authService = {
       return true;
     }
 
+    // Strict isolation gate for Executive Interviews (Khalid, Nasser, Hani, System Dev ONLY — strictly hidden from HR and all other depts)
+    if (EXECUTIVE_INTERVIEW_EXCLUSIVE_TABS.has(tabHref)) {
+      return canAccessExecutiveInterviews(profile.email);
+    }
+
     // Chairman Khalid (`khalid@kas.sa`) strictly sees ONLY Analytics, KPIs, Monitoring & Reports
     // across all departments and employees — hiding all operational data-entry & admin setup screens.
     if (isKhalidAnalyticsOnlyUser(profile.email)) {
@@ -1469,6 +1587,8 @@ export const authService = {
       'kas-portal',
       'kas-standalone',
       'kas-company',
+      'kas-car-showroom',
+      'kas-imal',
       'kas-commercial',
       'kas-exact-sheets',
       'kas-replica-tables',
@@ -1488,35 +1608,18 @@ export const authService = {
       'kas-cloud-suite',
     ]);
 
-    // Strict KAS Company & Reports Isolation:
+    // Strict KAS Company & Reports Isolation (evaluated BEFORE ALSULAIM_MODULE_VISIBILITY_V1 & allowedTabsOverride):
     // Among management/executives, ONLY Eng. Abdulrahman (`a.salif.dev@kas.sa`) and Chairman Khalid (`khalid@kas.sa`)
     // (plus actual `KAS` company staff) may access KAS screens or KAS analytics; hidden from other management members.
-    if (KAS_TRADE_EXCLUSIVE_TABS.has(tabHref) && !this.canAccessKasCompanyOrReports(profile)) {
+    if (
+      KAS_TRADE_EXCLUSIVE_TABS.has(tabHref) &&
+      (!this.canAccessKasCompanyOrReports(profile) ||
+        (effectiveCompany !== 'KAS' && !this.isAdmin(profile) && !isVisibilityControllerUser(profile)))
+    ) {
       return false;
     }
 
-    // Check granular Department & Per-Employee Visibility Engine (controlled by Eng. Abdulrahman):
-    // 1) Explicit blocks (e.g., hiding Finance & Gov Hub from HR, or hiding any module from a specific employee) take priority!
-    // 2) Explicit grants (`grantedHrefs`) allow Abdulrahman to unlock ANY department/screen for ANY individual employee!
-    const canonicalHref =
-      tabHref === 'government-hub' || tabHref === 'gov-integration-hub' ? 'gov-integrations' : tabHref;
-    const vis = resolveUserVisibilityAccess(SIDEBAR_MENU, {
-      ...profile,
-      company_id: effectiveCompany || profile.company_id,
-      department_id: effectiveDept || profile.department_id,
-    });
-    if (vis.blockedHrefs.has(tabHref) || vis.blockedHrefs.has(canonicalHref)) {
-      return false;
-    }
-    if (vis.grantedHrefs.has(tabHref) || vis.grantedHrefs.has(canonicalHref)) {
-      return true;
-    }
-
-    if (this.isAdmin(profile) || effectiveDept === 'executive') {
-      return true;
-    }
-
-    // Two-Way Strict Company System Separation:
+    // Two-Way Strict Company System Separation (cannot be bypassed by ALSULAIM_MODULE_VISIBILITY_V1 grantedHrefs or allowedTabsOverride):
     // "شركة كاس شركة خاصة بالتجارة نظامها منفصل ليس له علاقة بالاستقدام"
     // 1) KAS Trade Company (`effectiveCompany === 'KAS'`) has ZERO access to any Recruitment, Musaned,
     //    Ingaz, Foreign Agencies, ATS CVs, Domestic Rental, Shelter, or Recruitment CRM screen.
@@ -1532,6 +1635,15 @@ export const authService = {
       ...CORPORATE_DEPARTMENTS.rental.allowedTabs.filter((t) => !SHARED_COMMS_AND_UTILITY_TABS.has(t)),
       ...CORPORATE_DEPARTMENTS.ats.allowedTabs.filter((t) => !SHARED_COMMS_AND_UTILITY_TABS.has(t)),
       ...CORPORATE_DEPARTMENTS.shelter.allowedTabs.filter((t) => !SHARED_COMMS_AND_UTILITY_TABS.has(t)),
+      'foreign-agency-portal',
+      'agency-portal',
+      'agent-portal',
+      'recruitment',
+      'shelter',
+      'domestic-workers',
+      'housemaid-shelter',
+      'external-agencies',
+      'worker-contracts',
       'musaned-escrow',
       'suppliers-agents',
       'agent-accounts',
@@ -1568,23 +1680,68 @@ export const authService = {
       'kas-cloud-suite',
     ]);
 
+    // KAS Trade Company employees (`company_id === 'KAS'`) can NEVER access Recruitment/Shelter/Musaned/External Agency screens
+    // and non-warehouse KAS staff can NEVER bypass `kas-warehouse` / competitions boundaries via visibility grants.
+    if (effectiveCompany === 'KAS' && !this.isAdmin(profile)) {
+      if (RECRUITMENT_AND_SHELTER_ONLY_TABS.has(tabHref)) {
+        return false;
+      }
+      // Exclusive KAS Enterprise WMS (`kas-warehouse` / `kas-wms` / `warehouse-wms`):
+      // Strictly restricted to Hatem Salman and Firas Al-Hassan (plus Executive/Admin)
+      if (tabHref === 'kas-warehouse' || tabHref === 'kas-wms' || tabHref === 'warehouse-wms') {
+        return Boolean(effectiveOverride && effectiveOverride.includes('kas-warehouse'));
+      }
+      // Within KAS Company: `.imal` / `.showroom` sales staff cannot bypass into KAS Competitions via visibility grants
+      if (
+        KAS_COMPETITIONS_ONLY_TABS.has(tabHref) &&
+        effectiveDept !== 'tenders' &&
+        effectiveDept !== 'finance' &&
+        !(effectiveOverride && effectiveOverride.includes(tabHref))
+      ) {
+        return false;
+      }
+      // Strict mutual separation between Car Showroom (`.showroom`) and Al-Imal (`.imal`) inside KAS
+      const lowerKasEmail = (officialKas?.email || profile.email || '').trim().toLowerCase();
+      const effectiveSuffix = (officialKas?.suffixCode || '').trim().toLowerCase();
+      const isShowroomStaff = effectiveSuffix === 'showroom' || lowerKasEmail.includes('.showroom@');
+      const isImalStaff = effectiveSuffix === 'imal' || lowerKasEmail.includes('.imal@');
+      if (isShowroomStaff && tabHref === 'kas-imal') {
+        return false;
+      }
+      if (isImalStaff && tabHref === 'kas-car-showroom') {
+        return false;
+      }
+    }
+
+    // Check granular Department & Per-Employee Visibility Engine (controlled by Eng. Abdulrahman):
+    // 1) Explicit blocks (e.g., hiding Finance & Gov Hub from HR, or hiding any module from a specific employee) take priority!
+    // 2) Explicit grants (`grantedHrefs`) allow Abdulrahman to unlock permitted screens after strict company/agency/warehouse gates pass!
+    const canonicalHref =
+      tabHref === 'government-hub' || tabHref === 'gov-integration-hub' ? 'gov-integrations' : tabHref;
+    const vis = resolveUserVisibilityAccess(SIDEBAR_MENU, {
+      ...profile,
+      company_id: effectiveCompany || profile.company_id,
+      department_id: effectiveDept || profile.department_id,
+    });
+    if (vis.blockedHrefs.has(tabHref) || vis.blockedHrefs.has(canonicalHref)) {
+      return false;
+    }
+    if (vis.grantedHrefs.has(tabHref) || vis.grantedHrefs.has(canonicalHref)) {
+      return true;
+    }
+
+    if (this.isAdmin(profile) || effectiveDept === 'executive') {
+      return true;
+    }
+
     // Non-KAS employees (Recruitment / Shelter / Group Marketing) can NEVER access KAS Trade portals
     if (KAS_TRADE_EXCLUSIVE_TABS.has(tabHref) && effectiveCompany !== 'KAS') {
       return false;
     }
 
-    // KAS Trade Company employees (`company_id === 'KAS'`) can NEVER access Recruitment/Shelter/Musaned screens
+    // Allow all authorized KAS employees (Ahmed Al-Bashir, Hatem Salman, Mohammed Ismail, Firas Al-Hassan,
+    // Galal, Karim, and KAS Accountants) to work in `kas-exact-sheets` / `kas-replica-tables`
     if (effectiveCompany === 'KAS') {
-      if (RECRUITMENT_AND_SHELTER_ONLY_TABS.has(tabHref)) {
-        return false;
-      }
-      // Exclusive KAS Enterprise WMS (`kas-warehouse` / `kas-wms` / `warehouse-wms`):
-      // Strictly restricted to Hatem Salman and Firas Al-Hassan (plus Executive/Admin above)
-      if (tabHref === 'kas-warehouse' || tabHref === 'kas-wms' || tabHref === 'warehouse-wms') {
-        return Boolean(effectiveOverride && effectiveOverride.includes('kas-warehouse'));
-      }
-      // Allow all authorized KAS employees (Ahmed Al-Bashir, Hatem Salman, Mohammed Ismail, Firas Al-Hassan,
-      // Galal, Karim, and KAS Accountants) to work in `kas-exact-sheets` / `kas-replica-tables`
       if (tabHref === 'kas-exact-sheets' || tabHref === 'kas-replica-tables') {
         if (effectiveOverride && effectiveOverride.length > 0) {
           return (
@@ -1603,8 +1760,18 @@ export const authService = {
         }
         return effectiveDept === 'tenders' || effectiveDept === 'finance';
       }
-      // KAS Trade Accountants (`finance` on KAS) can also view `kas-commercial` commercial deals
-      if (tabHref === 'kas-commercial' && effectiveDept === 'finance') {
+      // KAS Trade Accountants (`finance` on KAS): `.imal` accountant sees `kas-imal` only; general `.trade` accountant sees both `kas-car-showroom` and `kas-imal`
+      if (
+        (tabHref === 'kas-car-showroom' || tabHref === 'kas-imal' || tabHref === 'kas-commercial') &&
+        effectiveDept === 'finance'
+      ) {
+        const lowerFinEmail = (officialKas?.email || profile.email || '').trim().toLowerCase();
+        if (lowerFinEmail.includes('.imal@') && tabHref === 'kas-car-showroom') {
+          return false;
+        }
+        if (lowerFinEmail.includes('.showroom@') && tabHref === 'kas-imal') {
+          return false;
+        }
         return true;
       }
     }
@@ -1831,9 +1998,21 @@ export const authService = {
     // 1. Cryptographically verify the employee's strong password against the salted SHA-256 digest
     const isStrongPasswordValid = verifyKasEmployeePassword(email, password);
     if (isStrongPasswordValid) {
-      // Establish a real Supabase JWT in the background so RLS-protected data
-      // (inventory, etc.) can be read/written. Never blocks the login UX.
-      void ensureSupabaseSession(email, password);
+      // Establish a real Supabase JWT before mounting workspace so RLS-protected data
+      // (HR interviews, custodies, documents, inventory, etc.) reads & writes immediately across devices.
+      const linkedGoogle = getLinkedGoogleAccountForKasEmail(email)?.googleEmail;
+      const sessionOutcome = await establishSupabaseSessionSafely(email, password, linkedGoogle);
+      if (sessionOutcome.rejected) {
+        recordFailedAttempt(email);
+        return {
+          data: null,
+          error: {
+            message: sessionOutcome.error || 'رفض أمني: تعذر توثيق جلسة المصادقة السحابية مع الخادم.',
+          },
+          mfa: 'none',
+        };
+      }
+      clearFailedAttempts(email);
       return this.signInWithDirectoryOrAutoRoute(
         cleanId,
         email,
@@ -1844,7 +2023,28 @@ export const authService = {
       );
     }
 
-    // 2. When Supabase Auth is configured in production, allow server-side password check as secondary authority
+    // 2. Cross-device password update fallback: verify against server GoTrue if employee updated password on another device
+    if (isSupabaseConfigured && import.meta.env?.MODE !== 'test' && findAllowedKasEmployee(email)) {
+      const bridgeRes = await ensureSupabaseSession(email, password);
+      if (bridgeRes.ok) {
+        clearFailedAttempts(email);
+        try {
+          saveCustomEmployeePassword(email, password);
+        } catch {
+          // ignore
+        }
+        return this.signInWithDirectoryOrAutoRoute(
+          cleanId,
+          email,
+          _targetCompanyId,
+          undefined,
+          undefined,
+          'strong_password'
+        );
+      }
+    }
+
+    // 3. When Supabase Auth is configured in production, allow server-side password check as secondary authority
     if (!DEMO_AUTH_ENABLED && isSupabaseConfigured) {
       const supaRes = await this.signInWithSupabasePassword(email, password);
       if (supaRes.data && !supaRes.error) {
@@ -2214,8 +2414,20 @@ export const authService = {
     if (!clean) {
       return { data: null, error: { message: 'يرجى إدخال البريد الإلكتروني للمتابعة.' } };
     }
+    const rawThrottleKey = clean.toLowerCase();
+    const rawThrottle = checkThrottle(rawThrottleKey);
+    if (rawThrottle.blocked) {
+      return {
+        data: null,
+        error: {
+          message: `تم إيقاف المحاولة مؤقتاً بسبب محاولات فاشلة متعددة. حاول بعد ${rawThrottle.remainingSeconds} ثانية.`,
+        },
+      };
+    }
+
     const allowCheck = validateAllowedCorporateEmail(clean);
     if (!allowCheck.allowed) {
+      recordFailedAttempt(rawThrottleKey);
       return {
         data: null,
         error: {
@@ -2226,6 +2438,16 @@ export const authService = {
       };
     }
     const email = this.resolveEmail(clean);
+    const throttle = checkThrottle(email);
+    if (throttle.blocked) {
+      return {
+        data: null,
+        error: {
+          message: `تم إيقاف المحاولة مؤقتاً بسبب محاولات فاشلة متعددة. حاول بعد ${throttle.remainingSeconds} ثانية.`,
+        },
+      };
+    }
+
     if (!password?.trim() || !verifyKasEmployeePassword(email, password)) {
       recordFailedAttempt(email);
       return {
@@ -2236,6 +2458,21 @@ export const authService = {
         },
       };
     }
+
+    const linkedGoogle = getLinkedGoogleAccountForKasEmail(email)?.googleEmail;
+    const sessionOutcome = await establishSupabaseSessionSafely(email, password, linkedGoogle);
+    if (sessionOutcome.rejected) {
+      recordFailedAttempt(email);
+      return {
+        data: null,
+        error: {
+          message: sessionOutcome.error || 'رفض أمني: تعذر توثيق جلسة المصادقة السحابية مع الخادم.',
+        },
+      };
+    }
+
+    clearFailedAttempts(rawThrottleKey);
+    clearFailedAttempts(email);
     const res = this.signInWithDirectoryOrAutoRoute(
       clean,
       email,
@@ -2244,7 +2481,7 @@ export const authService = {
       undefined,
       'strong_password'
     );
-    return { data: res.data, error: null };
+    return { data: res.data, error: res.error };
   },
 
   async getMfaRequirement(): Promise<MfaRequirement> {
@@ -2302,43 +2539,12 @@ export const authService = {
   },
 
   async getUserProfile(userId: string): Promise<{ data: UserProfile | null; error: any }> {
-    if (!isSupabaseConfigured) return { data: null, error: notConfiguredError() };
+    if (!isSupabaseConfigured || isDummySupabase || isSupabaseCircuitOpen() || !hasActiveSupabaseAuthSession()) {
+      return { data: null, error: null };
+    }
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId || '');
     if (!isUuid) {
       return { data: null, error: null };
-    }
-    if (!(globalThis as any).__KAS_USERS_TABLE_MISSING__) {
-      try {
-        const { data: userRow, error: userErr } = await supabase
-          .from('users')
-          .select('id, email, full_name, role, avatar_url, phone')
-          .eq('id', userId)
-          .maybeSingle();
-        if (userErr) {
-          (globalThis as any).__KAS_USERS_TABLE_MISSING__ = true;
-        } else if (userRow) {
-          const resolved = resolveDepartmentAndCompany(userRow.email || '', userRow.role);
-          const mapped: UserProfile = {
-            id: userRow.id,
-            username: (userRow.email || '').split('@')[0] || userRow.id,
-            full_name: userRow.full_name || userRow.email || 'موظف معتمد',
-            email: userRow.email || '',
-            role: userRow.role || resolved.departmentDef.nameAr,
-            branch: 'المقر الرئيسي - الرياض',
-            avatar_url: userRow.avatar_url || undefined,
-            company_id: resolved.companyId,
-            department_id: resolved.departmentId,
-            department_name_ar: resolved.departmentDef.nameAr,
-            default_tab: resolved.departmentDef.defaultTab,
-            default_tab_title: resolved.departmentDef.defaultTabTitle,
-            status: 'نشط',
-            created_at: new Date().toISOString(),
-          };
-          return { data: mapped, error: null };
-        }
-      } catch {
-        (globalThis as any).__KAS_USERS_TABLE_MISSING__ = true;
-      }
     }
     if (!(globalThis as any).__KAS_SYSTEM_USERS_TABLE_MISSING__) {
       try {
@@ -2369,6 +2575,10 @@ export const authService = {
     cacheGoogleProfile(null);
     setLockedSessionCompany(null);
     setLockedSessionDepartment(null);
+    clearStaleSupabaseAuthStorage(false);
+    queryClient.clear();
+    erpIndexedStorage.resetSessionRuntimeCaches();
+    multiTierCacheEngine.invalidateAll();
     await signOutFirebase();
     window.dispatchEvent(new CustomEvent('alsulaim-auth-updated', { detail: { profile: null } }));
     if (!isSupabaseConfigured) return { error: null };
@@ -2513,7 +2723,41 @@ export const authService = {
         return { data: null, error: { message: excluded } };
       }
 
-      const binding = findBindingByGoogleEmail(cleanGoogle);
+      let binding = findBindingByGoogleEmail(cleanGoogle);
+      if (!binding && isSupabaseConfigured && idToken) {
+        // Cross-device Google Sign-In: check if employee bound this Google account on another device
+        const serverLookup = await ensureSupabaseSessionFromGoogleToken('', idToken);
+        if (serverLookup.ok && serverLookup.email) {
+          const matchedEmp = findAllowedKasEmployee(serverLookup.email);
+          if (matchedEmp) {
+            binding = {
+              kasEmail: matchedEmp.email,
+              googleEmail: cleanGoogle,
+              employeeId: matchedEmp.id,
+              employeeNameAr: matchedEmp.nameAr,
+              roleAr: matchedEmp.titleAr,
+              companyId: matchedEmp.company_id,
+              departmentId: matchedEmp.department_id,
+              googleDisplayName: displayNameHint || matchedEmp.nameAr,
+              googlePhotoUrl: photoHint,
+              approvedAt: new Date().toISOString(),
+            };
+            try {
+              const others = getApprovedGoogleBindings().filter(
+                (b) =>
+                  b.kasEmail.toLowerCase() !== matchedEmp.email.toLowerCase() &&
+                  b.googleEmail.toLowerCase() !== cleanGoogle
+              );
+              localStorage.setItem(
+                APPROVED_GOOGLE_BINDINGS_KEY,
+                encryptStoragePayload(JSON.stringify([binding, ...others]))
+              );
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
       if (!binding) {
         cacheGoogleProfile(null);
         return {
@@ -2538,12 +2782,12 @@ export const authService = {
 
       if (isSupabaseConfigured && idToken) {
         try {
-          await supabase.auth.signInWithIdToken({
-            provider: 'google',
-            token: idToken,
-          });
+          await Promise.race([
+            ensureSupabaseSessionFromGoogleToken(officialKas.email, idToken),
+            new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+          ]);
         } catch (e) {
-          console.warn('[Hybrid Auth] Supabase ID token bridge skipped:', e);
+          console.warn('[Hybrid Auth] Supabase Google token bridge skipped:', e);
         }
       }
 

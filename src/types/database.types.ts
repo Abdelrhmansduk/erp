@@ -260,6 +260,180 @@ export type Database = {
         };
         Relationships: [];
       };
+      ai_call_cv_matches: {
+        Row: {
+          id: string;
+          company_id: string;
+          call_id: string;
+          cv_id: string;
+          cv_code: string | null;
+          match_score: number;
+          rank: number;
+          relaxed_filters: string[];
+          sent_via_whatsapp: boolean;
+          soft_held: boolean;
+          converted_order_id: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id: string;
+          company_id?: string;
+          call_id: string;
+          cv_id: string;
+          cv_code?: string | null;
+          match_score?: number;
+          rank?: number;
+          relaxed_filters?: string[];
+          sent_via_whatsapp?: boolean;
+          soft_held?: boolean;
+          converted_order_id?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          company_id?: string;
+          call_id?: string;
+          cv_id?: string;
+          cv_code?: string | null;
+          match_score?: number;
+          rank?: number;
+          relaxed_filters?: string[];
+          sent_via_whatsapp?: boolean;
+          soft_held?: boolean;
+          converted_order_id?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      ai_cv_waitlist: {
+        Row: {
+          id: string;
+          company_id: string;
+          lead_id: string | null;
+          phone_masked: string;
+          phone_hash: string | null;
+          requirements: Json;
+          status: string;
+          created_at: string;
+        };
+        Insert: {
+          id: string;
+          company_id?: string;
+          lead_id?: string | null;
+          phone_masked: string;
+          phone_hash?: string | null;
+          requirements?: Json;
+          status?: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          company_id?: string;
+          lead_id?: string | null;
+          phone_masked?: string;
+          phone_hash?: string | null;
+          requirements?: Json;
+          status?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      ai_voice_calls: {
+        Row: {
+          id: string;
+          company_id: string;
+          direction: string;
+          caller_phone_masked: string;
+          caller_phone_hash: string;
+          client_id: string | null;
+          lead_id: string | null;
+          persona: string;
+          started_at: string;
+          ended_at: string | null;
+          duration_sec: number;
+          outcome: string;
+          sentiment_score: number | null;
+          extracted_requirements: Json;
+          transcript_ar: string;
+          ai_summary: string;
+          transferred_to_email: string | null;
+          disclosure_played: boolean;
+          cost_sar: number;
+          created_at: string;
+        };
+        Insert: {
+          id: string;
+          company_id?: string;
+          direction?: string;
+          caller_phone_masked: string;
+          caller_phone_hash: string;
+          client_id?: string | null;
+          lead_id?: string | null;
+          persona?: string;
+          started_at?: string;
+          ended_at?: string | null;
+          duration_sec?: number;
+          outcome?: string;
+          sentiment_score?: number | null;
+          extracted_requirements?: Json;
+          transcript_ar?: string;
+          ai_summary?: string;
+          transferred_to_email?: string | null;
+          disclosure_played?: boolean;
+          cost_sar?: number;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          company_id?: string;
+          direction?: string;
+          caller_phone_masked?: string;
+          caller_phone_hash?: string;
+          client_id?: string | null;
+          lead_id?: string | null;
+          persona?: string;
+          started_at?: string;
+          ended_at?: string | null;
+          duration_sec?: number;
+          outcome?: string;
+          sentiment_score?: number | null;
+          extracted_requirements?: Json;
+          transcript_ar?: string;
+          ai_summary?: string;
+          transferred_to_email?: string | null;
+          disclosure_played?: boolean;
+          cost_sar?: number;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      ai_voice_dnc_list: {
+        Row: {
+          id: string;
+          company_id: string;
+          phone_hash: string;
+          reason: string | null;
+          source: string;
+          created_at: string;
+        };
+        Insert: {
+          id: string;
+          company_id?: string;
+          phone_hash: string;
+          reason?: string | null;
+          source?: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          company_id?: string;
+          phone_hash?: string;
+          reason?: string | null;
+          source?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
       ats_candidates: {
         Row: {
           id: string;
@@ -14799,6 +14973,151 @@ export type Database = {
           xml_hash?: string | null;
           contract_ref?: string | null;
         };
+        Relationships: [];
+      };
+      hr_housing_properties: {
+        Row: {
+          id: string;
+          company_id: string;
+          property_code: string;
+          name_ar: string;
+          city: string;
+          district: string | null;
+          branch_name: string | null;
+          ownership_type: string;
+          ejar_contract_no: string | null;
+          landlord_name: string | null;
+          landlord_phone: string | null;
+          lease_start_date: string | null;
+          lease_end_date: string | null;
+          annual_rent: number;
+          payment_cycle: string;
+          cost_center_code: string | null;
+          electricity_meter: string | null;
+          water_meter: string | null;
+          total_capacity: number;
+          is_same_building_as_office: boolean;
+          accounting_mode: string;
+          status: string;
+          notes: string | null;
+          payload: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Partial<Database['public']['Tables']['hr_housing_properties']['Row']> & { id?: string };
+        Update: Partial<Database['public']['Tables']['hr_housing_properties']['Row']>;
+        Relationships: [];
+      };
+      hr_housing_rooms: {
+        Row: {
+          id: string;
+          company_id: string;
+          property_id: string;
+          unit_code: string;
+          floor_label: string | null;
+          room_number: string;
+          room_type: string;
+          gender_scope: string;
+          bed_capacity: number;
+          occupied_beds: number;
+          monthly_cost_per_bed: number;
+          amenities: Json;
+          status: string;
+          notes: string | null;
+          payload: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Partial<Database['public']['Tables']['hr_housing_rooms']['Row']> & { id?: string; property_id: string };
+        Update: Partial<Database['public']['Tables']['hr_housing_rooms']['Row']>;
+        Relationships: [];
+      };
+      hr_housing_assignments: {
+        Row: {
+          id: string;
+          company_id: string;
+          property_id: string;
+          room_id: string;
+          employee_id: string;
+          employee_code: string | null;
+          employee_name: string;
+          employee_email: string | null;
+          department: string | null;
+          bed_label: string | null;
+          check_in_date: string;
+          expected_check_out_date: string | null;
+          actual_check_out_date: string | null;
+          allowance_mode: string;
+          monthly_deduction_sar: number;
+          original_housing_allowance_sar: number;
+          key_card_no: string | null;
+          handover_condition: string | null;
+          clearance_status: string;
+          status: string;
+          notes: string | null;
+          payload: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Partial<Database['public']['Tables']['hr_housing_assignments']['Row']> & {
+          id?: string;
+          property_id: string;
+          room_id: string;
+        };
+        Update: Partial<Database['public']['Tables']['hr_housing_assignments']['Row']>;
+        Relationships: [];
+      };
+      hr_housing_maintenance_tickets: {
+        Row: {
+          id: string;
+          company_id: string;
+          property_id: string;
+          room_id: string | null;
+          ticket_no: string;
+          reported_by_employee_id: string | null;
+          reported_by_name: string;
+          category: string;
+          priority: string;
+          title_ar: string;
+          description_ar: string | null;
+          assigned_vendor: string | null;
+          estimated_cost_sar: number;
+          actual_cost_sar: number;
+          status: string;
+          resolved_at: string | null;
+          payload: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Partial<Database['public']['Tables']['hr_housing_maintenance_tickets']['Row']> & {
+          id?: string;
+          property_id: string;
+        };
+        Update: Partial<Database['public']['Tables']['hr_housing_maintenance_tickets']['Row']>;
+        Relationships: [];
+      };
+      hr_housing_utility_and_safety_logs: {
+        Row: {
+          id: string;
+          company_id: string;
+          property_id: string;
+          record_type: string;
+          reference_no: string | null;
+          billing_month: string | null;
+          amount_sar: number;
+          inspector_or_host: string | null;
+          result_status: string;
+          due_date: string | null;
+          notes: string | null;
+          payload: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Partial<Database['public']['Tables']['hr_housing_utility_and_safety_logs']['Row']> & {
+          id?: string;
+          property_id: string;
+        };
+        Update: Partial<Database['public']['Tables']['hr_housing_utility_and_safety_logs']['Row']>;
         Relationships: [];
       };
     };

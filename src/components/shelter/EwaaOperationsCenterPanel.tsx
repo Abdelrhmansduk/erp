@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   EWAA_BELONGING_KINDS,
   EWAA_BELONGING_CUSTODY,
@@ -8,9 +8,20 @@ import {
   EWAA_WORKFLOW_STATES,
   EWAA_WORKFLOW_ROUTES,
   EwaaWorkflowStateKey,
+  computeHousingOperationalDistribution,
+  reconcileWageClaimPayments,
 } from '../../services/ewaaHousingEngine';
 import { shelterTransferStore } from '../../services/shelterTransferStore';
+import { authService } from '../../services/authService';
 import { GroupOfficeId } from '../../types/shelterTransferSuite';
+import {
+  EwaaExtendedModulesHub,
+  type EwaaExtendedTabId,
+} from './EwaaExtendedModulesHub';
+import {
+  appendEwaaAuditLog,
+  subscribeToEwaaBiDirectionalRealtime,
+} from '../../services/ewaaUnifiedSyncService';
 import {
   ShieldAlert,
   CheckCircle2,
@@ -28,15 +39,44 @@ import {
 
 interface EwaaOperationsCenterPanelProps {
   onRefresh?: () => void;
+  officeFilter?: GroupOfficeId | 'ALL';
 }
 
-export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps> = ({ onRefresh }) => {
+type EwaaCenterTabMode =
+  | 'command'
+  | 'workers_contextual'
+  | 'stages_matrix'
+  | 'fact_intake'
+  | 'evidence_and_sla'
+  | 'airport_and_return'
+  | 'claims_and_departure'
+  | 'azhelha'
+  | 'imports_reports_audit';
+
+export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps> = ({
+  onRefresh,
+  officeFilter = 'ALL',
+}) => {
   const [refreshTick, setRefreshTick] = useState(0);
+  const [lastRealtimeSyncTs, setLastRealtimeSyncTs] = useState<string | null>(null);
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>(() => {
-    const list = shelterTransferStore.getWorkers();
-    return list[0]?.id || 'w-101';
+    const list = shelterTransferStore.getWorkers(
+      officeFilter === 'ALL' ? undefined : officeFilter
+    );
+    return list[0]?.id || '';
   });
-  const [activeSubMode, setActiveSubMode] = useState<'command' | 'stages_matrix' | 'fact_intake' | 'claims_and_departure'>('command');
+  const [activeSubMode, setActiveSubMode] = useState<EwaaCenterTabMode>('command');
+
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+
+  useEffect(() => {
+    return subscribeToEwaaBiDirectionalRealtime(({ timestamp }) => {
+      setLastRealtimeSyncTs(timestamp);
+      setRefreshTick((t) => t + 1);
+      onRefreshRef.current?.();
+    });
+  }, []);
   const [activeDistributionFilter, setActiveDistributionFilter] = useState<string>('all');
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -46,7 +86,7 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
   const [passportNo, setPassportNo] = useState('');
   const [officeId, setOfficeId] = useState<GroupOfficeId>('SAF');
   const [sponsorName, setSponsorName] = useState('');
-  const [receivingEmployee, setReceivingEmployee] = useState('مشرف الإيواء المناوب');
+  const [receivingEmployee, setReceivingEmployee] = useState(() => authService.getCurrentUser()?.full_name || '');
 
   const [obsForm, setObsForm] = useState<IntakeObservationInput>({
     source: 'employer',
@@ -87,22 +127,29 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
   );
 
   // Wage Payment & Departure Gate Forms
-  const [claimTotalInput, setClaimTotalInput] = useState('3000');
+  const [claimTotalInput, setClaimTotalInput] = useState('');
+  const [customClaimTotals, setCustomClaimTotals] = useState<Record<string, number>>({});
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<'reported_unverified' | 'verified_with_evidence'>('verified_with_evidence');
   const [paymentEvidenceRef, setPaymentEvidenceRef] = useState('');
   const [departureEvidenceRef, setDepartureEvidenceRef] = useState('');
-  const [departureVerifier, setDepartureVerifier] = useState('مندوب المطار - فهد العتيبي');
+  const [departureVerifier, setDepartureVerifier] = useState(() => authService.getCurrentUser()?.full_name || '');
 
   const workers = useMemo(() => {
     void refreshTick;
-    return shelterTransferStore.getWorkers();
-  }, [refreshTick]);
+    return shelterTransferStore.getWorkers(
+      officeFilter === 'ALL' ? undefined : officeFilter
+    );
+  }, [officeFilter, refreshTick]);
 
   const selectedWorker = useMemo(
     () => workers.find((w) => w.id === selectedWorkerId) || workers[0],
     [workers, selectedWorkerId]
   );
+
+  useEffect(() => {
+    setClaimTotalInput('');
+  }, [selectedWorker?.id]);
 
   const diagnostic = useMemo(() => {
     void refreshTick;
@@ -110,10 +157,35 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
     return shelterTransferStore.getWorkerEwaaDiagnostic(selectedWorker.id);
   }, [selectedWorker, refreshTick]);
 
+  const effectiveWageReconciliation = useMemo(() => {
+    if (!selectedWorker || !diagnostic) return null;
+    const baseTotal = selectedWorker.wageClaimTotal || 0;
+    const customTotal = customClaimTotals[selectedWorker.id] || 0;
+    if (baseTotal > 0 || customTotal <= 0) {
+      return diagnostic.wageReconciliation;
+    }
+    return reconcileWageClaimPayments(
+      customTotal,
+      selectedWorker.wageClaimPayments || []
+    );
+  }, [selectedWorker, diagnostic, customClaimTotals]);
+
   const operationalBoard = useMemo(() => {
     void refreshTick;
-    return shelterTransferStore.getHousingOperationalBoard();
-  }, [refreshTick]);
+    const board = shelterTransferStore.getHousingOperationalBoard();
+    if (!officeFilter || officeFilter === 'ALL') {
+      return board;
+    }
+    const filteredRows = board.rows.filter(
+      (row) => row.worker?.originalOfficeId === officeFilter
+    );
+    const distribution = computeHousingOperationalDistribution(filteredRows);
+    return {
+      rows: filteredRows,
+      operationalCards: distribution.operationalCards,
+      attentionCards: distribution.attentionCards,
+    };
+  }, [officeFilter, refreshTick]);
 
   const filteredBoardRows = useMemo(() => {
     const rows = operationalBoard.rows;
@@ -174,10 +246,10 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
     }
   }, [obsForm, belongings]);
 
-  const triggerReload = () => {
+  const triggerReload = useCallback(() => {
     setRefreshTick((t) => t + 1);
-    if (onRefresh) onRefresh();
-  };
+    onRefreshRef.current?.();
+  }, []);
 
   const handleFactIntakeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,6 +278,15 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
       return;
     }
 
+    void appendEwaaAuditLog({
+      workerId: res.worker.id,
+      workerName: res.worker.fullNameAr,
+      actionType: 'FACT_DRIVEN_INTAKE',
+      actorName: receivingEmployee,
+      summaryAr: `استلام مبني على الوقائع للعاملة (${res.worker.fullNameAr} — ${res.worker.passportNumber}) بالمكتب (${officeId}).`,
+    }).catch((err) => {
+      console.warn('[EwaaOperationsCenterPanel] Failed to append audit log:', err);
+    });
     setSelectedWorkerId(res.worker.id);
     setWorkerName('');
     setPassportNo('');
@@ -224,9 +305,7 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
     if (!selectedWorker) return;
     setFeedbackBanner(null);
     try {
-      if ((selectedWorker.wageClaimTotal || 0) === 0 && Number(claimTotalInput) > 0) {
-        selectedWorker.wageClaimTotal = Number(claimTotalInput);
-      }
+      const enteredClaimTotal = Number(claimTotalInput || 0);
       const rec = shelterTransferStore.recordWageClaimPayment({
         workerId: selectedWorker.id,
         amount: Number(paymentAmount),
@@ -234,15 +313,28 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
         evidenceRef: paymentEvidenceRef,
         recordedBy: receivingEmployee,
       });
+      let summaryText = rec.statusSummaryAr;
+      if ((selectedWorker.wageClaimTotal || 0) === 0 && enteredClaimTotal > 0) {
+        setCustomClaimTotals((prev) => ({
+          ...prev,
+          [selectedWorker.id]: enteredClaimTotal,
+        }));
+        const updatedWorker = shelterTransferStore.getWorkerById(selectedWorker.id);
+        summaryText = reconcileWageClaimPayments(
+          enteredClaimTotal,
+          updatedWorker?.wageClaimPayments || []
+        ).statusSummaryAr;
+      }
+      setClaimTotalInput('');
       setPaymentAmount('');
       setPaymentEvidenceRef('');
       setFeedbackBanner({
         type: 'success',
-        text: rec.statusSummaryAr,
+        text: summaryText,
       });
       triggerReload();
     } catch (err: any) {
-      setFeedbackBanner({ type: 'error', text: err.message });
+      setFeedbackBanner({ type: 'error', text: err?.message || 'تعذر تسجيل دفعة الأجور.' });
     }
   };
 
@@ -269,16 +361,20 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
 
   const handleReconfirmIntent = (intent: 'transfer' | 'final_exit' | 'return_employer') => {
     if (!selectedWorker) return;
-    shelterTransferStore.reconfirmWorkerIntentAfterReturn({
-      workerId: selectedWorker.id,
-      confirmedIntent: intent,
-      actorEmployee: receivingEmployee,
-    });
-    setFeedbackBanner({
-      type: 'success',
-      text: `تم توثيق وتأكيد رغبة العاملة (${selectedWorker.fullNameAr}) المحدثة بنجاح.`,
-    });
-    triggerReload();
+    try {
+      shelterTransferStore.reconfirmWorkerIntentAfterReturn({
+        workerId: selectedWorker.id,
+        confirmedIntent: intent,
+        actorEmployee: receivingEmployee,
+      });
+      setFeedbackBanner({
+        type: 'success',
+        text: `تم توثيق وتأكيد رغبة العاملة (${selectedWorker.fullNameAr}) المحدثة بنجاح.`,
+      });
+      triggerReload();
+    } catch (err: any) {
+      setFeedbackBanner({ type: 'error', text: err?.message || 'تعذر تأكيد رغبة العاملة.' });
+    }
   };
 
   return (
@@ -293,8 +389,19 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
                 <span>محرك قرارات الإيواء المبني على الوقائع والأدلة (Ewaa Engine)</span>
               </span>
               <span className="px-2.5 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[11px] font-semibold text-[#141414]">
-                قاعدة: غير معروف ≠ لا • تجربة 10 أيام (بحد أقصى 3 تجارب) • بوابة إثبات المغادرة
+                مزامنة ثنائية لحظية نشطة (kas-erp.com ⇄ ewaa.kas-erp.com)
+                {lastRealtimeSyncTs
+                  ? ` • آخر تحديث: ${new Date(lastRealtimeSyncTs).toLocaleTimeString('ar-SA')}`
+                  : ''}
               </span>
+              <a
+                href="https://ewaa.kas-erp.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-bold no-underline hover:bg-[#262626]"
+              >
+                فتح بوابة ewaa.kas-erp.com المستقلة ↗
+              </a>
             </div>
             <h3 className="text-base sm:text-lg font-bold text-[#141414] m-0">
               مركز التحكم التشغيلي والوقائع والبدائل الحتمية للسكن ونقل الخدمات
@@ -342,6 +449,61 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
           >
             مطالبات الأجور وبوابة إثبات المغادرة
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubMode('workers_contextual')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubMode === 'workers_contextual'
+                ? 'bg-[#141414] text-[#ffffff]'
+                : 'text-[#707070] hover:text-[#141414]'
+            }`}
+          >
+            سجل العاملات السياقي (4 تبويبات)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubMode('evidence_and_sla')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubMode === 'evidence_and_sla'
+                ? 'bg-[#141414] text-[#ffffff]'
+                : 'text-[#707070] hover:text-[#141414]'
+            }`}
+          >
+            توثيق الإثباتات (3 مراحل) والـ SLA الإشرافي
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubMode('airport_and_return')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubMode === 'airport_and_return'
+                ? 'bg-[#141414] text-[#ffffff]'
+                : 'text-[#707070] hover:text-[#141414]'
+            }`}
+          >
+            بوابة المطار ومحاضر العودة (رحلة جديدة)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubMode('azhelha')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubMode === 'azhelha'
+                ? 'bg-[#141414] text-[#ffffff]'
+                : 'text-[#707070] hover:text-[#141414]'
+            }`}
+          >
+            ما بعد الاستقدام «أزهلها» (90 يوم / 24 شهر)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubMode('imports_reports_audit')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+              activeSubMode === 'imports_reports_audit'
+                ? 'bg-[#141414] text-[#ffffff]'
+                : 'text-[#707070] hover:text-[#141414]'
+            }`}
+          >
+            الاستيراد والتقرير البريدي وسجل التدقيق
+          </button>
         </div>
       </div>
 
@@ -361,6 +523,17 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
           >
             إغلاق
           </button>
+        </div>
+      )}
+
+      {activeSubMode === 'command' && (!selectedWorker || !diagnostic) && (
+        <div className="p-8 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] text-center space-y-2">
+          <div className="text-sm font-bold text-[#141414]">
+            لا توجد ملفات عاملات مسجلة حالياً ضمن نطاق المكتب المحدد
+          </div>
+          <p className="text-xs text-[#707070] m-0">
+            يمكنك اختيار «كل المكاتب» من الأعلى أو تسجيل استلام جديد عبر تبويب «استلام مبني على الوقائع».
+          </p>
         </div>
       )}
 
@@ -611,7 +784,7 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
                         key={st.state_key}
                         type="button"
                         onClick={() => handleTransitionStage(st.state_key)}
-                        className="px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#262626] hover:text-[#141414] border border-[#e0e0e0] text-[11px] font-bold transition-all cursor-pointer"
+                        className="px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#262626] hover:text-[#ffffff] border border-[#e0e0e0] text-[11px] font-bold transition-all cursor-pointer"
                         title={`انقل المرحلة إلى: ${st.label_ar}`}
                       >
                         {idx + 1}. {st.label_ar}
@@ -1237,21 +1410,29 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
                 <span>دفتر مطالبات الأجور ({selectedWorker.fullNameAr})</span>
               </h4>
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white border border-[#e0e0e0]">
-                {diagnostic.wageReconciliation.canCloseClaim ? 'قابلة للإغلاق' : 'مفتوحة — بانتظار دليل سداد'}
+                {(effectiveWageReconciliation || diagnostic.wageReconciliation).canCloseClaim
+                  ? 'قابلة للإغلاق'
+                  : 'مفتوحة — بانتظار دليل سداد'}
               </span>
             </div>
 
             <div className="p-3 rounded-xl bg-white border border-[#e0e0e0] text-xs space-y-1">
               <div>
-                <strong>ملخص المطالبة:</strong> {diagnostic.wageReconciliation.statusSummaryAr}
+                <strong>ملخص المطالبة:</strong>{' '}
+                {(effectiveWageReconciliation || diagnostic.wageReconciliation).statusSummaryAr}
               </div>
               <div className="flex flex-wrap gap-4 pt-1 text-[11px] text-[#707070]">
-                <span>إجمالي المطالبة: ⃁ {diagnostic.wageReconciliation.totalClaimed.toLocaleString()}</span>
-                <span className="text-[#141414] font-bold">
-                  مسدد موثق بدليل: ⃁ {diagnostic.wageReconciliation.verifiedPaid.toLocaleString()}
+                <span>
+                  إجمالي المطالبة: ⃁{' '}
+                  {(effectiveWageReconciliation || diagnostic.wageReconciliation).totalClaimed.toLocaleString()}
                 </span>
                 <span className="text-[#141414] font-bold">
-                  مسجل حسب الإفادة فقط: ⃁ {diagnostic.wageReconciliation.reportedUnverifiedPaid.toLocaleString()}
+                  مسدد موثق بدليل: ⃁{' '}
+                  {(effectiveWageReconciliation || diagnostic.wageReconciliation).verifiedPaid.toLocaleString()}
+                </span>
+                <span className="text-[#141414] font-bold">
+                  مسجل حسب الإفادة فقط: ⃁{' '}
+                  {(effectiveWageReconciliation || diagnostic.wageReconciliation).reportedUnverifiedPaid.toLocaleString()}
                 </span>
               </div>
             </div>
@@ -1369,6 +1550,18 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
             </button>
           </form>
         </div>
+      )}
+
+      {(activeSubMode === 'workers_contextual' ||
+        activeSubMode === 'evidence_and_sla' ||
+        activeSubMode === 'airport_and_return' ||
+        activeSubMode === 'azhelha' ||
+        activeSubMode === 'imports_reports_audit') && (
+        <EwaaExtendedModulesHub
+          activeTab={activeSubMode as EwaaExtendedTabId}
+          officeFilter={officeFilter}
+          onDataMutated={triggerReload}
+        />
       )}
     </div>
   );

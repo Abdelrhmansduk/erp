@@ -9,6 +9,86 @@
  *   4. `POST /api/marketing-sites/lead`       — Captures website form leads straight into `crm_leads`
  */
 
+function isPrivateOrReservedIpHostname(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.arpa') ||
+    host.startsWith('[') ||
+    host.includes(':') ||
+    !host.includes('.')
+  ) {
+    // Reject single-label hosts, decimal/hex integer hosts (e.g. 2130706433, 0x7f000001), and IPv6
+    return true;
+  }
+  if (/^(?:\d+|0x[0-9a-f]+)$/i.test(host)) return true;
+
+  const parts = host.split('.');
+  if (parts.length === 4 && parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/i.test(p))) {
+    // Reject octal/hex dotted-quad notation (e.g. 0177.0.0.1, 0x7f.0.0.1)
+    if (parts.some((p) => /^0x/i.test(p) || (p.length > 1 && p.startsWith('0')))) {
+      return true;
+    }
+    const nums = parts.map((p) => Number(p));
+    if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = nums;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0) ||
+      (a === 192 && b === 168) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      a >= 224
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveAllowedMarketingCorsOrigin(requestOrigin, gatewayOrigin, registeredSiteDomain = '') {
+  const fallback =
+    gatewayOrigin && /^https?:\/\//i.test(gatewayOrigin) ? gatewayOrigin : 'https://kas-erp.com';
+  const reqOrig = String(requestOrigin || '').trim();
+  if (!reqOrig) return fallback;
+  try {
+    const parsed = new URL(reqOrig);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (parsed.protocol === 'https:' &&
+        (host === 'kas-erp.com' ||
+          host.endsWith('.kas-erp.com') ||
+          host.endsWith('.kas-erp.workers.dev'))) ||
+      (/^https?:$/i.test(parsed.protocol) &&
+        (host === 'localhost' || host === '127.0.0.1'))
+    ) {
+      return parsed.origin;
+    }
+    if (registeredSiteDomain && parsed.protocol === 'https:') {
+      const cleanSiteHost = String(registeredSiteDomain)
+        .replace(/^https?:\/\//i, '')
+        .split('/')[0]
+        .toLowerCase()
+        .replace(/:\d+$/, '');
+      if (cleanSiteHost && (host === cleanSiteHost || host === `www.${cleanSiteHost}`)) {
+        return parsed.origin;
+      }
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+
 /** Validates that a target URL is a safe public HTTP(S) origin (blocks SSRF to private/loopback IPs). */
 export function validatePublicWebsiteUrl(rawUrl) {
   let parsed;
@@ -20,22 +100,11 @@ export function validatePublicWebsiteUrl(rawUrl) {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return { ok: false, error: 'يُسمح فقط بروابط HTTP/HTTPS العامة.' };
   }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'رفض أمني (SSRF Guard): لا يُسمح ببيانات الاعتماد داخل الرابط.' };
+  }
   const host = parsed.hostname.toLowerCase();
-  if (
-    !host ||
-    host === 'localhost' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.localhost') ||
-    host === '0.0.0.0' ||
-    host.startsWith('127.') ||
-    host.startsWith('10.') ||
-    host.startsWith('192.168.') ||
-    host.startsWith('169.254.') ||
-    host.startsWith('[') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-    !host.includes('.')
-  ) {
+  if (isPrivateOrReservedIpHostname(host)) {
     return { ok: false, error: 'رفض أمني (SSRF Guard): لا يُسمح بفحص عناوين الشبكة الداخلية أو المحلية.' };
   }
   return { ok: true, url: parsed.toString(), origin: parsed.origin, hostname: host };
@@ -167,20 +236,23 @@ export async function handleMarketingSitesGateway({
   method,
   pathname,
   origin,
+  requestOrigin = '',
   body,
   country,
   supabaseUrl,
   serviceKey,
   assetsFetcher,
 }) {
+  const allowedCorsOrigin = resolveAllowedMarketingCorsOrigin(requestOrigin, origin);
   const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Origin': allowedCorsOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-KAS-Webhook-Secret',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-KAS-Webhook-Secret',
+    Vary: 'Origin',
   };
 
   if (method === 'OPTIONS') {
-    return { status: 204, headers: corsHeaders, rawBody: '' };
+    return { status: 204, headers: corsHeaders, rawBody: null };
   }
 
   // 1. Cookie-free tracker JS
@@ -203,6 +275,14 @@ export async function handleMarketingSitesGateway({
     if (!site || site.enabled_modules?.analytics === false) {
       return { status: 404, headers: corsHeaders, jsonBody: { ok: false, error: 'Unknown or disabled site_key' } };
     }
+    const siteCorsHeaders = {
+      ...corsHeaders,
+      'Access-Control-Allow-Origin': resolveAllowedMarketingCorsOrigin(
+        requestOrigin,
+        origin,
+        site.domain || ''
+      ),
+    };
     const eventType = ['pageview', 'conversion', 'cta_click'].includes(body?.eventType) ? body.eventType : 'pageview';
     const evt = {
       id: `EVT-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
@@ -238,7 +318,7 @@ export async function handleMarketingSitesGateway({
       body: JSON.stringify(patch),
     }).catch(() => {});
 
-    return { status: 200, headers: corsHeaders, jsonBody: { ok: true } };
+    return { status: 200, headers: siteCorsHeaders, jsonBody: { ok: true } };
   }
 
   // 3. Live SSRF-safe SEO Audit
@@ -248,34 +328,64 @@ export async function handleMarketingSitesGateway({
       return { status: 400, headers: corsHeaders, jsonBody: { ok: false, error: check.error } };
     }
     try {
-      const isSelfZone =
-        assetsFetcher &&
-        (check.hostname === 'kas-erp.com' || check.hostname.endsWith('.kas-erp.com'));
-      const doFetch = (targetUrl, opts = {}) =>
-        isSelfZone ? assetsFetcher.fetch(new Request(targetUrl, opts)) : fetch(targetUrl, opts);
+      const doSafeFetch = async (targetInfo, opts = {}) => {
+        let current = targetInfo;
+        for (let hop = 0; hop <= 2; hop += 1) {
+          const isSelfZone =
+            assetsFetcher &&
+            (current.hostname === 'kas-erp.com' || current.hostname.endsWith('.kas-erp.com'));
+          const reqOpts = { ...opts, redirect: 'manual' };
+          const resp = isSelfZone
+            ? await assetsFetcher.fetch(new Request(current.url, reqOpts))
+            : await fetch(current.url, reqOpts);
+
+          if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get('location');
+            if (!loc || hop === 2) {
+              return { resp, finalCheck: current };
+            }
+            const nextUrl = new URL(loc, current.url).toString();
+            const nextCheck = validatePublicWebsiteUrl(nextUrl);
+            if (!nextCheck.ok) {
+              throw new Error(nextCheck.error || 'Redirect blocked by SSRF Guard');
+            }
+            current = nextCheck;
+            continue;
+          }
+          return { resp, finalCheck: current };
+        }
+        throw new Error('Too many redirects');
+      };
 
       const t0 = Date.now();
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 9000);
-      const pageResp = await doFetch(check.url, {
+      const { resp: pageResp, finalCheck } = await doSafeFetch(check, {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; KAS-Marketing-SEO-Auditor/1.0)' },
-        redirect: 'follow',
         signal: ctrl.signal,
       });
       const ttfbMs = Math.max(1, Date.now() - t0);
       const html = (await pageResp.text()).slice(0, 250000);
       clearTimeout(timer);
 
+      const isFinalSelfZone =
+        assetsFetcher &&
+        (finalCheck.hostname === 'kas-erp.com' || finalCheck.hostname.endsWith('.kas-erp.com'));
+      const fetchSidecar = (sidecarUrl) =>
+        isFinalSelfZone
+          ? assetsFetcher.fetch(new Request(sidecarUrl, { method: 'GET', redirect: 'manual' }))
+          : fetch(sidecarUrl, { method: 'GET', redirect: 'manual' });
+
       const [robotsRes, sitemapRes] = await Promise.all([
-        doFetch(`${check.origin}/robots.txt`, { method: 'GET' }).catch(() => null),
-        doFetch(`${check.origin}/sitemap.xml`, { method: 'GET' }).catch(() => null),
+        fetchSidecar(`${finalCheck.origin}/robots.txt`).catch(() => null),
+        fetchSidecar(`${finalCheck.origin}/sitemap.xml`).catch(() => null),
       ]);
       const isNonHtmlAsset = (res) =>
         Boolean(res && res.ok && !(res.headers.get('content-type') || '').includes('text/html'));
 
       const report = analyzeHtmlForSeo({
         html,
-        finalUrl: pageResp.url || check.url,
+        finalUrl: pageResp.url || finalCheck.url,
         httpStatus: pageResp.status,
         ttfbMs,
         hasRobots: isNonHtmlAsset(robotsRes),
@@ -304,6 +414,14 @@ export async function handleMarketingSitesGateway({
     if (!site || site.enabled_modules?.lead_capture === false) {
       return { status: 404, headers: corsHeaders, jsonBody: { ok: false, error: 'Unknown or disabled site_key' } };
     }
+    const leadCorsHeaders = {
+      ...corsHeaders,
+      'Access-Control-Allow-Origin': resolveAllowedMarketingCorsOrigin(
+        requestOrigin,
+        origin,
+        site.domain || ''
+      ),
+    };
     const companyId = site.company_id || 'SAF';
     const nowIso = new Date().toISOString();
     const leadId = `LED-WEB-${Date.now().toString().slice(-6)}`;
@@ -355,7 +473,7 @@ export async function handleMarketingSitesGateway({
       }),
     }).catch(() => {});
 
-    return { status: 200, headers: corsHeaders, jsonBody: { ok: true, leadId, leadNo: leadRow.lead_no } };
+    return { status: 200, headers: leadCorsHeaders, jsonBody: { ok: true, leadId, leadNo: leadRow.lead_no } };
   }
 
   return { status: 404, headers: corsHeaders, jsonBody: { ok: false, error: 'not_found' } };

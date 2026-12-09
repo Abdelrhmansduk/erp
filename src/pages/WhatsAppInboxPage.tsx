@@ -8,7 +8,13 @@ import { realErpDataStore } from '../services/realErpDataStore';
 import { useAppStore } from '../stores/appStore';
 import { useCompany } from '../contexts/CompanyContext';
 import { isKasTradeCompany, scopeRecordsForCompany, tagKasRecords } from '../services/kasTradeScope';
-import { MessageSquare, PhoneCall, Send, Search, FileSpreadsheet, FileText, Sparkles, Plus, X, Paperclip } from 'lucide-react';
+import {
+  captureInboundWhatsAppAsCrmLead,
+  preparePdplCompliantBroadcast,
+} from '../services/crmMarketingEngine';
+import { getMarketingConsentRecords } from '../services/menaLegalComplianceService';
+import { Client360DrawerModal } from '../components/crm/Client360DrawerModal';
+import { MessageSquare, PhoneCall, Send, Search, FileSpreadsheet, FileText, Sparkles, Plus, X, Paperclip, ShieldCheck, UserCheck } from 'lucide-react';
 
 interface WhatsAppChat {
   id: string;
@@ -64,6 +70,7 @@ export const WhatsAppInboxPage: React.FC = () => {
   const [clientOptions, setClientOptions] = useState<any[]>([]);
   const [newChatName, setNewChatName] = useState('');
   const [newChatPhone, setNewChatPhone] = useState('');
+  const [selected360Client, setSelected360Client] = useState<Record<string, unknown> | null>(null);
 
   const [messages, setMessages] = useState<Array<{ sender: string; text: string; time: string }>>([]);
 
@@ -125,9 +132,92 @@ export const WhatsAppInboxPage: React.FC = () => {
     }
   };
 
+  const isChatUnsubscribedPdpl = (phone: string): boolean => {
+    const cleanDigits = String(phone || '').replace(/\D/g, '').slice(-9);
+    if (cleanDigits.length !== 9) return false;
+    return getMarketingConsentRecords().some(
+      (r) =>
+        r.status === 'unsubscribed' &&
+        r.recipient.replace(/\D/g, '').slice(-9) === cleanDigits
+    );
+  };
+
+  const handleCaptureChatAsCrmLead = async () => {
+    if (!activeChat) return;
+    const res = await captureInboundWhatsAppAsCrmLead({
+      clientName: activeChat.client_name,
+      phone: activeChat.phone,
+      lastMessage: activeChat.last_message,
+      companyId: activeCompanyId,
+    });
+
+    const autoReplyMsg = {
+      sender: 'system',
+      text: res.qualification.pdplSafeMessage,
+      time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+    };
+    setMessages((prev) => [...prev, autoReplyMsg]);
+
+    const updatedChat: WhatsAppChat = {
+      ...activeChat,
+      last_message: res.qualification.pdplSafeMessage,
+      time: 'الآن',
+    };
+    setChats((prev) => prev.map((c) => (c.id === activeChat.id ? updatedChat : c)));
+    setActiveChat(updatedChat);
+    await realErpDataStore.updateRecord<WhatsAppChat>('whatsapp_messages', activeChat.id, updatedChat);
+
+    addNotification({
+      title: res.createdNew ? 'تحويل المحادثة إلى فرصة CRM مؤهلة' : 'تحديث تأهيل فرصة CRM المرتبطة',
+      message:
+        res.qualification.outcome === 'matched'
+          ? `تم إسناد الفرصة إلى (${res.lead.assigned_to_name}) ومطابقة السيرة #${res.qualification.matchedCvCode}.`
+          : `تم إسناد الفرصة إلى (${res.lead.assigned_to_name}) وقيد الطلب في قائمة الانتظار #${res.qualification.waitlistId}.`,
+      type: 'success',
+    });
+  };
+
+  const handleOpenChatClient360 = () => {
+    if (!activeChat) return;
+    const cleanDigits = String(activeChat.phone || '').replace(/\D/g, '').slice(-9);
+    const matched =
+      clientOptions.find(
+        (c) =>
+          cleanDigits.length === 9 &&
+          String(c.phone || '').replace(/\D/g, '').slice(-9) === cleanDigits
+      ) || {
+        id: activeChat.id,
+        company_id: activeCompanyId !== 'all' ? activeCompanyId : 'SAF',
+        name: activeChat.client_name,
+        phone: activeChat.phone,
+        branch: 'فرع الرياض الرئيسي',
+        type: isKasTrade ? 'شركة' : 'شخص',
+        status: 'نشط',
+      };
+    setSelected360Client(matched);
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!replyText.trim() || !activeChat) return;
+
+    const promotionalPattern = /خصم|عرض|كود|ترويج|باقة جديدة|احجز الآن/;
+    if (promotionalPattern.test(replyText)) {
+      const pdplCheck = preparePdplCompliantBroadcast({
+        recipients: [{ name: activeChat.client_name, phoneOrEmail: activeChat.phone }],
+        bodyTemplate: replyText,
+        channel: 'whatsapp',
+      });
+      if (pdplCheck.approvedPayloads.length === 0) {
+        addNotification({
+          title: 'إيقاف رسالة ترويجية بموجب المادة 25 من نظام PDPL',
+          message: `العميل (${activeChat.client_name}) ألغى موافقته التسويقية — يُسمح بالرسائل التشغيلية للعقود فقط.`,
+          type: 'warning',
+        });
+        return;
+      }
+    }
+
     const newMsg = { sender: 'system', text: replyText, time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) };
     setMessages(prev => [...prev, newMsg]);
     const sentText = replyText;
@@ -277,9 +367,9 @@ export const WhatsAppInboxPage: React.FC = () => {
 
         {/* Card 3: Pitch Black Featured Card */}
         <div className="card-pricing-featured" style={{ padding: '24px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
-          <span style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>رسائل الإشعارات المرسلة</span>
+          <span style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>إجمالي المحادثات المسجلة</span>
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            1,420 رسالة
+            {chats.reduce((s: number, c: any) => s + (Array.isArray(c.messages) ? c.messages.length : 1), 0)} رسالة
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>
             {isKasTrade ? 'قوالب معتمدة ZATCA والمبيعات' : 'قوالب معتمدة ZATCA & مساند'}
@@ -288,14 +378,23 @@ export const WhatsAppInboxPage: React.FC = () => {
 
         {/* Card 4: White Card */}
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
-          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>معدل الرضا وسرعة الإغلاق</span>
+          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>نسبة المحادثات المغلقة</span>
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            99.2%
+            {chats.length > 0
+              ? `${Math.round((chats.filter((c: any) => c.status === 'مغلقة' || c.status === 'تم الحل').length / chats.length) * 100)}%`
+              : '—'}
           </div>
           <div className="w-full h-1.5 bg-[#f3f3f3] rounded-full overflow-hidden mt-2">
-            <div className="w-[99.2%] h-full bg-[#141414] rounded-full" />
+            <div
+              className="h-full bg-[#141414] rounded-full transition-all"
+              style={{
+                width: chats.length > 0
+                  ? `${Math.round((chats.filter((c: any) => c.status === 'مغلقة' || c.status === 'تم الحل').length / chats.length) * 100)}%`
+                  : '0%',
+              }}
+            />
           </div>
-          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>تقييم ممتاز من العملاء</span>
+          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>تتبع فوري للحالة الفعلية</span>
         </div>
       </div>
 
@@ -414,7 +513,32 @@ export const WhatsAppInboxPage: React.FC = () => {
                     <span className="text-[11px] font-mono text-[#141414] font-bold">{activeChat.phone}</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-1 rounded-full bg-white border border-[#e0e0e0] text-[10px] font-bold text-[#141414] inline-flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>
+                      {isChatUnsubscribedPdpl(activeChat.phone)
+                        ? 'تشغيلي فقط (ملغى تسويقياً PDPL)'
+                        : 'موافقة PDPL نشطة'}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCaptureChatAsCrmLead()}
+                    className="px-3 py-1 rounded-full bg-[#141414] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-[#262626] transition-colors"
+                    title="تحويل المحادثة إلى فرصة CRM وإسناد مندوب ومطابقة سيرة أو قائمة انتظار"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>تأهيل CRM ومطابقة سيرة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenChatClient360}
+                    className="button-outline-on-light inline-flex items-center gap-1 cursor-pointer"
+                    style={{ minHeight: '30px', padding: '4px 12px', fontSize: '11px' }}
+                  >
+                    <span>ملف 360°</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleSendWhatsAppWithFile}
@@ -610,6 +734,10 @@ export const WhatsAppInboxPage: React.FC = () => {
           </div>
         </div>
       )}
+      <Client360DrawerModal
+        client={selected360Client}
+        onClose={() => setSelected360Client(null)}
+      />
     </div>
   );
 };

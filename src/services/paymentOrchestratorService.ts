@@ -1,4 +1,10 @@
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 import { domainEventBus } from './domainEventBus';
 import { idempotencyService } from './idempotencyService';
 import { createJournalEntry, postJournalEntry, type JournalEntry } from './accounting/journalEngine';
@@ -41,7 +47,13 @@ export interface PaymentWebhookPayload {
 const escrowRegistry = new Map<string, EscrowSettlementRecord>();
 
 function canUseRemoteDatabase(): boolean {
-  return isSupabaseConfigured && import.meta.env.MODE !== 'test';
+  return (
+    isSupabaseConfigured &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    import.meta.env.MODE !== 'test' &&
+    hasActiveSupabaseAuthSession()
+  );
 }
 
 /**
@@ -177,7 +189,20 @@ export const paymentOrchestratorService = {
 
         if (canUseRemoteDatabase()) {
           try {
-            await supabase.from('escrow_settlements').insert([settlement]);
+            await supabase.from('escrow_settlements').insert([
+              {
+                id: settlement.id,
+                company_id: settlement.company_id,
+                contract_id: settlement.contract_id,
+                total_escrow_amount: settlement.gross_amount,
+                agency_commission_amount: settlement.agency_commission,
+                vat_amount: settlement.vat_amount,
+                escrow_status: settlement.escrow_status,
+                medical_passed: settlement.medical_cleared,
+                created_at: settlement.created_at,
+                payload: settlement,
+              },
+            ]);
           } catch (err) {
             console.warn('[PaymentOrchestrator] Supabase escrow insert warning:', err);
           }

@@ -146,13 +146,13 @@ export const ProfessionalAgencyCvTemplate: React.FC<ProfessionalAgencyCvTemplate
     officeCode: 'CUSTOM',
     companyNameAr: 'مكتب شريك معتمد للاستقدام',
     companyNameEn: 'PARTNER RECRUITMENT OFFICE',
-    musanedLicenseNo: '3990100',
-    salesPhone: '0500000000',
+    musanedLicenseNo: '',
+    salesPhone: '',
     salesEmail: 'info@partner-office.sa',
     hideForeignAgencyIdentity: true,
     maskPassportBeforeContract: true,
     pricingDisplayMode: 'RECRUITMENT_SALARY' as 'RECRUITMENT_SALARY' | 'RENTAL_PACKAGE',
-    rentalMonthlyPackageSar: '2450',
+    rentalMonthlyPackageSar: '',
   });
 
   const displayedPassport = maskPassportForClientPreview(
@@ -162,8 +162,8 @@ export const ProfessionalAgencyCvTemplate: React.FC<ProfessionalAgencyCvTemplate
 
   const displayedPriceLabel =
     activePreset?.pricingDisplayMode === 'RENTAL_PACKAGE'
-      ? `${SAUDI_RIYAL_SYMBOL} ${(activePreset.rentalMonthlyPackageSar || 2450).toLocaleString()} / شهرياً (باقة تأجير)`
-      : `${SAUDI_RIYAL_SYMBOL} ${(cv.salary || 1000).toLocaleString()} / شهرياً`;
+      ? `${SAUDI_RIYAL_SYMBOL} ${(activePreset.rentalMonthlyPackageSar || 0).toLocaleString()} / شهرياً (باقة تأجير)`
+      : `${SAUDI_RIYAL_SYMBOL} ${(cv.salary || 0).toLocaleString()} / شهرياً`;
 
   const videoVerifyUrl =
     cv.video_url || `https://alsulaim.sa/cv-verify/${encodeURIComponent(cv.cv_code || cv.id)}`;
@@ -311,7 +311,7 @@ export const ProfessionalAgencyCvTemplate: React.FC<ProfessionalAgencyCvTemplate
       'الحالة الاجتماعية': cv.marital_status,
       'الراتب / الباقة (ريال)':
         activePreset.pricingDisplayMode === 'RENTAL_PACKAGE'
-          ? activePreset.rentalMonthlyPackageSar || 2450
+          ? activePreset.rentalMonthlyPackageSar || 0
           : cv.salary,
       'رقم الجواز': displayedPassport,
       'الخبرة': cv.experience_country || 'أول مرة',
@@ -640,11 +640,11 @@ export const ProfessionalAgencyCvTemplate: React.FC<ProfessionalAgencyCvTemplate
                       ['Full Name', cv.maid_name, 'الاسم الكامل'],
                       ['Nationality', cv.nationality, 'الجنسية'],
                       ['Religion', cv.religion, 'الديانة'],
-                      ['Date of Birth / Age', `${cv.date_of_birth || '2000-01-01'} (${cv.age} سنة)`, 'تاريخ الميلاد / العمر'],
+                      ['Date of Birth / Age', `${cv.date_of_birth || '—'} (${cv.age || 0} سنة)`, 'تاريخ الميلاد / العمر'],
                       ['Marital Status', cv.marital_status, 'الحالة الاجتماعية'],
                       ['No. of Children', String(cv.children_count ?? 0), 'عدد الأطفال'],
-                      ['Height / Weight', `${cv.height_cm || 160} cm / ${cv.weight_kg || 56} kg`, 'الطول / الوزن'],
-                      ['Living Town', cv.living_town || 'ADDIS ABABA', 'مدينة السكن'],
+                      ['Height / Weight', `${cv.height_cm || '—'} cm / ${cv.weight_kg || '—'} kg`, 'الطول / الوزن'],
+                      ['Living Town', cv.living_town || '—', 'مدينة السكن'],
                       ...(canViewInternalAudit && !activePreset.hideForeignAgencyIdentity && cv.labour_id
                         ? [['Labour ID', cv.labour_id, 'رقم العامل الوزاري']]
                         : []),

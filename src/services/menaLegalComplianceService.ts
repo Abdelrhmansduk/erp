@@ -10,7 +10,13 @@
  * 6. قانون حماية البيانات الشخصية العُماني (Art. 23 & اللائحة التنفيذية Art. 37) والمصري (Art. 14) — النقل العابر للحدود والموافقة الصريحة.
  */
 
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
 
 // ─── Storage Keys ─────────────────────────────────────────────────────────────
@@ -249,7 +255,7 @@ export async function recordAgeAndGuardianConsent(
   const existing = getGuardianConsentRecords();
   safeWriteJson(STORAGE_KEYS.GUARDIAN_CONSENTS, [record, ...existing]);
 
-  if (isSupabaseConfigured) {
+  if (isSupabaseConfigured && !isDummySupabase && !isSupabaseCircuitOpen() && hasActiveSupabaseAuthSession()) {
     try {
       await supabase.from('audit_logs').insert({
         action: 'AGE_AND_GUARDIAN_CONSENT_RECORDED',
@@ -325,7 +331,13 @@ export async function recordMarketingConsent(params: {
   );
   safeWriteJson(STORAGE_KEYS.MARKETING_CONSENTS, [record, ...existing]);
 
-  if (isSupabaseConfigured && (params.channel === 'email' || params.channel === 'waitlist')) {
+  if (
+    isSupabaseConfigured &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    hasActiveSupabaseAuthSession() &&
+    (params.channel === 'email' || params.channel === 'waitlist')
+  ) {
     try {
       await supabase.from('newsletter_subscribers').upsert(
         {
@@ -389,7 +401,13 @@ export async function unsubscribeMarketingImmediately(
 
   safeWriteJson(STORAGE_KEYS.MARKETING_CONSENTS, updated);
 
-  if (isSupabaseConfigured && matchedRecipient.includes('@')) {
+  if (
+    isSupabaseConfigured &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    hasActiveSupabaseAuthSession() &&
+    matchedRecipient.includes('@')
+  ) {
     try {
       await supabase
         .from('newsletter_subscribers')

@@ -293,6 +293,24 @@ function normalizeSaudiPhoneForWhatsApp(raw: string): string {
   return digits;
 }
 
+function escapeHtml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeAndValidateEmail(raw: string): string | null {
+  if (/[\r\n\0]/.test(raw)) return null;
+  const clean = raw.trim();
+  if (!/^[^\s@<>()[\]\\,;:"']+@([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$/.test(clean)) {
+    return null;
+  }
+  return clean;
+}
+
 export const wmsExportAndSendService = {
   /** Export any WMS scope in any of the 12+ formats reliably */
   async exportInFormat(
@@ -442,15 +460,24 @@ export const wmsExportAndSendService = {
     customNote?: string;
     deliveryMode: 'eml_with_attachment' | 'mailto_and_download';
   }): Promise<{ ok: boolean; fileName?: string; message: string }> {
+    const safeToEmail = sanitizeAndValidateEmail(params.toEmail || '');
+    if (!safeToEmail) {
+      return {
+        ok: false,
+        message: 'عنوان البريد الإلكتروني غير صالح أو يحتوي على أحرف غير مسموحة.',
+      };
+    }
+
     const { rows, title } = buildWmsScopeDataset(params.scope);
-    const subject = params.subject?.trim() || `${title} — ${new Date().toISOString().slice(0, 10)}`;
+    const subject = (params.subject?.trim() || `${title} — ${new Date().toISOString().slice(0, 10)}`).replace(/[\r\n]+/g, ' ');
     const plainBody = this.composeShareMessage(params.scope, params.customNote);
     const builtExcel = buildMultiSheetWmsExcelFile(params.scope);
+    const safeAttachmentName = builtExcel.fileName.replace(/[\r\n"\\]+/g, '_');
 
     if (params.deliveryMode === 'mailto_and_download') {
       triggerBlobDownload(builtExcel.blob, builtExcel.fileName);
       if (typeof window !== 'undefined') {
-        const mailto = `mailto:${encodeURIComponent(params.toEmail)}?subject=${encodeURIComponent(
+        const mailto = `mailto:${encodeURIComponent(safeToEmail)}?subject=${encodeURIComponent(
           subject
         )}&body=${encodeURIComponent(plainBody)}`;
         window.open(mailto, '_blank');
@@ -458,7 +485,7 @@ export const wmsExportAndSendService = {
       return {
         ok: true,
         fileName: builtExcel.fileName,
-        message: `تم تنزيل المرفق (${builtExcel.fileName}) وفتح البريد الإلكتروني للإرسال إلى ${params.toEmail}.`,
+        message: `تم تنزيل المرفق (${builtExcel.fileName}) وفتح البريد الإلكتروني للإرسال إلى ${safeToEmail}.`,
       };
     }
 
@@ -469,22 +496,22 @@ export const wmsExportAndSendService = {
       .map(
         (r) =>
           `<tr>${headers
-            .map((h) => `<td style="border:1px solid #e0e0e0;padding:6px 8px;font-size:12px;">${String(r[h] ?? '')}</td>`)
+            .map((h) => `<td style="border:1px solid #e0e0e0;padding:6px 8px;font-size:12px;">${escapeHtml(r[h] ?? '')}</td>`)
             .join('')}</tr>`
       )
       .join('');
 
     const htmlBody = `<!DOCTYPE html><html dir="rtl" lang="ar"><body style="font-family:Segoe UI,Tahoma,Arial,sans-serif;color:#141414;background:#ffffff;padding:16px;">
-      <h2 style="margin:0 0 6px 0;">${title}</h2>
+      <h2 style="margin:0 0 6px 0;">${escapeHtml(title)}</h2>
       <p style="color:#707070;font-size:13px;margin:0 0 12px 0;">شركة كاس للتجارة والمنافسات (KAS Enterprise WMS) — ${new Date().toISOString().slice(0, 10)}</p>
-      ${params.customNote ? `<p style="background:#f3f3f3;padding:10px;border-radius:10px;font-size:13px;">${params.customNote}</p>` : ''}
+      ${params.customNote ? `<p style="background:#f3f3f3;padding:10px;border-radius:10px;font-size:13px;">${escapeHtml(params.customNote)}</p>` : ''}
       <table style="border-collapse:collapse;width:100%;text-align:right;">
         <thead><tr style="background:#141414;color:#ffffff;">${headers
-          .map((h) => `<th style="border:1px solid #141414;padding:8px;font-size:12px;">${h}</th>`)
+          .map((h) => `<th style="border:1px solid #141414;padding:8px;font-size:12px;">${escapeHtml(h)}</th>`)
           .join('')}</tr></thead>
         <tbody>${htmlTableRows}</tbody>
       </table>
-      <p style="color:#707070;font-size:11px;margin-top:12px;">مرفق ملف Excel الكامل (${builtExcel.fileName}) بجميع السجلات (${rows.length} سجل).</p>
+      <p style="color:#707070;font-size:11px;margin-top:12px;">مرفق ملف Excel الكامل (${escapeHtml(safeAttachmentName)}) بجميع السجلات (${rows.length} سجل).</p>
     </body></html>`;
 
     const buf = await builtExcel.blob.arrayBuffer();
@@ -493,7 +520,7 @@ export const wmsExportAndSendService = {
     const utf8Subj = `=?UTF-8?B?${btoa(unescape(encodeURIComponent(subject)))}?=`;
 
     const emlContent = [
-      `To: ${params.toEmail}`,
+      `To: ${safeToEmail}`,
       `Subject: ${utf8Subj}`,
       `MIME-Version: 1.0`,
       `Content-Type: multipart/mixed; boundary="${boundary}"`,
@@ -505,8 +532,8 @@ export const wmsExportAndSendService = {
       htmlBody,
       ``,
       `--${boundary}`,
-      `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet; name="${builtExcel.fileName}"`,
-      `Content-Disposition: attachment; filename="${builtExcel.fileName}"`,
+      `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet; name="${safeAttachmentName}"`,
+      `Content-Disposition: attachment; filename="${safeAttachmentName}"`,
       `Content-Transfer-Encoding: base64`,
       ``,
       b64,

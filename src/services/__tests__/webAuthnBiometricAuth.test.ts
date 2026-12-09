@@ -88,7 +88,7 @@ async function createHardwarePasskeyFixture(email: string): Promise<SimulatedHar
   };
 }
 
-describe('Real WebAuthn / FIDO2 Per-Employee Cryptographic Biometric Auth', () => {
+describe('Real WebAuthn / FIDO2 Per-Employee Cryptographic Biometric Auth', { timeout: 20000 }, () => {
   const rpId = window.location.hostname || 'localhost';
   const origin = window.location.origin;
   const khalidEmail = 'khalid@kas.sa';

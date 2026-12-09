@@ -1,5 +1,31 @@
 import React, { createContext, useContext, useState } from 'react';
 import { AuditLogItem, CompanyId } from '../types';
+import { authService } from '../services/authService';
+import { getCachedDeviceTelemetry } from '../services/deviceTelemetryService';
+
+function resolveAuthorizedImpersonationActor(): { id: string; name: string; ip: string; authorized: boolean } {
+  const current = authService.getCurrentUser();
+  const telemetry = getCachedDeviceTelemetry();
+  if (!current) {
+    return { id: 'UNAUTH', name: 'غير مصرح', ip: telemetry.ipAddress || '0.0.0.0', authorized: false };
+  }
+  const email = String(current.email || '').toLowerCase();
+  const role = String(current.role || '').toLowerCase();
+  const allowed =
+    email === 'khalid@kas.sa' ||
+    email === 'a.salif.dev@kas.sa' ||
+    email === 'n.alshetwi@kas.sa' ||
+    role.includes('رئيس') ||
+    role.includes('مبرمج') ||
+    role.includes('مدير نظام') ||
+    role.includes('admin');
+  return {
+    id: current.id || email || 'KAS-ACTOR',
+    name: `${current.full_name || current.username || email} (${current.role || 'مدير'})`,
+    ip: telemetry.ipAddress || '0.0.0.0',
+    authorized: allowed,
+  };
+}
 
 interface ImpersonatedState {
   isImpersonating: boolean;
@@ -36,6 +62,11 @@ export const ImpersonationProvider: React.FC<{ children: React.ReactNode }> = ({
     targetBranch: string,
     reason: string
   ) => {
+    const actor = resolveAuthorizedImpersonationActor();
+    if (!actor.authorized) {
+      return;
+    }
+
     const startTime = new Date().toLocaleTimeString('ar-SA');
     setImpersonatedState({
       isImpersonating: true,
@@ -49,14 +80,14 @@ export const ImpersonationProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
     const newLog: AuditLogItem = {
-      id: `AUD-${Math.floor(1000 + Math.random() * 9000)}`,
+      id: `AUD-${Date.now().toString(36).toUpperCase()}`,
       timestamp: new Date().toISOString(),
-      actorId: 'ADM-001',
-      actorName: 'سليمان خالد السليم (Super Admin)',
+      actorId: actor.id,
+      actorName: actor.name,
       actionType: 'محاكاة موظف',
       companyId: targetCompanyId,
       branchName: targetBranch,
-      ipAddress: '192.168.1.104',
+      ipAddress: actor.ip,
       details: `بدء محاكاة الموظف (${employeeName} - ${employeeTitle}) لسبب: ${reason}`,
       impersonatedEmployeeId: employeeId,
     };
@@ -66,15 +97,16 @@ export const ImpersonationProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const stopImpersonation = () => {
     if (impersonatedState.isImpersonating) {
+      const actor = resolveAuthorizedImpersonationActor();
       const stopLog: AuditLogItem = {
-        id: `AUD-${Math.floor(1000 + Math.random() * 9000)}`,
+        id: `AUD-${Date.now().toString(36).toUpperCase()}`,
         timestamp: new Date().toISOString(),
-        actorId: 'ADM-001',
-        actorName: 'سليمان خالد السليم (Super Admin)',
+        actorId: actor.id,
+        actorName: actor.name,
         actionType: 'محاكاة موظف',
         companyId: impersonatedState.targetCompanyId || 'all',
         branchName: impersonatedState.targetBranch || 'الفرع الرئيسي',
-        ipAddress: '192.168.1.104',
+        ipAddress: actor.ip,
         details: `إنهاء محاكاة الموظف (${impersonatedState.employeeName}) والعودة لصلاحيات الأدمن كاملة.`,
         impersonatedEmployeeId: impersonatedState.employeeId,
       };

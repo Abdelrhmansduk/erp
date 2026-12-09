@@ -119,6 +119,69 @@ export const realtimeSubscriptionService = {
   },
 
   /**
+   * Subscribes to live cross-device `postgres_changes` across multiple operational tables
+   * (e.g. HR employees, interview schedules, leaves, attendances, custodies) so updates
+   * made on Desktop appear automatically on Mobile/Laptop for the same account.
+   */
+  subscribeTables(
+    channelKey: string,
+    tables: string[],
+    companyId: string | undefined,
+    onRemoteChange: (tableName: string) => void
+  ): () => void {
+    if (
+      !isSupabaseConfigured ||
+      !isSupabaseRealtimeAvailable() ||
+      import.meta.env.MODE === 'test' ||
+      tables.length === 0
+    ) {
+      return () => {};
+    }
+
+    const scopedCompany = companyId && companyId !== 'all' ? companyId : undefined;
+    const channelName = `sync:${channelKey}:${scopedCompany || 'all'}`;
+
+    const existing = activeChannels.get(channelName);
+    if (existing) {
+      void supabase.removeChannel(existing);
+      activeChannels.delete(channelName);
+    }
+
+    let channel = supabase.channel(channelName);
+    for (const table of tables) {
+      channel = channel.on(
+        'postgres_changes',
+        scopedCompany
+          ? {
+              event: '*',
+              schema: 'public',
+              table,
+              filter: `company_id=eq.${scopedCompany}`,
+            }
+          : {
+              event: '*',
+              schema: 'public',
+              table,
+            },
+        () => {
+          onRemoteChange(table);
+        }
+      );
+    }
+
+    channel.subscribe();
+    activeChannels.set(channelName, channel);
+
+    return () => {
+      const ch = activeChannels.get(channelName);
+      if (ch) {
+        void supabase.removeChannel(ch);
+        activeChannels.delete(channelName);
+      }
+    };
+  },
+
+  /**
    * Returns system health report matching `/api/health` contract (architecture.md §9.3).
    */
   async checkSystemHealth(): Promise<SystemHealthReport> {

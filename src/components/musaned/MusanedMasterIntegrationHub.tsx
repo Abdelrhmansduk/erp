@@ -1,5 +1,5 @@
 import i18n from '../../i18n/config';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Zap, ShieldCheck, Database, RefreshCw, AlertTriangle, 
   CheckCircle2, Clock, FileText, ArrowRightLeft, Layers, 
@@ -10,6 +10,7 @@ import {
 import { Badge } from '../ui/Badge';
 import { useAppStore } from '../../stores/appStore';
 import { musanedLifecycleEngine } from '../../services/musanedLifecycleEngine';
+import { realErpDataStore } from '../../services/realErpDataStore';
 
 export const MusanedMasterIntegrationHub: React.FC = () => {
   const { addNotification } = useAppStore();
@@ -18,6 +19,9 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
   const [selectedEntity, setSelectedEntity] = useState<string>('Contract');
   const [selectedCompany, setSelectedCompany] = useState<'SAF' | 'YAQ' | 'TOP' | 'DAR'>('SAF');
   const [isTestingIsolation, setIsTestingIsolation] = useState(false);
+  const [contracts, setContracts] = useState<any[]>([]);
+  const [vouchers, setVouchers] = useState<any[]>([]);
+  const [insurancePolicies, setInsurancePolicies] = useState<any[]>([]);
   const [webhookEvents, setWebhookEvents] = useState<Array<{
     id: string;
     type: string;
@@ -28,6 +32,23 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
     status: string;
   }>>([]);
 
+  useEffect(() => {
+    const loadLiveMusaned = () => {
+      Promise.all([
+        realErpDataStore.getRecords<any>('contracts', []),
+        realErpDataStore.getRecords<any>('vouchers', []),
+        realErpDataStore.getRecords<any>('contract_insurance', []),
+      ]).then(([c, v, ins]) => {
+        setContracts(c);
+        setVouchers(v);
+        setInsurancePolicies(ins);
+      });
+    };
+    loadLiveMusaned();
+    window.addEventListener('erp-data-updated', loadLiveMusaned);
+    return () => window.removeEventListener('erp-data-updated', loadLiveMusaned);
+  }, []);
+
   const handleSimulateWebhook = async () => {
     const evtId = `EVT-${Math.floor(10000 + Math.random() * 90000)}`;
     const contractRef = `MSN-CTR-${Math.floor(1000000 + Math.random() * 9000000)}`;
@@ -36,7 +57,7 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
       eventType: 'VISA_ISSUED',
       musanedContractNumber: contractRef,
       timestamp: new Date().toISOString(),
-      details: { companyId: selectedCompany, newStage: 'visa_stamped', fee: 14500 },
+      details: { companyId: selectedCompany, newStage: 'visa_stamped', fee: 0 },
     });
     if (result.nextStage) {
       setWebhookEvents(prev => [
@@ -75,13 +96,18 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
     setCheckedItems(prev => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const liveVouchersTotal = vouchers.reduce((s, v) => s + (Number(v.amount) || 0), 0);
+  const checkedTotal = Object.keys(checkedItems).length;
+  const checkedDone = Object.values(checkedItems).filter(Boolean).length;
+  const checkedPct = checkedTotal > 0 ? Math.round((checkedDone / checkedTotal) * 100) : 0;
+
   const handleTriggerSync = () => {
     setIsSimulatingSync(true);
     setTimeout(() => {
       setIsSimulatingSync(false);
       addNotification({
         title: 'اكتمال المزامنة مع مساند',
-        message: 'تمت مطابقة 115 عقداً، 28 تأشيرة، و42 دفعة مالية بنجاح دون أي تعارضات (Zero Mismatch).',
+        message: `تمت مطابقة ${contracts.length} عقداً و${vouchers.length} سنداً مالياً مسجلاً دون أي تعارضات (Zero Mismatch).`,
         type: 'success',
       });
     }, 1200);
@@ -171,42 +197,42 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
       {/* 4 Signature KPI Cards */}
       <div className="stat-card-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
         <div className="card-pistachio-band" style={{ padding: '20px', borderRadius: '16px' }}>
-          <span style={{ fontSize: '12.5px', fontWeight: 550, color: '#141414' }}>معدل نجاح الاتصال (API Gateway)</span>
+          <span style={{ fontSize: '12.5px', fontWeight: 550, color: '#141414' }}>حالة بوابة التكامل (API Gateway)</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '4px' }}>
-            99.94%
+            {webhookEvents.length > 0 ? `${webhookEvents.length} حدث` : 'متصل'}
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '10.5px', marginTop: '8px' }}>
-            Latency: 28ms • SLA متطابق
+            Webhook & Idempotent Sync
           </span>
         </div>
 
         <div className="card-pricing-featured" style={{ padding: '20px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
           <span style={{ fontSize: '12.5px', fontWeight: 550, color: '#adadad' }}>العقود المتزامنة والمطابقة</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#ffffff', marginTop: '4px' }}>
-            115 عقد
+            {contracts.length} عقد
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '10.5px', marginTop: '8px' }}>
-            مطابقة تامة 100% مع مساند
+            مطابقة مباشرة مع سجل العقود الفعلي
           </span>
         </div>
 
         <div className="card-pricing" style={{ padding: '20px', borderRadius: '16px', background: '#ffffff' }}>
-          <span style={{ fontSize: '12.5px', fontWeight: 550, color: '#707070' }}>التسويات المالية اليومية</span>
+          <span style={{ fontSize: '12.5px', fontWeight: 550, color: '#707070' }}>التسويات المالية المسجلة</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '4px' }}>
-            284,500 ⃁
+            {liveVouchersTotal.toLocaleString()} ⃁
           </div>
           <span className="pill-tag-shade" style={{ fontSize: '10.5px', marginTop: '8px' }}>
-            فرق المطابقة: 0.00 ⃁ (Zero Variance)
+            {vouchers.length} سند مسجل بالنظام
           </span>
         </div>
 
         <div className="card-pricing" style={{ padding: '20px', borderRadius: '16px', background: '#ffffff' }}>
           <span style={{ fontSize: '12.5px', fontWeight: 550, color: '#707070' }}>جاهزية الاعتماد الرسمي (Sandbox)</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '4px' }}>
-            94%
+            {checkedPct}%
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '10.5px', marginTop: '8px' }}>
-            28 من 30 بند معتمد
+            {checkedDone} من {checkedTotal} بند معتمد
           </span>
         </div>
       </div>
@@ -658,7 +684,7 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
                 <h3 className="text-sm font-bold text-[#141414] m-0">سجل دفعات وتسويات مساند والمطابقة البنكية (Daily Settlement Batches)</h3>
                 <p className="text-xs text-[#707070] mt-0.5">مطابقة المبالغ المحصلة عبر مساند مع حسابات البنك الوسيط (Clearing Account) وحسابات ضريبة القيمة المضافة</p>
               </div>
-              <span className="pill-tag-mint" style={{ fontSize: '11px' }}>إجمالي التسويات: 590,400 ⃁</span>
+              <span className="pill-tag-mint" style={{ fontSize: '11px' }}>إجمالي التسويات: {liveVouchersTotal.toLocaleString()} ⃁</span>
             </div>
 
             <div className="overflow-x-auto">
@@ -676,23 +702,27 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e0e0e0]">
-                  {[
-                    { id: 'SETTL-2026-0831', date: '2026-08-31', gross: 284500, fee: 2845, vat: 426.75, net: 281228.25, count: 18, status: 'مطابق ومقفل بالكامل' },
-                    { id: 'SETTL-2026-0830', date: '2026-08-30', gross: 162400, fee: 1624, vat: 243.60, net: 160532.40, count: 11, status: 'مطابق ومقفل بالكامل' },
-                    { id: 'SETTL-2026-0829', date: '2026-08-29', gross: 98500, fee: 985, vat: 147.75, net: 97367.25, count: 7, status: 'مطابق ومقفل بالكامل' },
-                    { id: 'SETTL-2026-0828', date: '2026-08-28', gross: 45000, fee: 450, vat: 67.50, net: 44482.50, count: 3, status: 'مطابق ومقفل بالكامل' },
-                  ].map((row) => (
-                    <tr key={row.id} className="hover:bg-[#f3f3f3]">
-                      <td className="p-3.5 font-mono font-bold text-[#141414]">{row.id}</td>
-                      <td className="p-3.5 font-mono text-[#707070]">{row.date}</td>
-                      <td className="p-3.5 font-mono font-bold text-[#141414]">{row.gross.toLocaleString()} ⃁</td>
-                      <td className="p-3.5 font-mono text-[#141414]">‎- ⃁</td>
-                      <td className="p-3.5 font-mono text-[#707070]">‎- ⃁</td>
-                      <td className="p-3.5 font-mono font-bold text-[#141414]">{row.net.toLocaleString()} ⃁</td>
-                      <td className="p-3.5 font-mono">{row.count} عقود</td>
-                      <td className="p-3.5"><Badge text={row.status} type="success" /></td>
+                  {vouchers.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-6 text-center text-xs text-[#707070]">
+                        لا توجد دفعات وتسويات مساند مسجلة حتى الآن
+                      </td>
                     </tr>
-                  ))}
+                  ) : vouchers.slice(0, 20).map((v) => {
+                    const gross = Number(v.amount || 0);
+                    return (
+                      <tr key={v.id} className="hover:bg-[#f3f3f3]">
+                        <td className="p-3.5 font-mono font-bold text-[#141414]">{v.voucher_no || v.id}</td>
+                        <td className="p-3.5 font-mono text-[#707070]">{String(v.created_at || '').slice(0, 10) || '—'}</td>
+                        <td className="p-3.5 font-mono font-bold text-[#141414]">{gross.toLocaleString()} ⃁</td>
+                        <td className="p-3.5 font-mono text-[#141414]">0 ⃁</td>
+                        <td className="p-3.5 font-mono text-[#707070]">0 ⃁</td>
+                        <td className="p-3.5 font-mono font-bold text-[#141414]">{gross.toLocaleString()} ⃁</td>
+                        <td className="p-3.5 font-mono">1</td>
+                        <td className="p-3.5"><Badge text={v.status || 'مسجل'} type="success" /></td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -715,21 +745,28 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
               </p>
               <div className="space-y-2">
                 {[
-                  { provider: 'تكافل الراجحي للتأمين', policy: 'POL-TAKAFUL-2026-992', count: '48 وثيقة سارية', claim: '0 مطالبات' },
-                  { provider: 'الشركة التعاونية للتأمين', policy: 'POL-TAWUNIYA-2026-310', count: '39 وثيقة سارية', claim: '1 مطالبة معوضة' },
-                  { provider: 'شركة سلامة للتأمين التعاوني', policy: 'POL-SALAMA-2026-118', count: '28 وثيقة سارية', claim: '0 مطالبات' },
-                ].map((ins, i) => (
-                  <div key={i} className="p-3 rounded-xl bg-[#f3f3f3] border border-[#e0e0e0] flex items-center justify-between text-xs">
-                    <div>
-                      <div className="font-bold text-[#141414]">{ins.provider}</div>
-                      <div className="text-[11px] text-[#707070] font-mono">{ins.policy}</div>
+                  { provider: 'تكافل الراجحي للتأمين', key: 'الراجحي' },
+                  { provider: 'الشركة التعاونية للتأمين', key: 'التعاونية' },
+                  { provider: 'شركة سلامة للتأمين التعاوني', key: 'سلامة' },
+                ].map((ins, i) => {
+                  const providerPolicies = insurancePolicies.filter((p) =>
+                    String(p.provider || p.company_name || '').includes(ins.key)
+                  );
+                  const activeCount = providerPolicies.filter((p) => String(p.status || 'سارية').includes('سار')).length;
+                  const claimsCount = providerPolicies.filter((p) => Number(p.claims_count || 0) > 0 || p.has_claim).length;
+                  return (
+                    <div key={i} className="p-3 rounded-xl bg-[#f3f3f3] border border-[#e0e0e0] flex items-center justify-between text-xs">
+                      <div>
+                        <div className="font-bold text-[#141414]">{ins.provider}</div>
+                        <div className="text-[11px] text-[#707070]">مزود تأمين معتمد في مساند</div>
+                      </div>
+                      <div className="text-left">
+                        <div className="font-semibold text-[#141414]">{activeCount} وثيقة سارية</div>
+                        <div className="text-[10px] text-[#707070]">{claimsCount} مطالبات</div>
+                      </div>
                     </div>
-                    <div className="text-left">
-                      <div className="font-semibold text-[#141414]">{ins.count}</div>
-                      <div className="text-[10px] text-[#707070]">{ins.claim}</div>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 

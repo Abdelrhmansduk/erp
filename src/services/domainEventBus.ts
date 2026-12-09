@@ -1,4 +1,10 @@
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 
 export type DomainEventType =
   | 'CONTRACT_CREATED'
@@ -38,7 +44,13 @@ const subscribers = new Map<string, Set<EventSubscriber>>();
 const localOutboxStore: DomainOutboxEvent[] = [];
 
 function canUseRemoteDatabase(): boolean {
-  return isSupabaseConfigured && import.meta.env.MODE !== 'test';
+  return (
+    isSupabaseConfigured &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    import.meta.env.MODE !== 'test' &&
+    hasActiveSupabaseAuthSession()
+  );
 }
 
 export const domainEventBus = {

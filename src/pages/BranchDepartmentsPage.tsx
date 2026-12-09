@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { KasKpiCard } from '../components/kas/KasCards';
 import { realErpDataStore } from '../services/realErpDataStore';
-import { supabase, isDummySupabase } from '../services/supabaseClient';
+import { supabase, isDummySupabase, isSupabaseCircuitOpen, hasActiveSupabaseAuthSession } from '../services/supabaseClient';
 import { KAS_ALLOWED_EMPLOYEES } from '../config/kasAllowedEmails';
 import { useAppStore } from '../stores/appStore';
 
@@ -356,9 +356,9 @@ export const BranchDepartmentsPage: React.FC = () => {
       }
 
       let supabaseHrRows: any[] = [];
-      if (!isDummySupabase) {
+      if (!isDummySupabase && !isSupabaseCircuitOpen() && hasActiveSupabaseAuthSession()) {
         try {
-          const { data } = await supabase.from('hr_employees').select('*').limit(500);
+          const { data } = await supabase.from('employees').select('*').limit(500);
           if (Array.isArray(data)) {
             supabaseHrRows = data;
           }
@@ -826,15 +826,15 @@ export const BranchDepartmentsPage: React.FC = () => {
         </div>
 
         {/* Quick Search */}
-        <div className="relative min-w-[260px]">
-          <Search className="w-4 h-4 absolute right-3.5 top-1/2 -translate-y-1/2 text-[#707070]" />
+        <div className="relative w-full sm:w-auto sm:min-w-[260px]">
+          <Search className="w-4 h-4 absolute right-3.5 top-1/2 -translate-y-1/2 text-[#707070] pointer-events-none" />
           <input
             type="text"
             aria-label="بحث بالاسم، الكود، المدير أو القسم"
             placeholder="بحث بالاسم، الكود، المدير أو القسم..."
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
-            className="w-full pl-4 pr-10 py-2 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-xs text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]/20 font-semibold"
+            className="w-full pl-9 pr-10 py-2 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-xs text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]/20 font-semibold"
           />
           {searchQuery && (
             <button

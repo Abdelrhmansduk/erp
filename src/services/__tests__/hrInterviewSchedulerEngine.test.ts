@@ -14,6 +14,19 @@ import {
   buildInterviewWhatsAppLink,
   dispatchCandidateWhatsAppInvite,
   dispatchCandidateEmailInvite,
+  getLocalIsoDate,
+  shiftIsoDate,
+  extractIsoDateFromText,
+  resolveCandidateFilterDateIso,
+  matchesInterviewDateFilter,
+  matchesInterviewTimePeriodFilter,
+  previewSelectedCandidatesSchedule,
+  coordinateTimeForSelectedCandidates,
+  unlockSelectedCandidatesSchedule,
+  reorderSelectedCandidatesBlock,
+  buildSeparatedStageFromSelection,
+  buildSeparatedBatchFromSelection,
+  mergeSelectedCandidatesIntoStage,
 } from '../hrInterviewSchedulerEngine';
 
 describe('HR Interview Scheduler, Multi-Stage Qualification & Exact Arrival Notification Engine', () => {
@@ -366,5 +379,227 @@ describe('HR Interview Scheduler, Multi-Stage Qualification & Exact Arrival Noti
     expect(filipinoWa.effectiveLanguage).toBe('en');
     expect(filipinoWa.messageText).toContain('Exact Arrival Time');
     expect(filipinoWa.messageText).not.toContain('السلام عليكم');
+  });
+
+  it('supports Today, Tomorrow, Yesterday, This Week, Custom Date and Time-Period multi-facet filtering', () => {
+    const refToday = '2026-12-06'; // Sunday (start of Saudi week 2026-12-06..2026-12-12)
+    expect(shiftIsoDate(refToday, -1)).toBe('2026-12-05');
+    expect(shiftIsoDate(refToday, 1)).toBe('2026-12-07');
+    expect(extractIsoDateFromText('...CARD_2026-12-03.xlsx')).toBe('2026-12-03');
+    expect(getLocalIsoDate(new Date(2026, 11, 6))).toBe('2026-12-06');
+
+    const resolvedMulti = resolveCandidateFilterDateIso(
+      { sourceSheetName: 'Sheet_2026-12-03.xlsx' },
+      '2026-12-06',
+      true
+    );
+    expect(resolvedMulti).toBe('2026-12-03');
+
+    const resolvedSingle = resolveCandidateFilterDateIso(
+      { sourceSheetName: 'Sheet_2026-12-03.xlsx' },
+      '2026-12-06',
+      false
+    );
+    expect(resolvedSingle).toBe('2026-12-06');
+
+    expect(matchesInterviewDateFilter('2026-12-06', 'TODAY', '', refToday)).toBe(true);
+    expect(matchesInterviewDateFilter('2026-12-05', 'TODAY', '', refToday)).toBe(false);
+    expect(matchesInterviewDateFilter('2026-12-05', 'YESTERDAY', '', refToday)).toBe(true);
+    expect(matchesInterviewDateFilter('2026-12-07', 'TOMORROW', '', refToday)).toBe(true);
+    expect(matchesInterviewDateFilter('2026-12-10', 'THIS_WEEK', '', refToday)).toBe(true);
+    expect(matchesInterviewDateFilter('2026-12-03', 'THIS_WEEK', '', refToday)).toBe(false);
+    expect(matchesInterviewDateFilter('2026-12-03', 'CUSTOM', '2026-12-03', refToday)).toBe(true);
+
+    expect(matchesInterviewTimePeriodFilter('09:30', 'MORNING')).toBe(true);
+    expect(matchesInterviewTimePeriodFilter('14:01', 'AFTERNOON')).toBe(true);
+    expect(matchesInterviewTimePeriodFilter('18:15', 'EVENING')).toBe(true);
+    expect(matchesInterviewTimePeriodFilter('18:15', 'MORNING')).toBe(false);
+  });
+
+  it('separates selected candidates into a standalone batch or stage (move & copy) with independent scheduling', () => {
+    const config = {
+      ...createDefaultInterviewScheduleConfig('2026-12-10'),
+      sessionStartTime: '09:00',
+      totalDurationMinutes: 120,
+      bufferMinutesBetween: 0,
+      arrivalLeadMinutes: 0,
+    };
+    const pasted = parsePastedTabularText(
+      [
+        'اسم المرشح\tرقم الجوال\tالبريد الإلكتروني\tالمسمى الوظيفي',
+        'مرشح 1\t0550000001\tc1@example.com\tمحاسب',
+        'مرشح 2\t0550000002\tc2@example.com\tمهندس',
+        'مرشح 3\t0550000003\tc3@example.com\tإداري',
+        'مرشح 4\t0550000004\tc4@example.com\tمطور',
+      ].join('\n')
+    );
+    const candidates = buildCandidatesFromSheetPreview(pasted, config).map((c, idx) => ({
+      ...c,
+      qualificationStatus: (idx === 1 ? 'qualified' : 'pending') as 'qualified' | 'pending',
+      evaluationScore: idx === 1 ? 91 : undefined,
+      whatsappStatus: (idx === 1 ? 'sent' : 'idle') as 'sent' | 'idle',
+    }));
+    const sourceStage = createInitialInterviewStage(config, candidates, 'master.xlsx');
+
+    // 1. Move 2 selected candidates (#2 and #4) into a brand-new standalone Saved Batch
+    const pickedIds = new Set([sourceStage.candidates[1].id, sourceStage.candidates[3].id]);
+    const batchRes = buildSeparatedBatchFromSelection('SAF', sourceStage, pickedIds, {
+      listTitle: 'قائمة المهندسين المفصولة',
+      interviewDate: '2026-12-15',
+      sessionStartTime: '14:00',
+      totalDurationMinutes: 60,
+      bufferMinutesBetween: 0,
+      arrivalLeadMinutes: 10,
+      defaultLocation: 'قاعة الاجتماعات ب',
+      defaultInterviewer: 'اللجنة الفنية',
+      sourceHandling: 'move',
+      preserveStatusAndEvaluations: true,
+      renumberSequentially: true,
+      applyVenueToRows: true,
+    });
+
+    expect(batchRes.separatedCount).toBe(2);
+    expect(batchRes.newBatch.title).toBe('قائمة المهندسين المفصولة');
+    expect(batchRes.newBatch.stages).toHaveLength(1);
+    const sepCandidates = batchRes.newBatch.stages![0].candidates;
+    expect(sepCandidates).toHaveLength(2);
+    expect(sepCandidates[0].candidateName).toBe('مرشح 2');
+    expect(sepCandidates[0].orderIndex).toBe(1);
+    expect(sepCandidates[0].startTime24).toBe('14:00');
+    expect(sepCandidates[0].exactArrivalTime24).toBe('13:50');
+    expect(sepCandidates[1].candidateName).toBe('مرشح 4');
+    expect(sepCandidates[1].startTime24).toBe('14:30');
+    expect(sepCandidates[0].qualificationStatus).toBe('qualified');
+    expect(sepCandidates[0].evaluationScore).toBe(91);
+    expect(sepCandidates[0].whatsappStatus).toBe('sent');
+    expect(sepCandidates[0].location).toBe('قاعة الاجتماعات ب');
+
+    // Source stage should now contain only the remaining 2 candidates, re-scheduled across 120 mins (60 each)
+    expect(batchRes.updatedSourceStage.candidates).toHaveLength(2);
+    expect(batchRes.updatedSourceStage.candidates.map((c) => c.candidateName)).toEqual([
+      'مرشح 1',
+      'مرشح 3',
+    ]);
+    expect(batchRes.updatedSourceStage.candidates[0].slotDurationMinutes).toBe(60);
+    expect(batchRes.updatedSourceStage.candidates[1].startTime24).toBe('10:00');
+
+    // 2. Copy 1 selected candidate into a new Stage within the same batch & reset status
+    const stageCopyRes = buildSeparatedStageFromSelection(
+      sourceStage,
+      new Set([sourceStage.candidates[1].id]),
+      2,
+      {
+        listTitle: 'قسم المتابعة الخاصة',
+        stageNameAr: 'قسم المتابعة الخاصة',
+        interviewDate: '2026-12-16',
+        sessionStartTime: '11:00',
+        totalDurationMinutes: 30,
+        bufferMinutesBetween: 0,
+        arrivalLeadMinutes: 0,
+        defaultLocation: 'القاعة الرئيسية',
+        defaultInterviewer: 'لجنة التوظيف',
+        sourceHandling: 'copy',
+        preserveStatusAndEvaluations: false,
+        renumberSequentially: true,
+      }
+    );
+    expect(stageCopyRes.separatedCount).toBe(1);
+    expect(stageCopyRes.updatedSourceStage.candidates).toHaveLength(4);
+    expect(stageCopyRes.newStage.candidates[0].qualificationStatus).toBe('pending');
+    expect(stageCopyRes.newStage.candidates[0].whatsappStatus).toBe('idle');
+
+    // 3. Merge selected row into an existing stage with deduplication
+    const mergedRes = mergeSelectedCandidatesIntoStage(
+      stageCopyRes.newStage,
+      [sourceStage.candidates[1], sourceStage.candidates[2]],
+      { preserveStatusAndEvaluations: true, deduplicate: true }
+    );
+    expect(mergedRes.addedCount).toBe(1);
+    expect(mergedRes.updatedDuplicatesCount).toBe(1);
+    expect(mergedRes.updatedTargetStage.candidates).toHaveLength(2);
+  });
+
+  it('coordinates custom time exclusively for selected candidates without shifting unselected rows, and supports unlock and block reorder', () => {
+    const config = {
+      ...createDefaultInterviewScheduleConfig('2026-12-10'),
+      sessionStartTime: '09:00',
+      totalDurationMinutes: 120,
+      bufferMinutesBetween: 0,
+      arrivalLeadMinutes: 0,
+    };
+    const pasted = parsePastedTabularText(
+      [
+        'اسم المرشح\tرقم الجوال\tالبريد الإلكتروني\tالمسمى الوظيفي',
+        'الأول\t0550000011\ta1@example.com\tوظيفة أ',
+        'الثاني\t0550000012\ta2@example.com\tوظيفة ب',
+        'الثالث\t0550000013\ta3@example.com\tوظيفة ج',
+        'الرابع\t0550000014\ta4@example.com\tوظيفة د',
+      ].join('\n')
+    );
+    const initial = buildCandidatesFromSheetPreview(pasted, config);
+    const picked = new Set([initial[1].id, initial[3].id]);
+
+    const preview = previewSelectedCandidatesSchedule(
+      [initial[1], initial[3]],
+      config,
+      {
+        mode: 'per_candidate_duration',
+        interviewDate: '2026-12-14',
+        sessionStartTime: '16:00',
+        perCandidateMinutes: 25,
+        bufferMinutesBetween: 5,
+        arrivalLeadMinutes: 10,
+      }
+    );
+    expect(preview.totalSpanMinutes).toBe(55);
+    expect(preview.endTime24).toBe('16:55');
+    expect(preview.rows[0].exactArrivalTime24).toBe('15:50');
+    expect(preview.rows[1].startTime24).toBe('16:30');
+
+    const coordinated = coordinateTimeForSelectedCandidates(initial, picked, config, {
+      mode: 'per_candidate_duration',
+      interviewDate: '2026-12-14',
+      sessionStartTime: '16:00',
+      perCandidateMinutes: 25,
+      bufferMinutesBetween: 5,
+      arrivalLeadMinutes: 10,
+      location: 'قاعة كبار الشخصيات',
+      applyLocation: true,
+    });
+
+    // Selected candidates (#2 & #4) keep locked custom date, time, arrival & venue
+    expect(coordinated[1].customScheduleLocked).toBe(true);
+    expect(coordinated[1].scheduledDate).toBe('2026-12-14');
+    expect(coordinated[1].startTime24).toBe('16:00');
+    expect(coordinated[1].endTime24).toBe('16:25');
+    expect(coordinated[1].exactArrivalTime24).toBe('15:50');
+    expect(coordinated[1].location).toBe('قاعة كبار الشخصيات');
+
+    expect(coordinated[3].startTime24).toBe('16:30');
+    expect(coordinated[3].exactArrivalTime24).toBe('16:20');
+
+    // Unselected candidates (#1 & #3) follow stage schedule (120 mins split across 2 auto rows => 60 mins each)
+    expect(coordinated[0].customScheduleLocked).toBeFalsy();
+    expect(coordinated[0].startTime24).toBe('09:00');
+    expect(coordinated[0].slotDurationMinutes).toBe(60);
+    expect(coordinated[2].startTime24).toBe('10:00');
+    expect(coordinated[2].slotDurationMinutes).toBe(60);
+
+    // WhatsApp template reflects candidate's custom scheduledDate + custom arrival time
+    const waCustom = buildInterviewWhatsAppLink(coordinated[1], config, 'مجموعة خالد السليم');
+    expect(waCustom.messageText).toContain('2026-12-14');
+    expect(waCustom.messageText).toContain('03:50 مساءً');
+
+    // Reorder selected block to top
+    const movedTop = reorderSelectedCandidatesBlock(coordinated, picked, 'top');
+    expect(movedTop.map((c) => c.candidateName)).toEqual(['الثاني', 'الرابع', 'الأول', 'الثالث']);
+
+    // Unlock selected candidates restores equal 4-way stage distribution (30 mins each)
+    const unlocked = unlockSelectedCandidatesSchedule(coordinated, picked, config);
+    expect(unlocked.every((c) => !c.customScheduleLocked && c.slotDurationMinutes === 30)).toBe(
+      true
+    );
+    expect(unlocked[0].startTime24).toBe('09:00');
+    expect(unlocked[1].startTime24).toBe('09:30');
   });
 });

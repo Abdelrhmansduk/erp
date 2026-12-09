@@ -481,8 +481,8 @@ export const MicrosoftIntegrationCenterPage: React.FC = () => {
 
             <div className="grid grid-cols-3 gap-3 text-center">
               <div className="p-3.5 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
-                <div className="text-[11px] text-[#707070]">دقة مزامنة البيانات</div>
-                <div className="text-lg font-bold text-[#141414] font-mono mt-1">99.8%</div>
+                <div className="text-[11px] text-[#707070]">حالة مزامنة البيانات</div>
+                <div className="text-lg font-bold text-[#141414] font-mono mt-1">مربوط لحظياً</div>
               </div>
               <div className="p-3.5 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
                 <div className="text-[11px] text-[#707070]">حالة اتصال الـ Gateway</div>
@@ -499,24 +499,14 @@ export const MicrosoftIntegrationCenterPage: React.FC = () => {
                 <span className="text-[#141414] font-bold">مؤشرات الأداء المباشرة (Power BI Live Stream)</span>
                 <span className="font-mono text-[11px] text-[#707070]">{new Date().toISOString().slice(0, 10)}</span>
               </div>
-              <div className="space-y-2 text-xs">
-                <div>
-                  <div className="flex justify-between mb-1">
-                    <span>نسبة تحقيق المستهدف التشغيلي</span>
-                    <span className="font-mono text-[#141414]">94%</span>
-                  </div>
-                  <div className="w-full h-2 bg-[#262626] rounded-full overflow-hidden">
-                    <div className="h-full bg-[#141414] rounded-full" style={{ width: '94%' }} />
-                  </div>
+              <div className="space-y-2 text-xs text-[#707070]">
+                <div className="flex justify-between p-2.5 rounded-xl bg-white border border-[#e0e0e0]">
+                  <span>تدفق البيانات التشغيلي</span>
+                  <span className="font-bold text-[#141414]">مربوط ببيانات الشركة الحية</span>
                 </div>
-                <div>
-                  <div className="flex justify-between mb-1">
-                    <span>كفاءة التحصيل المالي والالتزام الضريبي</span>
-                    <span className="font-mono text-[#141414]">98%</span>
-                  </div>
-                  <div className="w-full h-2 bg-[#262626] rounded-full overflow-hidden">
-                    <div className="h-full bg-[#141414] rounded-full" style={{ width: '98%' }} />
-                  </div>
+                <div className="flex justify-between p-2.5 rounded-xl bg-white border border-[#e0e0e0]">
+                  <span>كفاءة التحصيل والالتزام الضريبي</span>
+                  <span className="font-bold text-[#141414]">تحديث من سجلات ZATCA</span>
                 </div>
               </div>
             </div>

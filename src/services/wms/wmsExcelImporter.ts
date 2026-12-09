@@ -60,13 +60,15 @@ export interface ExcelExtractionResult {
   };
 }
 
-function excelSerialToDateString(val: unknown): string {
-  if (typeof val === 'number' && val > 35000 && val < 60000) {
+function excelSerialToDateString(val: unknown): { raw: string; fromExcelSerial: boolean } {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 35000 && val < 60000) {
     const utcDays = Math.floor(val - 25569);
     const d = new Date(utcDays * 86400 * 1000);
-    return d.toISOString().slice(0, 10);
+    if (!Number.isNaN(d.getTime())) {
+      return { raw: d.toISOString().slice(0, 10), fromExcelSerial: true };
+    }
   }
-  return String(val ?? '').trim();
+  return { raw: String(val ?? '').trim(), fromExcelSerial: false };
 }
 
 function normalizeHeader(cell: unknown): string {
@@ -127,11 +129,13 @@ function detectLayoutAndExtract(
         const rawName = String(row[colIdx] ?? '').trim();
         if (!rawName) return;
         const rawQty = String(row[colIdx + 1] ?? '1').trim();
-        const rawDate = excelSerialToDateString(row[colIdx + 2]);
+        const rawDateCell = excelSerialToDateString(row[colIdx + 2]);
 
         const canonical = canonicalizeItemName(rawName);
         const parsedQty = parseQtyAndUom(rawQty, canonical);
-        const parsedDate = parseAndRepairDate(rawDate, todayIso);
+        const parsedDate = rawDateCell.fromExcelSerial
+          ? { iso: rawDateCell.raw, autoCorrected: false, original: undefined }
+          : parseAndRepairDate(rawDateCell.raw, todayIso);
         const matched = findExisting(canonical);
         const ben = extractBeneficiaryAndRecipient(rawName);
 
@@ -266,8 +270,10 @@ function detectLayoutAndExtract(
     const explicitUom = uomCol >= 0 ? String(row[uomCol] ?? '').trim() : '';
     const canonical = canonicalizeItemName(rawName);
     const parsedQty = parseQtyAndUom(explicitUom ? `${rawQtyCell} ${explicitUom}` : rawQtyCell, canonical);
-    const rawDate = dateCol >= 0 ? excelSerialToDateString(row[dateCol]) : todayIso;
-    const parsedDate = parseAndRepairDate(rawDate, todayIso);
+    const rawDateCell = dateCol >= 0 ? excelSerialToDateString(row[dateCol]) : { raw: todayIso, fromExcelSerial: true };
+    const parsedDate = rawDateCell.fromExcelSerial
+      ? { iso: rawDateCell.raw, autoCorrected: false, original: undefined }
+      : parseAndRepairDate(rawDateCell.raw, todayIso);
     const unitCost = costCol >= 0 ? Number(String(row[costCol] ?? '0').replace(/[^\d.]/g, '')) || 0 : 0;
     const matched = findExisting(canonical);
     const benAuto = extractBeneficiaryAndRecipient(rawName);
@@ -368,7 +374,6 @@ export const wmsExcelImporter = {
 
     // Remember original allowNegativeStock to allow smooth historical batch import if user imports both IN & OUT
     const prevAllowNeg = wmsEngineService.getState().settings.allowNegativeStock;
-    const prevCostMode = wmsEngineService.getState().settings.costingMode;
 
     // Sort GRN & SRN first so stock exists before GIN deductions!
     const orderWeight = (k: ExtractedWmsRow['kind']) => (k === 'GRN' ? 0 : k === 'SRN' ? 1 : k === 'ADJ' ? 2 : 3);
@@ -448,7 +453,7 @@ export const wmsExcelImporter = {
               itemId: item.id,
               enteredQty: row.enteredQty,
               enteredUom: row.enteredUom || item.baseUom,
-              unitCost: row.unitCost || item.avgUnitCost || (prevCostMode === 'mandatory' ? 0 : 0),
+              unitCost: row.unitCost || item.avgUnitCost || item.lastPurchaseCost || 0,
             },
           ],
         },

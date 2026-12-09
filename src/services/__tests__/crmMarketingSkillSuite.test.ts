@@ -17,7 +17,15 @@ import {
   calculateReferralEconomics,
   validateReferralAntiFraud,
   preparePdplCompliantBroadcast,
+  convertWonLeadToClientAndContract,
+  qualifyLeadWithCvOrWaitlist,
+  dispatchPdplLeadWhatsAppAction,
+  captureInboundWhatsAppAsCrmLead,
+  evaluateContract90DayGuarantee,
+  submitCustomerCsatSurvey,
+  buildCustomer360Profile,
 } from '../crmMarketingEngine';
+import { realErpDataStore } from '../realErpDataStore';
 
 const TEST_CRM_CAMPAIGNS: CrmAdCampaign[] = [
   {
@@ -372,5 +380,151 @@ describe('Skill-Driven Saudi CRM, Paid Ads & Moaz Marketing Hub Suite', () => {
     expect(broadcast.approvedPayloads).toHaveLength(1);
     expect(broadcast.blockedByPdplCount).toBe(2);
     expect(broadcast.approvedPayloads[0].formattedMessage).toContain('لإلغاء الاشتراك الفوري');
+  });
+
+  it('converts won lead to deduplicated client, reserves matching CV, creates contract draft, and updates campaign ROAS', async () => {
+    await realErpDataStore.saveRecords('clients', []);
+    await realErpDataStore.saveRecords('contracts', []);
+    await realErpDataStore.saveRecords('crm_marketing_campaigns', [TEST_CRM_CAMPAIGNS[0]]);
+    await realErpDataStore.saveRecords('cvs', [
+      {
+        id: 'CV-ROW-1',
+        company_id: 'SAF',
+        cv_code: 'CV-SAF-901',
+        maid_name: 'Maria Santos',
+        maid_name_ar: 'ماريا سانتوس',
+        nationality: 'الفلبين',
+        job: 'عاملة منزلية',
+        type: 'استقدام',
+        status: 'متاح',
+      },
+    ]);
+
+    const leadToWin: CrmLead = {
+      ...TEST_CRM_LEADS[0],
+      preferred_nationality: 'الفلبين',
+    };
+
+    const res = await convertWonLeadToClientAndContract({
+      lead: leadToWin,
+      actorName: 'معاذ الخضر',
+    });
+
+    expect(res.updatedLead.stage).toBe('won');
+    expect(res.contractType).toBe('recruitment');
+    expect(res.reservedCvCode).toBe('CV-SAF-901');
+    expect(res.reusedExistingClient).toBe(false);
+
+    const savedCvs = await realErpDataStore.getRecords<{ id: string } & Record<string, unknown>>('cvs', []);
+    expect(savedCvs[0].status).toBe('محجوز');
+
+    const savedContracts = await realErpDataStore.getRecords<{ id: string } & Record<string, unknown>>('contracts', []);
+    expect(savedContracts).toHaveLength(1);
+    expect(savedContracts[0].contract_number).toBe(res.contractNumber);
+
+    const savedCampaigns = await realErpDataStore.getRecords<CrmAdCampaign>('crm_marketing_campaigns', []);
+    expect(savedCampaigns[0].won_contracts_count).toBe(27);
+    expect(savedCampaigns[0].revenue_sar).toBe(429000 + 16500);
+
+    // Second contract for same phone reuses existing client record (zero duplication)
+    const secondRes = await convertWonLeadToClientAndContract({
+      lead: { ...leadToWin, id: 'LED-2026-999', service_interest: 'باقة تأجير عمالة منزلية' },
+    });
+    expect(secondRes.reusedExistingClient).toBe(true);
+    expect(secondRes.contractType).toBe('rental');
+  });
+
+  it('qualifies leads via CV match or waitlist, captures inbound WhatsApp chats, and enforces PDPL Art. 25', async () => {
+    await realErpDataStore.saveRecords('cvs', []);
+    await realErpDataStore.saveRecords('ai_cv_waitlist', []);
+    await realErpDataStore.saveRecords('crm_leads', []);
+    await realErpDataStore.saveRecords('whatsapp_messages', []);
+    await realErpDataStore.saveRecords('ai_voice_dnc_list', []);
+
+    // When no matching CV exists -> enrolls in `ai_cv_waitlist`
+    const captured = await captureInboundWhatsAppAsCrmLead({
+      clientName: 'فهد السبيعي',
+      phone: '+966559988776',
+      lastMessage: 'أرغب في استقدام عاملة منزلية من إندونيسيا',
+      companyId: 'SAF',
+    });
+
+    expect(captured.createdNew).toBe(true);
+    expect(captured.qualification.outcome).toBe('waitlisted');
+    expect(captured.lead.preferred_nationality).toBe('إندونيسيا');
+    expect(captured.lead.waitlist_id).toContain('WL-SAF-');
+
+    // Unsubscribed lead is blocked from promotional WhatsApp dispatch
+    await unsubscribeMarketingImmediately('+966559988776');
+    const blockedDispatch = await dispatchPdplLeadWhatsAppAction({
+      lead: captured.lead,
+      messageText: 'عرض خصم ترويجي خاص',
+      isPromotional: true,
+    });
+    expect(blockedDispatch.sent).toBe(false);
+    expect(blockedDispatch.blockedByPdpl).toBe(true);
+  });
+
+  it('tracks Musaned 90-day guarantee escrow and opens proactive rescue ticket on low CSAT/NPS', async () => {
+    await realErpDataStore.saveRecords('complaints', []);
+    await realErpDataStore.saveRecords('crm_csat_surveys', []);
+
+    const twentyDaysAgo = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    await realErpDataStore.saveRecords('contracts', [
+      {
+        id: 'RC-SAF-501',
+        company_id: 'SAF',
+        contract_number: 'RC-SAF-501',
+        client_name: 'سلمان الدوسري',
+        client_phone: '+966504433221',
+        maid_name: 'Ana Reyes',
+        nationality: 'الفلبين',
+        total_amount: 17250,
+        stage: 'وصول',
+        created_at: twentyDaysAgo,
+      },
+    ]);
+
+    const gCheck = evaluateContract90DayGuarantee({
+      id: 'RC-SAF-501',
+      contract_number: 'RC-SAF-501',
+      maid_name: 'Ana Reyes',
+      nationality: 'الفلبين',
+      stage: 'وصول',
+      created_at: twentyDaysAgo,
+    });
+    expect(gCheck.escrowHoldActive).toBe(true);
+    expect(gCheck.daysRemaining).toBe(70);
+    expect(gCheck.guaranteeState).toBe('ساري ضمن الـ 90 يوماً');
+
+    // Low CSAT triggers automatic rescue ticket in `complaints`
+    const csatRes = await submitCustomerCsatSurvey({
+      companyId: 'SAF',
+      clientId: 'CLI-SAF-501',
+      clientName: 'سلمان الدوسري',
+      clientPhone: '+966504433221',
+      contractRef: 'RC-SAF-501',
+      branch: 'فرع الرياض الرئيسي',
+      triggerStage: 'day_30',
+      csatScore: 2,
+      npsScore: 4,
+      feedbackText: 'تحتاج العاملة توجيهاً إضافياً في الطبخ',
+    });
+
+    expect(csatRes.proactiveTicketId).toBeDefined();
+
+    const profile360 = await buildCustomer360Profile({
+      id: 'CLI-SAF-501',
+      company_id: 'SAF',
+      name: 'سلمان الدوسري',
+      phone: '+966504433221',
+      national_id: '1055443322',
+      branch: 'فرع الرياض الرئيسي',
+    });
+
+    expect(profile360.guaranteeContracts).toHaveLength(1);
+    expect(profile360.openComplaintsCount).toBe(1);
+    expect(profile360.avgCsatScore).toBe(2);
+    expect(profile360.avgNpsScore).toBe(4);
   });
 });

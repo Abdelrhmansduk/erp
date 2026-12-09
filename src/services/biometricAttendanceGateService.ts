@@ -24,12 +24,24 @@ import {
 } from './hrShiftAttendanceEngine';
 import { normalizeCanonicalEntityCode } from './entityBrandingService';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
+import {
+  getCachedDeviceTelemetry,
+  resolveDeviceTelemetry,
+} from './deviceTelemetryService';
+import {
+  bytesToBase64Url,
+  computeEmployeeUserHandle,
+  getStoredBiometricCredentials,
+  verifyWebAuthnAssertionCryptographically,
+  type RegisteredBiometricCredential,
+} from './webAuthnBiometricService';
 
 export type GateDirection = 'CHECK_IN' | 'CHECK_OUT';
 export type GateVerificationChannel =
   | 'BIOMETRIC_CAMERA'
   | 'BARCODE_CAMERA'
-  | 'BARCODE_SCANNER';
+  | 'BARCODE_SCANNER'
+  | 'DESKTOP_QR_PHONE_SCAN';
 
 export type EmployeeGatePolicyMode =
   | 'BIOMETRIC_WITH_BARCODE_FALLBACK'
@@ -46,6 +58,10 @@ export interface SessionAttendanceStamp {
   cameraCaptured: boolean;
   snapshotHash?: string;
   badgeCode: string;
+  ipAddress?: string;
+  browserInfo?: string;
+  deviceInfo?: string;
+  deviceFingerprint?: string;
   verifiedAtIso: string;
 }
 
@@ -99,6 +115,10 @@ export interface EmployeeBiometricGateProfile {
   lastCheckOutSnapshot?: string;
   lastCheckOutHash?: string;
   lastWorkHours?: number;
+  lastIpAddress?: string;
+  lastBrowserInfo?: string;
+  lastDeviceInfo?: string;
+  registeredDeviceFingerprint?: string;
   verifiedSessionsCount: number;
   checkedInToday: boolean;
   checkedOutToday: boolean;
@@ -123,6 +143,10 @@ interface StoredEmployeeGateOverride {
   lastCheckOutSnapshot?: string;
   lastCheckOutHash?: string;
   lastWorkHours?: number;
+  lastIpAddress?: string;
+  lastBrowserInfo?: string;
+  lastDeviceInfo?: string;
+  registeredDeviceFingerprint?: string;
   verifiedSessionsCount?: number;
 }
 
@@ -575,9 +599,180 @@ function base64UrlToUint8Array(b64url: string): Uint8Array {
   return out;
 }
 
+const GATE_PUBLIC_KEY_STORAGE_KEY = 'ALSULAIM_BIO_GATE_SPKI_V1';
+
+interface GateStoredPublicKeyRecord {
+  credentialId: string;
+  publicKeySpki: string;
+  publicKeyAlg: number;
+  userHandleB64Url: string;
+  signCount: number;
+  rpId: string;
+  enrolledAt: string;
+}
+
+function readGatePublicKeyMap(): Record<string, GateStoredPublicKeyRecord> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = decryptStoragePayload(localStorage.getItem(GATE_PUBLIC_KEY_STORAGE_KEY));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveGatePublicKeyRecord(userKey: string, rec: GateStoredPublicKeyRecord): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const map = readGatePublicKeyMap();
+    map[userKey] = rec;
+    localStorage.setItem(GATE_PUBLIC_KEY_STORAGE_KEY, encryptStoragePayload(JSON.stringify(map)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isHostnameValidRpId(hostname: string): boolean {
+  if (!hostname) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return false;
+  if (hostname.includes(':') || hostname.startsWith('[')) return false;
+  return true;
+}
+
+function constantTimeBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function verifyWebAuthnResponseEnvelope(params: {
+  response: AuthenticatorResponse | null | undefined;
+  expectedType: 'webauthn.get' | 'webauthn.create';
+  expectedChallenge: Uint8Array;
+  expectedOrigin: string;
+  expectedRpId: string;
+}): Promise<{ ok: boolean; signCount?: number; reasonAr?: string }> {
+  const { response, expectedType, expectedChallenge, expectedOrigin, expectedRpId } = params;
+  if (!response || !response.clientDataJSON) {
+    return {
+      ok: false,
+      reasonAr: 'رفض أمني: استجابة مستشعر البصمة ناقصة (clientDataJSON مفقود).',
+    };
+  }
+
+  let clientData: { type?: string; challenge?: string; origin?: string; crossOrigin?: boolean };
+  try {
+    const jsonStr = new TextDecoder().decode(response.clientDataJSON);
+    clientData = JSON.parse(jsonStr);
+  } catch {
+    return {
+      ok: false,
+      reasonAr: 'رفض أمني: تعذر فك بيانات التحدي (clientDataJSON) من البصمة.',
+    };
+  }
+
+  if (clientData.type !== expectedType) {
+    return {
+      ok: false,
+      reasonAr: 'رفض أمني: نوع عملية WebAuthn لا يطابق طلب التحقق.',
+    };
+  }
+
+  const expectedChallengeB64Url = bytesToBase64Url(expectedChallenge);
+  if (!clientData.challenge || clientData.challenge !== expectedChallengeB64Url) {
+    return {
+      ok: false,
+      reasonAr: 'رفض أمني: رمز التحدي التشفيري (WebAuthn Challenge) غير متطابق أو تم التلاعب به.',
+    };
+  }
+
+  if (clientData.crossOrigin === true) {
+    return {
+      ok: false,
+      reasonAr: 'رفض أمني: تم رفض التحقق من نافذة عابرة للنطاق (Cross-Origin WebAuthn).',
+    };
+  }
+
+  if (expectedOrigin && clientData.origin !== expectedOrigin) {
+    return {
+      ok: false,
+      reasonAr: 'رفض أمني: نطاق المصدر (WebAuthn Origin) غير مطابق لنطاق النظام المعتمد.',
+    };
+  }
+
+  let authDataBuf: ArrayBuffer | undefined;
+  if (expectedType === 'webauthn.get') {
+    authDataBuf = (response as AuthenticatorAssertionResponse).authenticatorData;
+    if (!authDataBuf) {
+      return {
+        ok: false,
+        reasonAr: 'رفض أمني: بيانات المصادق (authenticatorData) مفقودة في تأكيد البصمة.',
+      };
+    }
+  } else {
+    const attRes = response as AuthenticatorAttestationResponse;
+    if (typeof attRes.getAuthenticatorData === 'function') {
+      authDataBuf = attRes.getAuthenticatorData();
+    } else if (!attRes.attestationObject || attRes.attestationObject.byteLength === 0) {
+      return {
+        ok: false,
+        reasonAr: 'رفض أمني: كائن إثبات تسجيل البصمة (attestationObject) مفقود.',
+      };
+    }
+  }
+
+  if (!authDataBuf) {
+    return { ok: true, signCount: 0 };
+  }
+
+  const authBytes = new Uint8Array(authDataBuf);
+  if (authBytes.byteLength < 37) {
+    return {
+      ok: false,
+      reasonAr: 'رفض أمني: طول بيانات المصادق (authenticatorData) غير صالح.',
+    };
+  }
+
+  if (expectedRpId && typeof crypto !== 'undefined' && crypto.subtle) {
+    const expectedRpHash = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(expectedRpId))
+    );
+    const actualRpHash = authBytes.slice(0, 32);
+    if (!constantTimeBytesEqual(actualRpHash, expectedRpHash)) {
+      return {
+        ok: false,
+        reasonAr: 'رفض أمني: بصمة المعرف التنظيمي (RP ID Hash) غير مطابقة لنطاق النظام.',
+      };
+    }
+  }
+
+  const flags = authBytes[32];
+  const userPresent = (flags & 0x01) !== 0;
+  const userVerified = (flags & 0x04) !== 0;
+  if (!userPresent || !userVerified) {
+    return {
+      ok: false,
+      reasonAr: 'رفض أمني: لم يثبت المستشعر التحقق الفعلي من المالك الحيوي (UV/UP مفقود).',
+    };
+  }
+
+  const signCount = new DataView(
+    authBytes.buffer,
+    authBytes.byteOffset + 33,
+    4
+  ).getUint32(0, false);
+  return { ok: true, signCount };
+}
+
 /**
  * Triggers real OS/Hardware Biometric prompt (Windows Hello / Touch ID / Fingerprint) via WebAuthn,
  * bound exclusively to the specific employee (`userKey`).
+ * Verifies WebAuthn challenge, origin, RP ID hash, UV/UP flags, ownership, and cryptographic signature.
  * If the employee's policy is set to `BARCODE_PRIMARY` or hardware is absent, returns `fallbackToBarcode: true`.
  */
 export async function authenticateWithHardwareBiometric(
@@ -605,61 +800,212 @@ export async function authenticateWithHardwareBiometric(
     };
   }
 
-  const credMap = readStoredCredentialMap();
-  const existingCredId = credMap[userKey];
-
-  // Exclude credentials registered to OTHER employees on shared devices so Employee B cannot verify with Employee A's passkey
-  const otherEmployeeCreds = Object.entries(credMap)
-    .filter(([k, v]) => k !== userKey && Boolean(v))
-    .map(([, v]) => ({
-      type: 'public-key' as const,
-      id: base64UrlToUint8Array(v) as unknown as BufferSource,
-      transports: ['internal'] as AuthenticatorTransport[],
-    }));
-
-  const challenge = new Uint8Array(32);
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    crypto.getRandomValues(challenge);
-  } else {
-    for (let i = 0; i < 32; i++) challenge[i] = (i * 17 + 43) & 0xff;
+  if (typeof crypto === 'undefined' || !crypto.getRandomValues) {
+    return {
+      ok: false,
+      fallbackToBarcode: true,
+      reasonAr:
+        'تعذر توليد تحدٍّ تشفيري آمن لمستشعر البصمة — تم التحويل إلى التحقق عبر الباركود الوظيفي.',
+    };
   }
 
+  const targetEmailLower = (user.email || '').trim().toLowerCase();
+  const expectedOrigin =
+    typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+      ? window.location.origin
+      : '';
+  const expectedRpId =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'localhost';
+
+  const credMap = readStoredCredentialMap();
+  const existingCredId = credMap[userKey];
+  const gatePubKeyMap = readGatePublicKeyMap();
+  const gatePubKey = gatePubKeyMap[userKey];
+
+  const [allSystemCreds, userSystemCreds] = await Promise.all([
+    getStoredBiometricCredentials().catch(() => [] as RegisteredBiometricCredential[]),
+    getStoredBiometricCredentials(user.email || userKey).catch(
+      () => [] as RegisteredBiometricCredential[]
+    ),
+  ]);
+
+  const otherEmployeeCredIdSet = new Set<string>();
+  for (const [k, v] of Object.entries(credMap)) {
+    if (k !== userKey && v) otherEmployeeCredIdSet.add(v);
+  }
+  for (const sysCred of allSystemCreds) {
+    const ownerEmail = (sysCred.email || '').trim().toLowerCase();
+    const ownerUsername = (sysCred.username || '').trim().toLowerCase();
+    const sameUser =
+      (targetEmailLower && ownerEmail === targetEmailLower) ||
+      (user.username && ownerUsername === user.username.trim().toLowerCase()) ||
+      sysCred.userId === userKey;
+    if (!sameUser && sysCred.credentialId) {
+      otherEmployeeCredIdSet.add(sysCred.credentialId);
+    }
+  }
+
+  // Exclude credentials registered to OTHER employees on shared devices so Employee B cannot verify with Employee A's passkey
+  const otherEmployeeCreds = Array.from(otherEmployeeCredIdSet).map((id) => ({
+    type: 'public-key' as const,
+    id: base64UrlToUint8Array(id) as unknown as BufferSource,
+    transports: ['internal'] as AuthenticatorTransport[],
+  }));
+
+  const challenge = new Uint8Array(32);
+  crypto.getRandomValues(challenge);
+
   try {
-    if (existingCredId) {
+    const allowedCredIdList = Array.from(
+      new Set(
+        [existingCredId, ...userSystemCreds.map((c) => c.credentialId)].filter(
+          (id): id is string => Boolean(id) && !otherEmployeeCredIdSet.has(id)
+        )
+      )
+    );
+
+    if (allowedCredIdList.length > 0) {
       const assertion = (await navigator.credentials.get({
         publicKey: {
           challenge,
-          allowCredentials: [
-            {
-              type: 'public-key',
-              id: base64UrlToUint8Array(existingCredId) as unknown as BufferSource,
-              transports: ['internal'],
-            },
-          ],
+          ...(isHostnameValidRpId(expectedRpId) ? { rpId: expectedRpId } : {}),
+          allowCredentials: allowedCredIdList.map((id) => ({
+            type: 'public-key' as const,
+            id: base64UrlToUint8Array(id) as unknown as BufferSource,
+            transports: ['internal'] as AuthenticatorTransport[],
+          })),
           userVerification: 'required',
           timeout: 45000,
         },
       })) as PublicKeyCredential | null;
 
-      if (assertion) {
-        const matchedId = bufferToBase64Url(assertion.rawId);
+      if (!assertion) {
         return {
-          ok: true,
-          credentialId: matchedId,
+          ok: false,
+          fallbackToBarcode: true,
+          reasonAr: 'تعذر إتمام قراءة البصمة المسجلة — يمكنك المتابعة فوراً عبر الباركود الوظيفي الخاص بك.',
         };
       }
+
+      const matchedId = bufferToBase64Url(assertion.rawId);
+      if (otherEmployeeCredIdSet.has(matchedId) || !allowedCredIdList.includes(matchedId)) {
+        return {
+          ok: false,
+          fallbackToBarcode: false,
+          reasonAr: 'رفض أمني: البصمة المستخدمة لا تطابق السجل الحيوي الخاص بهذا الموظف.',
+        };
+      }
+
+      const envelopeCheck = await verifyWebAuthnResponseEnvelope({
+        response: assertion.response,
+        expectedType: 'webauthn.get',
+        expectedChallenge: challenge,
+        expectedOrigin,
+        expectedRpId,
+      });
+      if (!envelopeCheck.ok) {
+        return {
+          ok: false,
+          fallbackToBarcode: false,
+          reasonAr: envelopeCheck.reasonAr || 'رفض أمني: فشل التحقق من خصائص استجابة البصمة.',
+        };
+      }
+
+      const candidateCreds: RegisteredBiometricCredential[] = [...userSystemCreds];
+      if (
+        gatePubKey &&
+        gatePubKey.credentialId === matchedId &&
+        gatePubKey.publicKeySpki &&
+        !candidateCreds.some((c) => c.credentialId === matchedId)
+      ) {
+        candidateCreds.push({
+          id: `GATE-${userKey}`,
+          credentialId: gatePubKey.credentialId,
+          userId: user.id || userKey,
+          username: user.username || userKey,
+          email: user.email,
+          fullName: user.full_name || user.username || userKey,
+          companyId: user.company_id,
+          deviceName: 'Hardware Platform Biometric Gate',
+          authenticatorType: 'generic-biometric',
+          biometricType: 'بصمة مزدوجة',
+          publicKeySpki: gatePubKey.publicKeySpki,
+          publicKeyAlg: gatePubKey.publicKeyAlg,
+          userHandleB64Url: gatePubKey.userHandleB64Url,
+          signCount: gatePubKey.signCount,
+          rpId: gatePubKey.rpId,
+          enrolledAt: gatePubKey.enrolledAt,
+          systemScope: 'ATTENDANCE_GATE',
+          status: 'نشط',
+        });
+      }
+
+      const matchingWithSpki = candidateCreds.find(
+        (c) => c.credentialId === matchedId && Boolean(c.publicKeySpki)
+      );
+      if (matchingWithSpki) {
+        const cryptoCheck = await verifyWebAuthnAssertionCryptographically({
+          assertion,
+          expectedChallenge: challenge,
+          expectedOrigin,
+          expectedRpId,
+          targetEmail: user.email || user.username || userKey,
+          allowedCredentialsForUser: candidateCreds,
+          allSystemCredentials: allSystemCreds,
+        });
+        if (!cryptoCheck.verified) {
+          return {
+            ok: false,
+            fallbackToBarcode: !cryptoCheck.tamperedOrMismatch,
+            reasonAr:
+              cryptoCheck.reasonAr ||
+              'رفض أمني: فشل التحقق التشفيري من توقيع البصمة الحيوية لهذا الموظف.',
+          };
+        }
+        if (
+          gatePubKey &&
+          gatePubKey.credentialId === matchedId &&
+          typeof cryptoCheck.newSignCount === 'number'
+        ) {
+          saveGatePublicKeyRecord(userKey, {
+            ...gatePubKey,
+            signCount: cryptoCheck.newSignCount,
+          });
+        }
+      } else if (
+        gatePubKey &&
+        gatePubKey.credentialId === matchedId &&
+        typeof envelopeCheck.signCount === 'number' &&
+        envelopeCheck.signCount > 0 &&
+        gatePubKey.signCount > 0 &&
+        envelopeCheck.signCount <= gatePubKey.signCount
+      ) {
+        return {
+          ok: false,
+          fallbackToBarcode: false,
+          reasonAr: 'رفض أمني: تم رصد تكرار أو استنساخ عداد التوقيع (SignCount Rollback).',
+        };
+      }
+
+      return {
+        ok: true,
+        credentialId: matchedId,
+      };
     }
 
     // First-time platform biometric enrollment dedicated to THIS employee
-    const userIdBytes = new TextEncoder().encode(`KAS-BIO:${userKey}`.slice(0, 64));
+    const userIdBytes = await computeEmployeeUserHandle(user.email || userKey);
     const created = (await navigator.credentials.create({
       publicKey: {
         challenge,
         rp: {
+          ...(isHostnameValidRpId(expectedRpId) ? { id: expectedRpId } : {}),
           name: 'منظومة الموارد المؤسسية — البصمة الحيوية للموظف',
         },
         user: {
-          id: userIdBytes,
+          id: userIdBytes as unknown as BufferSource,
           name: user.email || userKey,
           displayName: `${user.full_name || user.username || 'موظف معتمد'} (${userKey})`,
         },
@@ -678,7 +1024,51 @@ export async function authenticateWithHardwareBiometric(
     })) as PublicKeyCredential | null;
 
     if (created) {
+      const envelopeCheck = await verifyWebAuthnResponseEnvelope({
+        response: created.response,
+        expectedType: 'webauthn.create',
+        expectedChallenge: challenge,
+        expectedOrigin,
+        expectedRpId,
+      });
+      if (!envelopeCheck.ok) {
+        return {
+          ok: false,
+          fallbackToBarcode: false,
+          reasonAr: envelopeCheck.reasonAr || 'رفض أمني: فشل التحقق من بيانات تسجيل البصمة الحيوية.',
+        };
+      }
+
       const encodedId = bufferToBase64Url(created.rawId);
+      if (otherEmployeeCredIdSet.has(encodedId)) {
+        return {
+          ok: false,
+          fallbackToBarcode: false,
+          reasonAr: 'رفض أمني: هذا المعرف الحيوي مسجل مسبقاً لموظف آخر على نفس الجهاز.',
+        };
+      }
+
+      const attRes = created.response as AuthenticatorAttestationResponse;
+      if (typeof attRes.getPublicKey === 'function') {
+        try {
+          const spkiBuf = attRes.getPublicKey();
+          if (spkiBuf) {
+            const alg = typeof attRes.getPublicKeyAlgorithm === 'function' ? attRes.getPublicKeyAlgorithm() : -7;
+            saveGatePublicKeyRecord(userKey, {
+              credentialId: encodedId,
+              publicKeySpki: bytesToBase64Url(spkiBuf),
+              publicKeyAlg: alg,
+              userHandleB64Url: bytesToBase64Url(userIdBytes),
+              signCount: envelopeCheck.signCount ?? 0,
+              rpId: expectedRpId,
+              enrolledAt: new Date().toISOString(),
+            });
+          }
+        } catch {
+          // Non-fatal if browser denies getPublicKey extraction
+        }
+      }
+
       saveStoredCredentialId(userKey, encodedId);
       updateEmployeeOverride(userKey, {
         biometricEnrolled: true,
@@ -736,6 +1126,7 @@ export async function logCrossEmployeeGateMismatch(params: {
   direction: GateDirection;
 }): Promise<void> {
   try {
+    const telemetry = getCachedDeviceTelemetry();
     const identity = generateEmployeeBarcodeIdentity(params.currentUser);
     const empName = params.currentUser.full_name || params.currentUser.username || 'موظف';
     await realErpDataStore.addRecord<any>('activity_log', {
@@ -745,11 +1136,16 @@ export async function logCrossEmployeeGateMismatch(params: {
       role: params.currentUser.role || 'موظف',
       action_type: 'رفض باركود غير مطابق للموظف',
       module: 'الحضور والانصراف والأمان الحيوي',
+      ip_address: telemetry.ipAddress,
+      browser_info: telemetry.browserLabel,
+      device_info: telemetry.compactDeviceBrowser,
+      device: telemetry.compactDeviceBrowser,
+      device_fingerprint: telemetry.deviceFingerprint,
       details: `محاولة ${
         params.direction === 'CHECK_IN' ? 'دخول' : 'خروج'
       } برمز (${params.attemptedInput}) ${
         params.otherEmployeeName ? `الخاص بالموظف (${params.otherEmployeeName})` : 'غير مطابق'
-      } أثناء جلسة (${empName}). تم الرفض آلياً.`,
+      } أثناء جلسة (${empName}) من IP (${telemetry.ipAddress}) ومتصفح (${telemetry.browserLabel}). تم الرفض آلياً.`,
       severity: 'مرتفع',
       created_at: new Date().toISOString().replace('T', ' ').slice(0, 16),
     });
@@ -769,6 +1165,11 @@ export async function recordGateAttendanceAction(params: {
   channel: GateVerificationChannel;
   cameraCaptured: boolean;
   snapshotDataUrl?: string | null;
+  officeIpMatched?: boolean;
+  officeSceneVerified?: boolean;
+  officeSceneVerdict?: string;
+  officeSceneObjects?: string[];
+  disableAutoOvertime?: boolean;
   now?: Date;
 }): Promise<{
   timeHHMM: string;
@@ -802,6 +1203,11 @@ export async function recordGateAttendanceAction(params: {
   const verificationMethod: AttendanceVerificationMethod =
     params.channel === 'BIOMETRIC_CAMERA' ? 'BIOMETRIC_ZKT' : 'KIOSK_TABLET';
 
+  const telemetry = await resolveDeviceTelemetry().catch(() => getCachedDeviceTelemetry());
+  const networkLocationLabel = telemetry.city
+    ? `${telemetry.city} (${telemetry.country})`
+    : telemetry.country || 'SA';
+
   const shifts = await realErpDataStore.getRecords<any>('hr_shifts', DEFAULT_HR_SHIFTS);
   const activeShift =
     (Array.isArray(shifts) && shifts.length > 0 ? shifts[0] : null) || DEFAULT_HR_SHIFTS[0];
@@ -818,6 +1224,11 @@ export async function recordGateAttendanceAction(params: {
 
   let workHours = 0;
   const prevOverride = readOverridesMap()[userKey] || {};
+  const registeredFingerprint =
+    prevOverride.registeredDeviceFingerprint || telemetry.deviceFingerprint;
+  const isDifferentDevice =
+    Boolean(prevOverride.registeredDeviceFingerprint) &&
+    prevOverride.registeredDeviceFingerprint !== telemetry.deviceFingerprint;
 
   if (params.direction === 'CHECK_IN') {
     const effectiveCheckIn =
@@ -839,13 +1250,28 @@ export async function recordGateAttendanceAction(params: {
         ? evalRes.workHours
         : 0;
 
+    const officeExtras = {
+      ...(params.officeIpMatched !== undefined ? { office_ip_matched: params.officeIpMatched } : {}),
+      ...(params.officeSceneVerified !== undefined ? { office_scene_verified: params.officeSceneVerified } : {}),
+      ...(params.officeSceneVerdict ? { office_scene_verdict: params.officeSceneVerdict } : {}),
+      ...(params.officeSceneObjects && params.officeSceneObjects.length > 0
+        ? { office_scene_objects: params.officeSceneObjects }
+        : {}),
+    };
+
     if (existingToday) {
       await realErpDataStore.updateRecord<any>('attendances', existingToday.id, {
         employee_key: userKey,
         badge_code: identity.badgeCode,
         verification_method: verificationMethod,
         check_in_channel: params.channel,
+        ip_address: telemetry.ipAddress,
+        browser_info: telemetry.browserLabel,
+        device_info: telemetry.compactDeviceBrowser,
+        device_fingerprint: telemetry.deviceFingerprint,
+        network_location: networkLocationLabel,
         kiosk_photo_captured: Boolean(existingToday.kiosk_photo_captured || params.cameraCaptured),
+        ...officeExtras,
         ...(snapshotHash ? { kiosk_photo_hash: snapshotHash } : {}),
         ...(compactSnapshot ? { check_in_snapshot: compactSnapshot } : {}),
       });
@@ -869,6 +1295,12 @@ export async function recordGateAttendanceAction(params: {
         overtime_minutes: 0,
         verification_method: verificationMethod,
         check_in_channel: params.channel,
+        ip_address: telemetry.ipAddress,
+        browser_info: telemetry.browserLabel,
+        device_info: telemetry.compactDeviceBrowser,
+        device_fingerprint: telemetry.deviceFingerprint,
+        network_location: networkLocationLabel,
+        ...officeExtras,
         distance_meters: 0,
         mock_location_detected: false,
         is_holiday_work: false,
@@ -885,6 +1317,10 @@ export async function recordGateAttendanceAction(params: {
       lastCheckInDate: dateIso,
       lastCheckInTime: effectiveCheckIn,
       lastCheckInChannel: params.channel,
+      lastIpAddress: telemetry.ipAddress,
+      lastBrowserInfo: telemetry.browserLabel,
+      lastDeviceInfo: telemetry.compactDeviceBrowser,
+      registeredDeviceFingerprint: registeredFingerprint,
       ...(compactSnapshot ? { lastCheckInSnapshot: compactSnapshot } : {}),
       ...(snapshotHash ? { lastCheckInHash: snapshotHash } : {}),
       verifiedSessionsCount: (prevOverride.verifiedSessionsCount || 0) + 1,
@@ -901,6 +1337,10 @@ export async function recordGateAttendanceAction(params: {
       cameraCaptured: params.cameraCaptured,
       snapshotHash: snapshotHash || undefined,
       badgeCode: identity.badgeCode,
+      ipAddress: telemetry.ipAddress,
+      browserInfo: telemetry.browserLabel,
+      deviceInfo: telemetry.compactDeviceBrowser,
+      deviceFingerprint: telemetry.deviceFingerprint,
       verifiedAtIso: now.toISOString(),
     };
 
@@ -930,6 +1370,15 @@ export async function recordGateAttendanceAction(params: {
       shift: activeShift,
     });
     workHours = evalRes.workHours;
+    const effectiveOvertimeMinutes = params.disableAutoOvertime ? 0 : evalRes.overtimeMinutes;
+    const officeOutExtras = {
+      ...(params.officeIpMatched !== undefined ? { office_ip_matched: params.officeIpMatched } : {}),
+      ...(params.officeSceneVerified !== undefined ? { office_scene_verified: params.officeSceneVerified } : {}),
+      ...(params.officeSceneVerdict ? { office_scene_verdict: params.officeSceneVerdict } : {}),
+      ...(params.officeSceneObjects && params.officeSceneObjects.length > 0
+        ? { office_scene_objects: params.officeSceneObjects }
+        : {}),
+    };
 
     if (existingToday) {
       await realErpDataStore.updateRecord<any>('attendances', existingToday.id, {
@@ -939,9 +1388,15 @@ export async function recordGateAttendanceAction(params: {
         work_hours: evalRes.workHours,
         late_minutes: evalRes.lateMinutes,
         early_leave_minutes: evalRes.earlyLeaveMinutes,
-        overtime_minutes: evalRes.overtimeMinutes,
+        overtime_minutes: effectiveOvertimeMinutes,
         verification_method: verificationMethod,
         check_out_channel: params.channel,
+        ip_address: telemetry.ipAddress,
+        browser_info: telemetry.browserLabel,
+        device_info: telemetry.compactDeviceBrowser,
+        device_fingerprint: telemetry.deviceFingerprint,
+        network_location: networkLocationLabel,
+        ...officeOutExtras,
         status: evalRes.status,
         kiosk_photo_captured: Boolean(existingToday.kiosk_photo_captured || params.cameraCaptured),
         ...(snapshotHash ? { check_out_photo_hash: snapshotHash } : {}),
@@ -964,9 +1419,15 @@ export async function recordGateAttendanceAction(params: {
         work_hours: evalRes.workHours,
         late_minutes: evalRes.lateMinutes,
         early_leave_minutes: evalRes.earlyLeaveMinutes,
-        overtime_minutes: evalRes.overtimeMinutes,
+        overtime_minutes: effectiveOvertimeMinutes,
         verification_method: verificationMethod,
         check_out_channel: params.channel,
+        ip_address: telemetry.ipAddress,
+        browser_info: telemetry.browserLabel,
+        device_info: telemetry.compactDeviceBrowser,
+        device_fingerprint: telemetry.deviceFingerprint,
+        network_location: networkLocationLabel,
+        ...officeOutExtras,
         distance_meters: 0,
         mock_location_detected: false,
         is_holiday_work: false,
@@ -983,6 +1444,10 @@ export async function recordGateAttendanceAction(params: {
       lastCheckOutDate: dateIso,
       lastCheckOutTime: timeHHMM,
       lastCheckOutChannel: params.channel,
+      lastIpAddress: telemetry.ipAddress,
+      lastBrowserInfo: telemetry.browserLabel,
+      lastDeviceInfo: telemetry.compactDeviceBrowser,
+      registeredDeviceFingerprint: registeredFingerprint,
       ...(compactSnapshot ? { lastCheckOutSnapshot: compactSnapshot } : {}),
       ...(snapshotHash ? { lastCheckOutHash: snapshotHash } : {}),
       lastWorkHours: evalRes.workHours,
@@ -994,32 +1459,52 @@ export async function recordGateAttendanceAction(params: {
   // Persist per-employee gate summary into `hr_employee_biometric_profiles` table for audit/reporting
   try {
     const profileObj = await getEmployeeGateProfile(params.user, now);
-    const existingProfiles = await realErpDataStore.getRecords<any>(
-      'hr_employee_biometric_profiles',
-      []
-    );
-    const matchedRow = (Array.isArray(existingProfiles) ? existingProfiles : []).find(
-      (r: any) => r && r.employeeKey === userKey
-    );
-    if (matchedRow) {
-      await realErpDataStore.updateRecord<any>(
-        'hr_employee_biometric_profiles',
-        matchedRow.id,
-        profileObj
-      );
-    } else {
-      await realErpDataStore.addRecord<any>('hr_employee_biometric_profiles', {
-        id: `BIOPROF-${empId}`,
+    const bioRowId = `BIOPROF-${empId}`;
+    await realErpDataStore.addRecord<any>('hr_employee_biometric_profiles', {
+      ...profileObj,
+      id: bioRowId,
+      company_id: profileObj.companyCode || companyId,
+      employee_key: profileObj.employeeKey,
+      employee_id: profileObj.employeeId,
+      full_name: profileObj.fullName,
+      badge_code: profileObj.badgeCode,
+      short_pin_code: profileObj.shortPinCode,
+      barcode_version: profileObj.barcodeVersion,
+      gate_policy: profileObj.gatePolicy,
+      require_live_camera: profileObj.requireLiveCamera,
+      biometric_enrolled: profileObj.biometricEnrolled,
+      biometric_enrolled_at: profileObj.biometricEnrolledAt || null,
+      biometric_credential_hint: profileObj.biometricCredentialHint || null,
+      last_check_in_date: profileObj.lastCheckInDate || null,
+      last_check_in_time: profileObj.lastCheckInTime || null,
+      last_check_in_channel: profileObj.lastCheckInChannel || null,
+      last_check_out_date: profileObj.lastCheckOutDate || null,
+      last_check_out_time: profileObj.lastCheckOutTime || null,
+      last_work_hours:
+        typeof profileObj.lastWorkHours === 'number' ? profileObj.lastWorkHours : null,
+      last_ip_address: telemetry.ipAddress,
+      last_browser_info: telemetry.browserLabel,
+      last_device_info: telemetry.compactDeviceBrowser,
+      registered_device_fingerprint: registeredFingerprint,
+      verified_sessions_count: profileObj.verifiedSessionsCount || 0,
+      payload: {
         ...profileObj,
-      });
-    }
+        lastIpAddress: telemetry.ipAddress,
+        lastBrowserInfo: telemetry.browserLabel,
+        lastDeviceInfo: telemetry.compactDeviceBrowser,
+        registeredDeviceFingerprint: registeredFingerprint,
+      },
+      updated_at: now.toISOString(),
+    });
   } catch {
     // non-blocking
   }
 
   const channelLabelAr =
     params.channel === 'BIOMETRIC_CAMERA'
-      ? 'البصمة الحيوية + الكاميرا المباشرة'
+      ? 'البصمة الحيوية + الكاميرا العريضة'
+      : params.channel === 'DESKTOP_QR_PHONE_SCAN'
+      ? 'مسح باركود كمبيوتر المكتب بكاميرا الهاتف'
       : params.channel === 'BARCODE_CAMERA'
       ? 'مسح الباركود بالكاميرا المباشرة'
       : 'الباركود الوظيفي البديل';
@@ -1032,12 +1517,19 @@ export async function recordGateAttendanceAction(params: {
       role: params.user.role || kasMatch?.titleAr || 'موظف',
       action_type: params.direction === 'CHECK_IN' ? 'بصمة دخول للنظام' : 'بصمة خروج وانصراف',
       module: 'الحضور والانصراف والأمان الحيوي',
+      ip_address: telemetry.ipAddress,
+      browser_info: telemetry.browserLabel,
+      device_info: telemetry.compactDeviceBrowser,
+      device: telemetry.compactDeviceBrowser,
+      device_fingerprint: telemetry.deviceFingerprint,
       details: `[${identity.badgeCode}] ${
         params.direction === 'CHECK_IN' ? 'تسجيل دخول وحضور' : 'تسجيل خروج وانصراف'
-      } للموظف (${empName}) الساعة ${timeHHMM} عبر (${channelLabelAr}) ${
+      } للموظف (${empName}) الساعة ${timeHHMM} عبر (${channelLabelAr}) — IP: ${telemetry.ipAddress} | المتصفح: ${telemetry.browserLabel} | الجهاز: ${telemetry.deviceModel} (${telemetry.deviceFingerprint})${
+        isDifferentDevice ? ' [تنبيه: جهاز مختلف عن الجهاز المسجل مسبقاً]' : ''
+      } ${
         params.cameraCaptured ? `[توثيق الكاميرا: ${snapshotHash || 'مفعل'}]` : '[بدون لقطة كاميرا]'
       }`,
-      severity: 'عادي',
+      severity: isDifferentDevice ? 'تنبيه' : 'عادي',
       created_at: now.toISOString().replace('T', ' ').slice(0, 16),
     });
   } catch {
@@ -1157,6 +1649,11 @@ export async function getEmployeeGateProfile(
       typeof todayRecord?.work_hours === 'number' && todayRecord.work_hours > 0
         ? todayRecord.work_hours
         : overrides.lastWorkHours,
+    lastIpAddress: todayRecord?.ip_address || overrides.lastIpAddress,
+    lastBrowserInfo: todayRecord?.browser_info || overrides.lastBrowserInfo,
+    lastDeviceInfo: todayRecord?.device_info || overrides.lastDeviceInfo,
+    registeredDeviceFingerprint:
+      overrides.registeredDeviceFingerprint || todayRecord?.device_fingerprint,
     verifiedSessionsCount: overrides.verifiedSessionsCount || (checkedInToday ? 1 : 0),
     checkedInToday,
     checkedOutToday,
@@ -1290,6 +1787,11 @@ export async function getAllEmployeesGateVerificationDirectory(
         typeof todayRecord?.work_hours === 'number' && todayRecord.work_hours > 0
           ? todayRecord.work_hours
           : overrides.lastWorkHours,
+      lastIpAddress: todayRecord?.ip_address || overrides.lastIpAddress,
+      lastBrowserInfo: todayRecord?.browser_info || overrides.lastBrowserInfo,
+      lastDeviceInfo: todayRecord?.device_info || overrides.lastDeviceInfo,
+      registeredDeviceFingerprint:
+        overrides.registeredDeviceFingerprint || todayRecord?.device_fingerprint,
       verifiedSessionsCount: overrides.verifiedSessionsCount || (checkedInToday ? 1 : 0),
       checkedInToday,
       checkedOutToday,

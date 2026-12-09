@@ -1,4 +1,10 @@
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 import { domainEventBus } from './domainEventBus';
 
 export type ReservationState = 'AVAILABLE' | 'SOFT_LOCKED' | 'CONTRACTED';
@@ -22,7 +28,13 @@ export const SOFT_LEASE_DURATION_MS = 15 * 60 * 1000;
 const leaseRegistry = new Map<string, InventorySoftLease>();
 
 function canUseRemoteDatabase(): boolean {
-  return isSupabaseConfigured && import.meta.env.MODE !== 'test';
+  return (
+    isSupabaseConfigured &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    import.meta.env.MODE !== 'test' &&
+    hasActiveSupabaseAuthSession()
+  );
 }
 
 export const inventoryReservationService = {

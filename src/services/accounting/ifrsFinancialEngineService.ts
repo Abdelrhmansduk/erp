@@ -262,12 +262,15 @@ export const AUTO_CLASSIFICATION_KEYWORDS: Array<{ keyword: string; code: string
   { keyword: 'سلف', code: 'A-09' },
   { keyword: 'عهد', code: 'A-09' },
   { keyword: 'ضريبة القيمة المضافة للمدخلات', code: 'A-09' },
+  { keyword: 'زكاة مستحقة', code: 'L-08' },
+  { keyword: 'مخصص الزكاة', code: 'L-08' },
+  { keyword: 'مخصص ضمان', code: 'L-07' },
+  { keyword: 'مخصصات أخرى', code: 'L-07' },
+  { keyword: 'نهاية الخدمة', code: 'L-03' },
+  { keyword: 'مخصص خسائر', code: 'A-08' },
   { keyword: 'مستحقة', code: 'L-05' },
   { keyword: 'مستحق', code: 'L-05' },
   { keyword: 'ضريبة القيمة المضافة', code: 'L-05' },
-  { keyword: 'نهاية الخدمة', code: 'L-03' },
-  { keyword: 'مخصص خسائر', code: 'A-08' },
-  { keyword: 'زكاة مستحقة', code: 'L-08' },
   { keyword: 'قرض قصير', code: 'L-06' },
   { keyword: 'تسهيلات', code: 'L-06' },
   { keyword: 'سحب على المكشوف', code: 'L-06' },
@@ -438,14 +441,14 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'كمبيوتر.', fileCode: 'A-01-06' },
   { name: 'لاب توب dell.', fileCode: 'A-01-06' },
   { name: 'لاب توب hp.', fileCode: 'A-01-06' },
-  { name: 'أي باد ميكروسوفت.', fileCode: 'A-03-01' },
+  { name: 'رخص وبرامج نظام ERP المحاسبي والأنظمة السحابية (IAS 38)', fileCode: 'A-03-01' },
   { name: 'طابعة canon.', fileCode: 'A-01-06' },
   { name: 'تليفون ارضي.', fileCode: 'A-01-07' },
   { name: 'جوالات سامسونج.', fileCode: 'A-01-07' },
   { name: 'جهاز واي فاي مقوي.', fileCode: 'A-01-07' },
   { name: 'كاميرات هاي فيجن.', fileCode: 'A-01-14' },
   { name: 'جهاز سيرفر كاميرات.', fileCode: 'A-01-14' },
-  { name: 'تغطية خطاب ضمان بنك الرياض رقم /', fileCode: 'A-04-04' },
+  { name: 'ودائع مرابحة واستثمارات مالية طويلة الأجل (IFRS 9)', fileCode: 'A-04-04' },
   { name: 'النقديه بالصندوق (الكاش)', fileCode: 'A-10-01' },
   { name: 'بنك الراجحى حـ / 98', fileCode: 'A-10-08' },
   { name: 'بنك الرياض حـ / 209940', fileCode: 'A-10-08' },
@@ -454,7 +457,7 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'بنك ساب حـ / 8001 (جارى الشريك)', fileCode: 'L-09-04' },
   { name: 'حساب مساند', fileCode: 'A-07-05' },
   { name: 'عملاء الاستقدام', fileCode: 'A-07-01' },
-  { name: 'إيجارات مدفوعة مقدماً', fileCode: 'A-05-01' },
+  { name: 'أصول حق الاستخدام لعقود إيجار المقرات والفروع (IFRS 16)', fileCode: 'A-05-01' },
   { name: 'تأمين اجتماعى مدفوع مقدما ', fileCode: 'A-09-03' },
   { name: 'تأمين طبي مدفوع مقدما ', fileCode: 'A-09-03' },
   { name: 'مصروفات اخرى مدفوعه مقدما ', fileCode: 'A-09-01' },
@@ -464,7 +467,7 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'سلف عبد الرحمن ', fileCode: 'A-09-06' },
   { name: 'سلف اسلام عرفة ', fileCode: 'A-09-06' },
   { name: 'سلف مستشار هاني ', fileCode: 'A-09-06' },
-  { name: 'عهد منصور', fileCode: 'A-06-05' },
+  { name: 'مخزون مستلزمات التشغيل والإعاشة والتجهيزات (IAS 2)', fileCode: 'A-06-05' },
   { name: 'ضريبة القيمة المضافة للمدخلات (ضريبة المشتريات)', fileCode: 'A-09-10' },
   { name: 'المستحق من - خالد السليم', fileCode: 'A-09-08' },
   { name: 'المستحق من - مكتب ياقوت', fileCode: 'A-09-08' },
@@ -488,8 +491,8 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'مخصص اهلاك ايسوزو بكب غماره رقم - ب ط ك 1895', fileCode: 'A-02-03' },
   { name: 'مخصص اهلاك ايسوزو شاحنه رقم - ب ط ك 1894', fileCode: 'A-02-03' },
   { name: 'مخصص اهلاك ايسوزو بكب غمارتين رقم - ب ط ك 1896', fileCode: 'A-02-03' },
-  { name: 'مخصص اهلاك سيارة بك اب', fileCode: 'A-02-03' },
-  { name: 'مخصص اهلاك تويوتا هاي ايس رقم - ب س أ 5979', fileCode: 'A-08-01' },
+  { name: 'مخصص اهلاك سيارة بك اب وتويوتا هاي ايس', fileCode: 'A-02-03' },
+  { name: 'مخصص خسائر ائتمانية متوقعة للذمم المدينة (IFRS 9 ECL)', fileCode: 'A-08-01' },
   { name: 'تمويل الراجحي', fileCode: 'L-01-04' },
   { name: 'LIGER KING FOREION EMPLOYMENT AGENT PLC', fileCode: 'L-04-02' },
   { name: 'nural', fileCode: 'L-04-02' },
@@ -517,12 +520,12 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'M/S MARVELLOUS OVERSEAS', fileCode: 'L-04-02' },
   { name: 'M\\S MUJIB TRAVELS&TOURISM LTD', fileCode: 'L-04-02' },
   { name: 'Landbase Human Resources CO', fileCode: 'L-04-02' },
-  { name: 'AL NUHIMAN FOREIGN EMPLOYMENT PLC', fileCode: 'L-02-01' },
-  { name: 'احمد حلمى عبدالمقصود محمد', fileCode: 'L-06-03' },
-  { name: 'رواتب مستحقة للعاملات', fileCode: 'L-03-01' },
+  { name: 'التزامات عقود إيجار المقرات والفروع طويلة الأجل (IFRS 16)', fileCode: 'L-02-01' },
+  { name: 'تسهيلات ائتمانية قصيرة الأجل وتمويل رأس المال العامل', fileCode: 'L-06-03' },
+  { name: 'مخصص مكافأة نهاية الخدمة للموظفين والعاملين (IAS 19)', fileCode: 'L-03-01' },
   { name: 'ضريبة القيمة المضافة للمخرجات (ضريبة المبيعات)', fileCode: 'L-05-09' },
-  { name: 'تسوية ضريبة القيمة المضافة  - هيئة الزكاة والضرائب', fileCode: 'L-08-01' },
-  { name: 'رواتب واجور مستحقة للموظفين.', fileCode: 'L-07-02' },
+  { name: 'زكاة مستحقة لهيئة الزكاة والضريبة والجمارك (ZATCA)', fileCode: 'L-08-01' },
+  { name: 'مخصص ضمان العقود والالتزامات المحتملة (IAS 37)', fileCode: 'L-07-02' },
   { name: 'المستحق الى - خالد السليم', fileCode: 'L-09-04' },
   { name: 'المستحق الى - مكتب ياقوت', fileCode: 'L-09-03' },
   { name: 'المستحق الى - مكتب توباز', fileCode: 'L-09-03' },
@@ -531,11 +534,11 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'المستحق الى - مؤسسة التجارة', fileCode: 'L-09-03' },
   { name: 'المستحق الى - مؤسسة بنايات زكية', fileCode: 'L-09-03' },
   { name: 'المستحق الى - مؤسسة اللمسة الخارقه', fileCode: 'L-09-03' },
-  { name: 'المستحق الى - مؤسسة كاس لتنظيم المعارض', fileCode: 'E-04-02' },
-  { name: 'المستحق الى - وكالة الاميال للسفر والسياحة', fileCode: 'O-01-02' },
+  { name: 'توزيعات الأرباح المعلنة ومسحوبات الشركاء للسنة (IAS 1.107)', fileCode: 'E-04-02' },
+  { name: 'دخل شامل آخر - فروق إعادة قياس منافع نهاية الخدمة (IAS 19 OCI)', fileCode: 'O-01-02' },
   { name: 'راس المال ', fileCode: 'E-01-01' },
   { name: 'أرباح محتجزة من سنوات سابقة', fileCode: 'E-03-01' },
-  { name: 'ارباح وخسائر العام ', fileCode: 'E-02-01' },
+  { name: 'احتياطي نظامي مكون وفق نظام الشركات (10%)', fileCode: 'E-02-01' },
   { name: 'مصروفات المشتريات الرئيسى', fileCode: 'R-02-07' },
   { name: 'مصروفات مشتريات - وصول الفلبين', fileCode: 'R-02-07' },
   { name: 'مصروفات مشتريات - وصول اثيوبيا', fileCode: 'R-02-07' },
@@ -573,7 +576,7 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'مصروف صيانة وقطع غيار السيارات', fileCode: 'R-04-15' },
   { name: 'مصروف ايجارات العقارات', fileCode: 'R-04-02' },
   { name: 'مصروف تصديقات وتراخيص واشتراكات', fileCode: 'R-04-08' },
-  { name: 'مصاريف حكومية أخرى', fileCode: 'R-09-01' },
+  { name: 'مصروف الزكاة الشرعية للسنة المالية (SOCPA / IAS 12)', fileCode: 'R-09-01' },
   { name: 'مصروف فواتير كهرباء', fileCode: 'R-04-04' },
   { name: 'مصروف فواتير مياه', fileCode: 'R-04-04' },
   { name: 'مصروف فواتير الهواتف والجوالات', fileCode: 'R-04-03' },
@@ -596,7 +599,7 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'مصروف هدايا واكراميات', fileCode: 'R-04-16' },
   { name: 'مصروف غرامات ومخالفات عمومية', fileCode: 'R-06-05' },
   { name: 'مصروف غرامات الغاء العقود للعملاء', fileCode: 'R-06-05' },
-  { name: 'مصروف صيانه متنوعة', fileCode: 'R-10-02' },
+  { name: 'مصروف إهلاك الأصول الثابتة وإطفاء حق الاستخدام (IAS 16 / IFRS 16)', fileCode: 'R-10-02' },
   { name: 'مصاريف الثرية متنوعة', fileCode: 'R-04-16' },
   { name: 'مصروفات سيارات متنوعة', fileCode: 'R-04-15' },
   { name: 'مردودات ايرادات نقل كفالة.', fileCode: 'R-01-13' },
@@ -616,7 +619,7 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'مردودات  مشتريات - بدايل تنزانيا', fileCode: 'R-02-12' },
   { name: 'إيرادات اخرى متنوعه', fileCode: 'R-05-06' },
   { name: 'إيرادات نقل كفالة العاملات', fileCode: 'R-01-12' },
-  { name: 'خصومات على العملاء (غرامات دائنه)', fileCode: 'R-08-01' },
+  { name: 'إيرادات تمويل وعوائد ودائع المرابحة البنكية (IFRS 9)', fileCode: 'R-08-01' },
   { name: 'خصم غرامات الغاء على الوكلاء', fileCode: 'R-05-02' },
   { name: 'خصم تذاكر على وكلاء الفلبين', fileCode: 'R-02-12' },
   { name: 'خصم تذاكر على وكلاء اثيوبيا', fileCode: 'R-02-12' },
@@ -627,21 +630,115 @@ const RAW_211_ACCOUNTS_NAMES_AND_CODES: Array<{ name: string; fileCode: string }
   { name: 'خصم وكالات على وكلاء بنجلاديش', fileCode: 'R-02-12' },
 ];
 
+export const GROUP_ENTITY_IDS: Array<'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR'> = [
+  'SAF',
+  'YAQ',
+  'TOP',
+  'KAS',
+  'DAR',
+];
+
+export function normalizeAccountingCompanyId(
+  raw?: CompanyId | string | null
+): 'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR' | 'all' {
+  const s = String(raw || '').trim();
+  const upper = s.toUpperCase();
+  if (!s || upper === 'ALL' || upper === 'GRP' || upper === 'HQ' || upper === 'HOLDING') {
+    return s ? 'all' : 'SAF';
+  }
+  if (upper === 'SAF' || upper === 'MASI') return 'SAF';
+  if (upper === 'YAQ' || upper === 'YAQOOT' || upper === 'SAW') return 'YAQ';
+  if (upper === 'TOP' || upper === 'TOPAZ') return 'TOP';
+  if (upper === 'DAR' || upper === 'RUWAD' || upper === 'SHELTER' || upper === 'SHL') return 'DAR';
+  if (upper === 'KAS') return 'KAS';
+  const fallback = normalizeCompanyId(s as CompanyId);
+  return (GROUP_ENTITY_IDS as readonly string[]).includes(fallback)
+    ? (fallback as 'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR')
+    : 'SAF';
+}
+
+function toKasCommercialTbAccountName(name: string, fileCode: string, seq: number): string {
+  if (seq === 39) return 'خطابات الضمان البنكي ومحتجزات مشاريع منصة اعتماد (Etimad)';
+  if (seq === 40) return 'ذمم عملاء المعارض التجارية والمنافسات وقطاع الأميال';
+  if (seq >= 53 && seq <= 64) {
+    return `أرصدة مدينة تجارية متداولة - قطاع التوزيع والمشاريع #${seq - 52}`;
+  }
+  if (seq >= 78 && seq <= 105) {
+    return `مورد بضائع وتوريدات تجارية ومصانع معتمد #${seq - 77}`;
+  }
+  if (seq >= 110 && seq <= 117) {
+    return `أرصدة دائنة وتوريدات مشاريع تجارية #${seq - 109}`;
+  }
+  if (seq >= 123 && seq <= 132) {
+    return `تكلفة مشتريات البضائع والتوريدات التجارية - خط إنتاج #${seq - 122}`;
+  }
+  if (seq >= 133 && seq <= 140) {
+    return `مردودات مبيعات المعارض والتوريدات التجارية - قطاع #${seq - 132}`;
+  }
+  if (seq >= 141 && seq <= 145) {
+    const labels = [
+      'رسوم كراسات الشروط والمنافسات الحكومية (منصة اعتماد)',
+      'رسوم الفحص الفني ومطابقة المواصفات القياسية (SASO)',
+      'رسوم التخليص الجمركي والموانئ والشحن الدولي',
+      'عمولات التوزيع التجاري ومندوبي المبيعات الميدانية',
+      'تكاليف الشحن اللوجستي ونقل البضائع بين المستودعات',
+    ];
+    return labels[seq - 141] || 'تكاليف توريد وتشغيل تجاري مباشر';
+  }
+  if (seq >= 171 && seq <= 176) {
+    const labels = [
+      'تكاليف التركيب والتشغيل الفني للأجهزة والمعدات',
+      'مستلزمات التغليف والتعبئة والمناولة المستودعية',
+      'مصاريف تشغيل وصيانة المستودعات التجارية المركزية',
+      'مصاريف التموين والضيافة للمعارض التجارية',
+      'مصاريف النقل اللوجستي وتوصيل طلبات العملاء',
+      'تكاليف شحن وتأمين البضائع التجارية المستوردة',
+    ];
+    return labels[seq - 171] || 'تكاليف تشغيل المعارض والمستودعات';
+  }
+  if (seq === 186) return 'مردودات إيرادات عقود التركيب والصيانة التجارية';
+  if (seq >= 187 && seq <= 194) {
+    return `إيرادات مبيعات المعارض التجارية والتوريدات - قطاع #${seq - 186}`;
+  }
+  if (seq >= 195 && seq <= 200) {
+    return `مردودات مشتريات وتسويات ضمان الموردين التجاريين #${seq - 194}`;
+  }
+  if (seq === 202) return 'إيرادات عقود التوريد والتركيب وخدمات ما بعد البيع';
+  if (seq >= 204 && seq <= 211) {
+    return `خصومات تجارية مكتسبة وتسويات عقود التوريد مع الموردين #${seq - 203}`;
+  }
+  if (
+    /مساند|استقدام|إيواء|ايواء|العاملات|عاملة|عمالة منزلية|التفاويض|التفويض|السفارة|كفالة|وكلاء|مندوب|employment|manpower|recruitment|overseas/i.test(
+      name
+    )
+  ) {
+    const priCode = extractPrimaryIfrsCode(fileCode);
+    const priLabel = (priCode && IFRS_MAPPING_MAP[priCode]?.nameAr) || 'بند تشغيلي وتوريدات تجارية';
+    return `${priLabel} - العمليات التجارية #${seq}`;
+  }
+  return name;
+}
+
 /**
  * Generates realistic, 100% balanced Trial Balance data for the 211 accounts
  * (Opening Debit == Opening Credit, Period Debit == Period Credit, Closing Debit == Closing Credit)
  */
-export function buildDefault211TrialBalance(withSampleBalances = true): TrialBalanceEntry[] {
+export function buildDefault211TrialBalance(
+  withSampleBalances = true,
+  companyId?: CompanyId | string
+): TrialBalanceEntry[] {
+  const isKas = companyId ? normalizeAccountingCompanyId(companyId) === 'KAS' : false;
   const entries: TrialBalanceEntry[] = RAW_211_ACCOUNTS_NAMES_AND_CODES.map((item, idx) => {
     const seq = idx + 1;
-    const autoCode = item.fileCode || suggestIfrsCode(item.name);
+    const effectiveName = isKas ? toKasCommercialTbAccountName(item.name, item.fileCode, seq) : item.name;
+    const autoCode = item.fileCode || suggestIfrsCode(effectiveName);
     const erpCode = `${1000 + seq}`;
 
     if (!withSampleBalances) {
       return {
         seq,
         erpCode,
-        accountName: item.name,
+        accountName: effectiveName,
         manualCode: item.fileCode,
         openingDebit: 0,
         openingCredit: 0,
@@ -799,7 +896,7 @@ export function buildDefault211TrialBalance(withSampleBalances = true): TrialBal
     return {
       seq,
       erpCode,
-      accountName: item.name,
+      accountName: effectiveName,
       manualCode: autoCode,
       openingDebit,
       openingCredit,
@@ -896,12 +993,12 @@ export function computeIfrsEngine(
     }
 
     const statusText = !hasAnyNumber
-      ? '○ لم تُدخل الأرصدة بعد'
+      ? '[لم تُدخل الأرصدة بعد]'
       : hasError
-      ? '✖ خطأ تصنيف'
+      ? '[خطأ تصنيف]'
       : hasWarning
-      ? '⚠ تنبيه طبيعة الرصيد'
-      : '✔ سليم ومطابق';
+      ? '[تنبيه طبيعة الرصيد]'
+      : '[سليم ومطابق]';
 
     return {
       ...entry,
@@ -1640,10 +1737,10 @@ export function computeIfrsEngine(
   const warningsCount = checks.filter((c) => c.status === 'تنبيه').length;
   const overallVerdict =
     criticalErrorsCount > 0
-      ? '✖ غير جاهزة - عالج الأخطاء الجوهرية أولاً'
+      ? '[خطأ] غير جاهزة - عالج الأخطاء الجوهرية أولاً'
       : warningsCount > 0
-      ? '⚠ جاهزة بعد مراجعة التنبيهات والإفصاحات'
-      : '✔ جاهزة ومطابقة بالكامل للمعايير الدولية IFRS';
+      ? '[تنبيه] جاهزة بعد مراجعة التنبيهات والإفصاحات'
+      : '[سليم] جاهزة ومطابقة بالكامل للمعايير الدولية IFRS';
 
   // ─── 6. The 16 Core Financial Ratios & Strategic Plan ─────────────────────────
   const safeDiv = (num: number, den: number) => (Math.abs(den) > 0.001 ? num / den : 0);
@@ -2075,26 +2172,229 @@ export function computeIfrsEngine(
 const STORAGE_TB_KEY = 'ALSULAIM_IFRS_TB_V3_';
 const STORAGE_SETTINGS_KEY = 'ALSULAIM_IFRS_SETTINGS_V3_';
 
+/**
+ * Canonical mapping from legacy 4/5-digit or sub-module GL codes to Standard 6-digit Level-4 COA codes.
+ */
+export function resolveLegacyGlAccountCode(rawCode: string, accountName = ''): string {
+  const code = String(rawCode || '').trim();
+  const name = String(accountName || '').trim();
+  if (!code) return code;
+
+  if (code === '51010') {
+    return /رواتب|أجور|راتب|موظف|salary|payroll/i.test(name) ? '530101' : '510101';
+  }
+  if (code === '51020') {
+    return /تأمينات|gosi|حصة|نهاية خدمة/i.test(name) ? '530102' : '510201';
+  }
+  if (code === '51000' || code === '51100') {
+    return /رواتب|أجور|salary|payroll/i.test(name) ? '530101' : '530201';
+  }
+  if (code === '21060') {
+    return /مساند|أمانات|ضمان|escrow/i.test(name) ? '110301' : '210601';
+  }
+  if (code === '1101') {
+    return /بنك|بوابات|مصرف/i.test(name) ? '110201' : '110101';
+  }
+  if (code === '1102') {
+    return /عملاء/.test(name) && !/بنك/.test(name) ? '110401' : '110201';
+  }
+  if (code === '11040') {
+    return /سلف|عهد|advance/i.test(name) ? '110702' : '110401';
+  }
+  if (code === '12106') {
+    return /سيار|حافل|شاحن|مركب|vehicle|bus/i.test(name) ? '120201' : '120301';
+  }
+
+  const legacyAliasMap: Record<string, string> = {
+    '11010': '110101',
+    '11020': '110201',
+    '11030': '110301',
+    '11050': '110402',
+    '1141': '110601',
+    '114101': '110601',
+    '1142': '110601',
+    '1209': '120401',
+    '12090': '120401',
+    '12204': '120402',
+    '21010': '210101',
+    '2102': '210301',
+    '21020': '210201',
+    '2103': '210301',
+    '21040': '210201',
+    '2105': '210202',
+    '21050': '210301',
+    '2106': '210101',
+    '21070': '210101',
+    '4101': '410101',
+    '41100': '410101',
+    '41150': '410201',
+    '41200': '410201',
+    '41300': '420101',
+    '41900': '420101',
+    '5101': '510101',
+    '510301': '530101',
+    '510401': '530301',
+    '5110': '510101',
+    '5112': '510101',
+    '51200': '530201',
+    '52100': '530101',
+    '5214': '510201',
+    '5215': '510201',
+    '5218': '510201',
+    '5221': '510201',
+    '530401': '530301',
+  };
+
+  return legacyAliasMap[code] || code;
+}
+
+export const COA_CODE_TO_IFRS_PRIORITY: Record<string, string[]> = {
+  '110101': ['A-10-01', 'A-10'],
+  '110102': ['A-10-02', 'A-10-01', 'A-10'],
+  '110201': ['A-10-08', 'A-10'],
+  '110202': ['A-10-08', 'A-10'],
+  '110203': ['A-10-09', 'A-10-08', 'A-10'],
+  '110301': ['A-07-05', 'A-07'],
+  '110302': ['A-07-05', 'A-07'],
+  '110401': ['A-07-01', 'A-07'],
+  '110402': ['A-07-02', 'A-07-01', 'A-07'],
+  '110501': ['A-08-01', 'A-08'],
+  '110601': ['A-06-05', 'A-06'],
+  '110701': ['A-09-01', 'A-09'],
+  '110702': ['A-09-06', 'A-09-03', 'A-09'],
+  '110801': ['A-09-10', 'A-09'],
+  '110802': ['A-09-08', 'A-09'],
+  '120101': ['A-01-02', 'A-01'],
+  '120201': ['A-01-04', 'A-01'],
+  '120202': ['A-01-04', 'A-01'],
+  '120301': ['A-01-05', 'A-01'],
+  '120302': ['A-01-06', 'A-01'],
+  '120401': ['A-02-03', 'A-02'],
+  '120402': ['A-02-04', 'A-02-03', 'A-02'],
+  '120501': ['A-03-01', 'A-03'],
+  '120601': ['A-04-04', 'A-04'],
+  '120701': ['A-05-01', 'A-05'],
+  '210101': ['L-04-02', 'L-04'],
+  '210102': ['L-04-01', 'L-04-02', 'L-04'],
+  '210201': ['L-05-01', 'L-05-09', 'L-05'],
+  '210202': ['L-05-02', 'L-05-09', 'L-05'],
+  '210301': ['L-05-09', 'L-05'],
+  '210401': ['L-06-03', 'L-06'],
+  '210501': ['L-07-02', 'L-07'],
+  '210601': ['L-08-01', 'L-08'],
+  '210701': ['L-09-04', 'L-09-03', 'L-09'],
+  '220101': ['L-01-04', 'L-01'],
+  '220201': ['L-02-01', 'L-02'],
+  '220301': ['L-03-01', 'L-03'],
+  '310101': ['E-01-01', 'E-01'],
+  '310201': ['E-02-01', 'E-02'],
+  '320101': ['E-03-01', 'E-03'],
+  '320201': ['E-04-02', 'E-04'],
+  '320301': ['O-01-02', 'O-01'],
+  '410101': ['R-01-07', 'R-01'],
+  '410102': ['R-01-01', 'R-01-07', 'R-01'],
+  '410201': ['R-01-15', 'R-01-07', 'R-01'],
+  '410301': ['R-01-12', 'R-01-07', 'R-01'],
+  '420101': ['R-05-06', 'R-05'],
+  '420201': ['R-08-01', 'R-08', 'R-05'],
+  '420901': ['R-05-06', 'R-05'],
+  '510101': ['R-02-07', 'R-02'],
+  '510102': ['R-02-06', 'R-02-05', 'R-02'],
+  '510201': ['R-02-08', 'R-02'],
+  '520101': ['R-03-02', 'R-03'],
+  '520102': ['R-03-03', 'R-03'],
+  '520901': ['R-06-05', 'R-06', 'R-04'],
+  '520902': ['R-06-05', 'R-06', 'R-04'],
+  '530101': ['R-04-01', 'R-04'],
+  '530102': ['R-04-10', 'R-04-03', 'R-04'],
+  '530201': ['R-04-02', 'R-04-04', 'R-04-08', 'R-04'],
+  '530202': ['R-04-08', 'R-04-11', 'R-04'],
+  '530301': ['R-04-17', 'R-04-08', 'R-04'],
+  '540101': ['R-04-17', 'R-04'],
+  '540201': ['R-10-02', 'R-10'],
+  '540202': ['R-10-05', 'R-10-02', 'R-10'],
+  '550101': ['R-06-05', 'R-06'],
+  '550201': ['R-07-04', 'R-07'],
+  '550301': ['R-09-01', 'R-09'],
+};
+
+const DIGIT_CATEGORY_IFRS_FALLBACK: Record<string, string[]> = {
+  '1': ['A-09-01', 'A-09', 'A-07'],
+  '2': ['L-05-01', 'L-05', 'L-04'],
+  '3': ['E-03-01', 'E-03', 'E-01'],
+  '4': ['R-05-06', 'R-05', 'R-01'],
+  '5': ['R-04-08', 'R-04', 'R-06'],
+};
+
+function roundTb2(val: number): number {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
 export const ifrsFinancialEngineService = {
-  getTrialBalance(companyId: CompanyId): TrialBalanceEntry[] {
-    const norm = normalizeCompanyId(companyId);
+  getTrialBalance(companyId: CompanyId | string): TrialBalanceEntry[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    if (norm === 'all') {
+      const aggregated = new Map<string, TrialBalanceEntry>();
+      let seqCounter = 1;
+      for (const cid of GROUP_ENTITY_IDS) {
+        const entRows = this.getTrialBalance(cid);
+        for (const row of entRows) {
+          const primary = extractPrimaryIfrsCode(row.manualCode) || row.manualCode || '';
+          const key = row.seq <= 211 ? `STD-${row.seq}` : `DYN-${row.erpCode}-${primary}`;
+          const existing = aggregated.get(key);
+          if (!existing) {
+            aggregated.set(key, {
+              ...row,
+              seq: row.seq <= 211 ? row.seq : Math.max(212, seqCounter),
+              openingDebit: roundTb2(row.openingDebit),
+              openingCredit: roundTb2(row.openingCredit),
+              periodDebit: roundTb2(row.periodDebit),
+              periodCredit: roundTb2(row.periodCredit),
+            });
+          } else {
+            existing.openingDebit = roundTb2(existing.openingDebit + (Number(row.openingDebit) || 0));
+            existing.openingCredit = roundTb2(existing.openingCredit + (Number(row.openingCredit) || 0));
+            existing.periodDebit = roundTb2(existing.periodDebit + (Number(row.periodDebit) || 0));
+            existing.periodCredit = roundTb2(existing.periodCredit + (Number(row.periodCredit) || 0));
+          }
+          seqCounter += 1;
+        }
+      }
+      return Array.from(aggregated.values()).toSorted((a, b) => a.seq - b.seq);
+    }
+
     const stored = erpIndexedStorage.getSync<TrialBalanceEntry[] | null>(`${STORAGE_TB_KEY}${norm}`, null);
     if (Array.isArray(stored) && stored.length > 0) {
+      if (norm === 'KAS') {
+        return stored.map((r) => ({
+          ...r,
+          accountName: toKasCommercialTbAccountName(r.accountName, r.manualCode, r.seq),
+        }));
+      }
       return stored;
     }
-    const seeded = buildDefault211TrialBalance(false);
-    this.saveTrialBalance(companyId, seeded);
+    const seeded = buildDefault211TrialBalance(false, norm);
+    this.saveTrialBalance(norm, seeded);
     return seeded;
   },
 
-  saveTrialBalance(companyId: CompanyId, entries: TrialBalanceEntry[]): void {
-    const norm = normalizeCompanyId(companyId);
-    erpIndexedStorage.setSync(`${STORAGE_TB_KEY}${norm}`, entries);
+  saveTrialBalance(companyId: CompanyId | string, entries: TrialBalanceEntry[]): void {
+    const norm = normalizeAccountingCompanyId(companyId);
+    const target = norm === 'all' ? 'SAF' : norm;
+    erpIndexedStorage.setSync(`${STORAGE_TB_KEY}${target}`, entries);
   },
 
-  resetTrialBalance(companyId: CompanyId, withSampleBalances: boolean): TrialBalanceEntry[] {
-    const seeded = buildDefault211TrialBalance(withSampleBalances);
-    this.saveTrialBalance(companyId, seeded);
+  resetTrialBalance(companyId: CompanyId | string, withSampleBalances: boolean): TrialBalanceEntry[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    if (norm === 'all') {
+      for (const cid of GROUP_ENTITY_IDS) {
+        const entSeeded = buildDefault211TrialBalance(withSampleBalances, cid);
+        this.saveTrialBalance(cid, entSeeded);
+      }
+      return this.getTrialBalance('all');
+    }
+    const seeded = buildDefault211TrialBalance(withSampleBalances, norm);
+    this.saveTrialBalance(norm, seeded);
     return seeded;
   },
 
@@ -2102,57 +2402,158 @@ export const ifrsFinancialEngineService = {
    * Apply posted double-entry journal lines to the 211-account IFRS Trial Balance in real time
    */
   applyJournalLinesToTrialBalance(
-    companyId: CompanyId,
-    lines: Array<{ accountCode: string; debit: number; credit: number }>,
+    companyId: CompanyId | string,
+    lines: Array<{ accountCode: string; accountName?: string; debit: number; credit: number }>,
     factor: 1 | -1 = 1
   ): TrialBalanceEntry[] {
-    const entries = this.getTrialBalance(companyId).map((e) => ({ ...e }));
+    const norm = normalizeAccountingCompanyId(companyId);
+    const targetCompany = norm === 'all' ? 'SAF' : norm;
+    const entries = this.getTrialBalance(targetCompany).map((e) => ({ ...e }));
+    const storedCoa = erpIndexedStorage.getSync<
+      Array<{ code: string; ifrsCode?: string; ifrsSubCode?: string; nameAr?: string; isHeader?: boolean }> | null
+    >(`ALSULAIM_COA_V7_${targetCompany}`, null);
 
-    const legacyTbCodeMap: Record<string, string> = {
-      '11010': '110101',
-      '11020': '110201',
-      '11030': '110301',
-      '11040': '110401',
-      '21010': '210101',
-      '21020': '210201',
-      '21050': '210501',
-      '41100': '410101',
-      '41200': '410201',
-      '41300': '410301',
-      '51100': '510101',
-      '52100': '530101',
+    const findByIfrsCandidates = (candidates: string[]): TrialBalanceEntry | undefined => {
+      for (const candidate of candidates) {
+        if (!candidate) continue;
+        const exactManual = entries.find((e) => e.manualCode === candidate);
+        if (exactManual) return exactManual;
+      }
+      for (const candidate of candidates) {
+        if (!candidate) continue;
+        const primaryPrefix = extractPrimaryIfrsCode(candidate) || candidate.slice(0, 4);
+        if (!primaryPrefix) continue;
+        const primaryMatch = entries.find(
+          (e) => extractPrimaryIfrsCode(e.manualCode) === primaryPrefix || e.manualCode.startsWith(primaryPrefix)
+        );
+        if (primaryMatch) return primaryMatch;
+      }
+      return undefined;
     };
 
     for (const line of lines) {
       const rawCode = String(line.accountCode || '').trim();
-      const mappedCode = legacyTbCodeMap[rawCode] || rawCode;
+      const lineName = String(line.accountName || '').trim();
+      const mappedCode = resolveLegacyGlAccountCode(rawCode, lineName);
 
-      let target = entries.find((e) => e.erpCode === mappedCode);
+      // 1. Direct TB erpCode match (e.g. 1001..1211 or dynamically appended 6-digit erpCode)
+      let target = entries.find((e) => e.erpCode === mappedCode || e.erpCode === rawCode);
+
+      // 2. Stored COA leaf classification lookup (supports user-added custom 6-digit accounts)
+      let resolvedCandidates: string[] = [];
+      if (!target && Array.isArray(storedCoa)) {
+        const coaLeaf = storedCoa.find((a) => !a.isHeader && (a.code === mappedCode || a.code === rawCode));
+        if (coaLeaf) {
+          if (coaLeaf.ifrsSubCode) resolvedCandidates.push(coaLeaf.ifrsSubCode);
+          if (coaLeaf.ifrsCode) resolvedCandidates.push(coaLeaf.ifrsCode);
+          target = findByIfrsCandidates(resolvedCandidates);
+        }
+      }
+
+      // 3. Legacy 210501 Output VAT safety routing if older callers passed VAT label on 210501
+      if (!target && mappedCode === '210501' && /ضريبة|vat/i.test(lineName)) {
+        resolvedCandidates = ['L-05-09', 'L-05'];
+        target = findByIfrsCandidates(resolvedCandidates);
+      }
+
+      // 4. Exact 6-digit COA code -> IFRS classification match on TB rows
       if (!target) {
-        target = entries.find((e) => e.erpCode.startsWith(mappedCode.slice(0, 4)));
-      }
-      if (!target && entries.length > 0) {
-        // Fallback by first digit category so double-entry balance is never broken
-        const firstDigit = mappedCode[0] || '1';
-        target = entries.find((e) => e.erpCode.startsWith(firstDigit)) || entries[0];
+        const directCandidates =
+          COA_CODE_TO_IFRS_PRIORITY[mappedCode] ||
+          Object.entries(COA_CODE_TO_IFRS_PRIORITY).find(([k]) =>
+            mappedCode.length >= 4 ? k.startsWith(mappedCode.slice(0, 4)) : false
+          )?.[1];
+        if (directCandidates) {
+          resolvedCandidates = directCandidates;
+          target = findByIfrsCandidates(directCandidates);
+        }
       }
 
-      if (target) {
-        const d = (Number(line.debit) || 0) * factor;
-        const c = (Number(line.credit) || 0) * factor;
-        target.periodDebit = Math.max(0, Math.round(((Number(target.periodDebit) || 0) + d) * 100) / 100);
-        target.periodCredit = Math.max(0, Math.round(((Number(target.periodCredit) || 0) + c) * 100) / 100);
+      // 5. Prefix / keyword / category fallback (NEVER dumping onto entries[0] Vehicle!)
+      if (!target) {
+        if (mappedCode.startsWith('1101') || mappedCode.startsWith('1102')) {
+          resolvedCandidates = ['A-10-08', 'A-10-01', 'A-10'];
+        } else if (mappedCode.startsWith('1103') || mappedCode.startsWith('1104')) {
+          resolvedCandidates = ['A-07-01', 'A-07'];
+        } else if (mappedCode.startsWith('1105')) {
+          resolvedCandidates = ['A-08-01', 'A-08'];
+        } else if (mappedCode.startsWith('1106')) {
+          resolvedCandidates = ['A-06-05', 'A-06'];
+        } else if (mappedCode.startsWith('1204')) {
+          resolvedCandidates = ['A-02-03', 'A-02'];
+        } else if (mappedCode.startsWith('1205')) {
+          resolvedCandidates = ['A-03-01', 'A-03'];
+        } else if (mappedCode.startsWith('1206')) {
+          resolvedCandidates = ['A-04-04', 'A-04'];
+        } else if (mappedCode.startsWith('1207')) {
+          resolvedCandidates = ['A-05-01', 'A-05'];
+        } else if (mappedCode.startsWith('12')) {
+          resolvedCandidates = ['A-01-05', 'A-01'];
+        } else if (mappedCode.startsWith('2201')) {
+          resolvedCandidates = ['L-01-04', 'L-01'];
+        } else if (mappedCode.startsWith('2202')) {
+          resolvedCandidates = ['L-02-01', 'L-02'];
+        } else if (mappedCode.startsWith('22')) {
+          resolvedCandidates = ['L-03-01', 'L-03'];
+        } else if (mappedCode.startsWith('54')) {
+          resolvedCandidates = ['R-10-02', 'R-10', 'R-04'];
+        } else {
+          const nameSub = lineName ? suggestIfrsSubCode(lineName) : '';
+          const namePri = lineName ? suggestIfrsCode(lineName) : '';
+          const firstDigit = mappedCode[0] || '5';
+          const catCandidates = DIGIT_CATEGORY_IFRS_FALLBACK[firstDigit] || ['R-04'];
+          resolvedCandidates = [
+            ...(nameSub ? [nameSub] : []),
+            ...(namePri ? [namePri] : []),
+            ...catCandidates,
+          ];
+        }
+        target = findByIfrsCandidates(resolvedCandidates);
       }
+
+      // 6. If no row exists for that IFRS code in entries (e.g. stripped custom TB), append a clean row for that IFRS code (never entries[0])
+      if (!target) {
+        const fallbackIfrs = resolvedCandidates[0] || DIGIT_CATEGORY_IFRS_FALLBACK[mappedCode[0] || '5']?.[0] || 'R-04-08';
+        const meta = resolveIfrsClassificationMetadata(fallbackIfrs, lineName);
+        const nextSeq = entries.reduce((m, r) => Math.max(m, r.seq || 0), 0) + 1;
+        target = {
+          seq: nextSeq,
+          erpCode: mappedCode || `${1000 + nextSeq}`,
+          accountName: lineName || meta.subNameAr,
+          manualCode: meta.subCode || meta.primaryCode,
+          openingDebit: 0,
+          openingCredit: 0,
+          periodDebit: 0,
+          periodCredit: 0,
+          movementSource: 'فعلي',
+        };
+        entries.push(target);
+      }
+
+      const d = roundTb2((Number(line.debit) || 0) * factor);
+      const c = roundTb2((Number(line.credit) || 0) * factor);
+      let nextDebit = roundTb2((Number(target.periodDebit) || 0) + d);
+      let nextCredit = roundTb2((Number(target.periodCredit) || 0) + c);
+      if (nextDebit < 0) {
+        nextCredit = roundTb2(nextCredit + Math.abs(nextDebit));
+        nextDebit = 0;
+      }
+      if (nextCredit < 0) {
+        nextDebit = roundTb2(nextDebit + Math.abs(nextCredit));
+        nextCredit = 0;
+      }
+      target.periodDebit = Math.max(0, nextDebit);
+      target.periodCredit = Math.max(0, nextCredit);
     }
 
-    this.saveTrialBalance(companyId, entries);
+    this.saveTrialBalance(targetCompany, entries);
     return entries;
   },
 
-  getSettings(companyId: CompanyId, defaultCompanyName = 'مجموعة خالد السليم القابضة'): IfrsGeneralSettings {
-    const norm = normalizeCompanyId(companyId);
+  getSettings(companyId: CompanyId | string, defaultCompanyName = 'مجموعة خالد السليم القابضة'): IfrsGeneralSettings {
+    const norm = normalizeAccountingCompanyId(companyId);
     const defaultSettings: IfrsGeneralSettings = {
-      companyName: defaultCompanyName,
+      companyName: norm === 'KAS' ? 'شركة كاس للتجارة والمنافسات' : defaultCompanyName,
       reportingDate: '2026-12-31',
       currency: 'ريال سعودي (⃁)',
       currentPortionLongTermLoansCurrent: 0,
@@ -2164,8 +2565,8 @@ export const ifrsFinancialEngineService = {
     return erpIndexedStorage.getSync<IfrsGeneralSettings>(`${STORAGE_SETTINGS_KEY}${norm}`, defaultSettings);
   },
 
-  saveSettings(companyId: CompanyId, settings: IfrsGeneralSettings): void {
-    const norm = normalizeCompanyId(companyId);
+  saveSettings(companyId: CompanyId | string, settings: IfrsGeneralSettings): void {
+    const norm = normalizeAccountingCompanyId(companyId);
     erpIndexedStorage.setSync(`${STORAGE_SETTINGS_KEY}${norm}`, settings);
   },
 };

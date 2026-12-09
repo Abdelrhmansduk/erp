@@ -300,6 +300,12 @@ class MultiTierCacheEngine {
     return removed;
   }
 
+  public invalidateAll(): number {
+    const removed = this.store.size;
+    this.store.clear();
+    return removed;
+  }
+
   public getMetrics(): CacheMetrics {
     const totalLookups = this.hits + this.staleHits + this.misses;
     const hitRatioPct =

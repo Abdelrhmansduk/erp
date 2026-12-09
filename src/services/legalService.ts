@@ -6,7 +6,13 @@
  * (see migration 20261004000000_emergency_lockdown.sql) and are protected by RLS:
  * a user can only insert/select their own rows and can never update/delete them.
  */
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 import { authService } from './authService';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
 
@@ -64,7 +70,9 @@ export const legalService = {
       return true;
     }
 
-    if (!isSupabaseConfigured) return true;
+    if (!isSupabaseConfigured || isDummySupabase || isSupabaseCircuitOpen() || !hasActiveSupabaseAuthSession()) {
+      return true;
+    }
     try {
       const { data: userData } = await supabase.auth.getUser();
       const userId = userData?.user?.id;
@@ -133,7 +141,7 @@ export const legalService = {
       // ignore storage errors
     }
 
-    if (isSupabaseConfigured) {
+    if (isSupabaseConfigured && !isDummySupabase && !isSupabaseCircuitOpen() && hasActiveSupabaseAuthSession()) {
       try {
         const { data: userData } = await supabase.auth.getUser();
         if (userData?.user?.id) {

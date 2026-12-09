@@ -208,13 +208,13 @@ describe('Direct Network HR Email Delivery (Zero .eml Downloads)', () => {
       expect(sendRes.provider).toBe('smtp');
       expect(smtp.captured.mailFrom).toBe('<HR@kas.sa>');
       expect(smtp.captured.rcptTo).toContain('<n.alshetwi@kas.sa>');
-      expect(smtp.captured.rcptTo).toContain('<Khalid@kas.sa>');
+      expect(smtp.captured.rcptTo).not.toContain('<Khalid@kas.sa>');
       expect(smtp.captured.rcptTo.join(',').toLowerCase()).not.toContain('o.saeed.hospitality@kas.sa');
 
       expect(smtp.captured.rawData).not.toContain('X-Unsent: 1');
       expect(smtp.captured.rawData).toContain('Message-ID: <');
       expect(smtp.captured.rawData).toContain('From: "Reem Bin Hussain - HR" <HR@kas.sa>');
-      expect(smtp.captured.rawData).toContain('Cc: Khalid@kas.sa');
+      expect(smtp.captured.rawData).not.toContain('Cc: Khalid@kas.sa');
       expect(smtp.captured.rawData).toContain(`Content-ID: <${KAS_GROUP_LOGO_CID}>`);
       expect(smtp.captured.rawData).toContain(attachmentB64);
 
@@ -472,7 +472,7 @@ describe('Direct Network HR Email Delivery (Zero .eml Downloads)', () => {
         mailScope: 'outbound_external',
         senderName: 'Sales Department - KAS Group',
         senderEmail: 'sales@kas.sa',
-        skipMandatoryCc: false,
+        includeExecutiveCc: true,
         skipHrSignature: true,
         subject: 'عرض سعر توريد رسمي — KAS Group',
         toEmails: ['procurement@client-partner.com', 'director@agency-intl.org'],

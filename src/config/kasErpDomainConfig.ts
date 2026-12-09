@@ -13,6 +13,8 @@ export const KAS_CLOUD_URLS = {
   wms: 'https://trade.kas-erp.com/?tab=kas-warehouse',
   edgeHealth: 'https://kas-erp.com/api/health',
   agentsPortal: 'https://agents.kas-erp.com',
+  ewaaPortal: 'https://ewaa.kas-erp.com',
+  housingPortal: 'https://housing.kas-erp.com',
   admsHttpPush: 'http://adms.kas-erp.com/iclock/cdata',
   admsHttpsPush: 'https://adms.kas-erp.com/iclock/cdata',
   admsHost: 'adms.kas-erp.com',
@@ -37,6 +39,7 @@ export const KAS_CLOUD_URLS = {
 export type KasHostnamePortalMode =
   | 'GROUP_HQ'
   | 'EXTERNAL_AGENCY'
+  | 'EWAA_PORTAL'
   | 'SUBSIDIARY'
   | 'ADMS_GATEWAY'
   | 'VERIFY_PORTAL'
@@ -125,6 +128,16 @@ export function resolvePortalContextFromHostname(rawHostname?: string | null): R
         portalCode: 'DAR',
         titleAr: 'مراكز دار الرواد للإيواء والتسكين',
         badgeAr: 'DAR AL-RUWAD SHELTER • dar.kas-erp.com',
+      };
+    case 'ewaa':
+    case 'housing':
+      return {
+        hostname: host,
+        mode: 'EWAA_PORTAL',
+        companyCode: 'DAR',
+        portalCode: 'EWAA',
+        titleAr: 'منظومة الإيواء والتسكين ونقل الخدمات المستقلة (Ewaa)',
+        badgeAr: 'EWAA HOUSING OPERATIONS • ewaa.kas-erp.com',
       };
     case 'adms':
     case 'iclock':

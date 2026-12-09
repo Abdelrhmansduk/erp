@@ -25,7 +25,8 @@ import {
   checkLocalAiAvailable, 
   getDepartmentTaskPlaybook, 
   generateEmployeeDailyBriefing,
-  getLiveCompanySnapshot
+  getLiveCompanySnapshot,
+  evaluateAiPrivacyGuard
 } from '../../services/localAiService';
 import { executeToolCall, logToolCancellation, buildConfirmationSummary, type ToolCallParsed } from '../../services/aiToolExecutor';
 import { getToolById, getToolsForCompany, type AiToolDefinition } from '../../services/aiToolRegistry';
@@ -34,6 +35,7 @@ import { authService, resolveDepartmentAndCompany } from '../../services/authSer
 import { notificationPopupEngine } from '../../services/notificationPopupEngine';
 import { CorporateAvatar } from './CorporateAvatar';
 import { BusinessIllustration } from './BusinessIllustration';
+import type { MultiAgentExecutionTrace } from '../../services/multiAgentOrchestratorService';
 
 interface ChatMessage {
   id: string;
@@ -51,6 +53,7 @@ interface ChatMessage {
   };
   toolCall?: ToolCallParsed;
   toolStatus?: 'pending' | 'executed' | 'cancelled';
+  multiAgentTrace?: MultiAgentExecutionTrace;
 }
 
 export type { AssistantPersona };
@@ -213,9 +216,12 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
     const saved = localStorage.getItem('faris_voice_enabled');
     return saved !== 'false'; // Default to true so voice works out of the box
   });
-  const [isDocked, setIsDocked] = useState<boolean>(false);
+  const [isDocked, setIsDocked] = useState<boolean>(() => {
+    return localStorage.getItem('assistant_mascot_docked_v2') === 'true';
+  });
   const [wakeWordEnabled, setWakeWordEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('assistant_wake_word_enabled') !== 'false';
+    // Opt-in by default so continuous background SpeechRecognition never ducks or chops OS/Bluetooth audio
+    return localStorage.getItem('assistant_wake_word_enabled_v2') === 'true';
   });
   const [isListening, setIsListening] = useState(false);
   const [interimSpeech, setInterimSpeech] = useState('');
@@ -232,6 +238,9 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [pendingToolCall, setPendingToolCall] = useState<ToolCallParsed | null>(null);
   const [isExecutingTool, setIsExecutingTool] = useState(false);
+  const [multiAgentMode, setMultiAgentMode] = useState<boolean>(() => {
+    return localStorage.getItem('assistant_multi_agent_mode_v1') === 'true';
+  });
   const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const wakeRecognitionRef = useRef<any>(null);
@@ -241,6 +250,31 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
   const isPausedWakeRef = useRef(false);
   const isCancelledRef = useRef(false);
   const handleSendMessageRef = useRef<(query?: string, isVoice?: boolean) => Promise<void>>(async () => {});
+
+  // Auto-dismiss floating greeting bubble after 5.5s so only the compact mascot remains visible
+  useEffect(() => {
+    if (!showTooltip) return;
+    const timer = setTimeout(() => setShowTooltip(false), 5500);
+    return () => clearTimeout(timer);
+  }, [showTooltip]);
+
+  const pauseWakeForSpeech = () => {
+    isPausedWakeRef.current = true;
+    if (wakeRecognitionRef.current) {
+      try {
+        wakeRecognitionRef.current.abort?.();
+        wakeRecognitionRef.current.stop?.();
+      } catch (_) {}
+    }
+  };
+
+  const resumeWakeAfterSpeech = () => {
+    setTimeout(() => {
+      if (!isListeningRef.current && !isSpeakingRef.current && !isAudioSpeaking()) {
+        isPausedWakeRef.current = false;
+      }
+    }, 1800);
+  };
 
   useEffect(() => {
     isListeningRef.current = isListening;
@@ -317,8 +351,8 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
       return `أهلاً بكِ في نطاق (${compName})! أنا "نُورة"، المستشارة المؤسسية والتشغيلية لمجموعة خالد السليم.
 يسعدني مساعدتكِ في إدارة مراكز الإيواء والتسكين، عقود مساند والتأجير، الإدارة المالية والمحاسبة، أو رفع واستخلاص حتى 100 فاتورة ومستندات PDF وWord وExcel تلقائياً.`;
     }
-    return `أهلاً بك في نطاق (${compName})! أنا "فارس"، المستشار التنفيذي لمجموعة خالد السليم.
-يسعدني مساعدتك في الإدارة المالية والمحاسبية بـ 6 أنظمة، الفوترة الضريبية ZATCA، عقود مساند، منافسات كاس وجداول BOQ، أو استخلاص حتى 100 فاتورة وأي مستند تلقائياً.`;
+    return `أهلاً بك في نطاق (${compName})! أنا "فارس"، المستشار التنفيذي والمالي لمجموعة خالد السليم.
+يسعدني مساعدتك في الإدارة المالية والمحاسبية بـ 6 أنظمة، الفوترة الضريبية ZATCA، عقود مساند والتأجير، الموارد البشرية WPS، أو استخلاص حتى 100 فاتورة وأي مستند تلقائياً.`;
   };
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -358,15 +392,16 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
   // Listen to external triggers (e.g. from LandingPage or LoginPage or Header)
   useEffect(() => {
     const handleOpenAssistant = (event: any) => {
-      setIsDocked(false);
-      localStorage.setItem('assistant_mascot_docked', 'false');
       setIsOpen(true);
       if (event.detail?.persona && (event.detail.persona === 'faris' || event.detail.persona === 'noura')) {
         setPersona(event.detail.persona);
         localStorage.setItem('assistant_persona', event.detail.persona);
       }
       if (event.detail?.query) {
-        handleSendMessage(event.detail.query);
+        const q = String(event.detail.query);
+        setTimeout(() => {
+          void handleSendMessageRef.current(q);
+        }, 30);
       }
     };
 
@@ -390,7 +425,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
       if ((e.ctrlKey || e.metaKey) && (e.code === 'Space' || e.key === ' ')) {
         e.preventDefault();
         setIsDocked(false);
-        localStorage.setItem('assistant_mascot_docked', 'false');
+        localStorage.setItem('assistant_mascot_docked_v2', 'false');
         setIsOpen(prev => !prev);
       } else if (e.key === 'Escape') {
         if (isOpen) {
@@ -472,10 +507,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
           const detection = detectWakeCall(rawTranscript, persona);
           if (detection.detected) {
             lastWakeTriggerRef.current = Date.now();
-            isPausedWakeRef.current = true;
-            try {
-              rec.stop();
-            } catch (_) {}
+            pauseWakeForSpeech();
 
             if (detection.persona !== persona) {
               setPersona(detection.persona);
@@ -484,7 +516,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
             }
 
             setIsDocked(false);
-            localStorage.setItem('assistant_mascot_docked', 'false');
+            localStorage.setItem('assistant_mascot_docked_v2', 'false');
             setIsOpen(true);
 
             // Play pre-recorded native Saudi female/male wake response (Chime -> Voice sequenced)
@@ -493,14 +525,12 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
               onEnd: () => {
                 setIsSpeaking(false);
                 if (detection.directQuery) {
-                  // User already spoke their request with the wake call!
-                  handleSendMessageRef.current(detection.directQuery);
+                  handleSendMessageRef.current(detection.directQuery, true);
                   setTimeout(() => {
                     isPausedWakeRef.current = false;
                     safeRestartWake();
                   }, 3000);
                 } else {
-                  // User just called their name -> Automatically start listening hands-free!
                   startDictation(true);
                 }
               },
@@ -512,9 +542,8 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
           if (err.error === 'not-allowed') {
             console.warn('[Wake Word] Microphone permission denied');
             setWakeWordEnabled(false);
-            localStorage.setItem('assistant_wake_word_enabled', 'false');
+            localStorage.setItem('assistant_wake_word_enabled_v2', 'false');
           } else {
-            // Transient error (no-speech, aborted, audio-capture): auto retry after cooldown
             if (!isCancelledRef.current && wakeWordEnabled && !isPausedWakeRef.current) {
               setTimeout(safeRestartWake, 2000);
             }
@@ -523,7 +552,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
 
         rec.onend = () => {
           if (!isCancelledRef.current && wakeWordEnabled && !isPausedWakeRef.current && !isListeningRef.current) {
-            setTimeout(safeRestartWake, 1000);
+            setTimeout(safeRestartWake, 1400);
           }
         };
 
@@ -547,31 +576,37 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
     };
   }, [wakeWordEnabled, persona]);
 
-  // Switch persona manually
-  const switchPersona = (newPersona: AssistantPersona) => {
+  // Switch persona manually (optional skipBubble when caller already appends a chat message)
+  const switchPersona = (newPersona: AssistantPersona, skipBubble = false) => {
     if (newPersona === persona) return;
     setPersona(newPersona);
     localStorage.setItem('assistant_persona', newPersona);
     window.dispatchEvent(new CustomEvent('assistant-persona-changed', { detail: { persona: newPersona } }));
 
-    const newGreeting = newPersona === 'noura'
-      ? `أهلاً بكِ! تحولت المحادثة الآن إلى "نُورة" المرشدة الرقمية الذكية. يسعدني خدمتكِ ومساعدتكِ في كافة إجراءات المنظومة ومراكز الإيواء.`
-      : `أهلاً بك! تحولت المحادثة الآن إلى "فارس" المرشد الرقمي الذكي. جاهز لمساعدتك في العمليات ومنافسات كاس والأنظمة المركزية.`;
+    if (!skipBubble) {
+      const newGreeting = newPersona === 'noura'
+        ? `أهلاً بكِ! تحولت المحادثة الآن إلى "نُورة" المرشدة الرقمية الذكية. يسعدني خدمتكِ ومساعدتكِ في كافة إجراءات المنظومة ومراكز الإيواء.`
+        : `أهلاً بك! تحولت المحادثة الآن إلى "فارس" المرشد الرقمي الذكي. جاهز لمساعدتك في العمليات ومنافسات كاس والأنظمة المركزية.`;
 
-    setMessages(prev => [
-      ...prev,
-      {
-        id: `switch-${Date.now()}`,
-        sender: 'ai',
-        text: newGreeting,
-        timestamp: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
-      },
-    ]);
+      setMessages(prev => [
+        ...prev,
+        {
+          id: `switch-${Date.now()}`,
+          sender: 'ai',
+          text: newGreeting,
+          timestamp: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+    }
 
-    // Force sequenced chime-then-voice playback with authentic voice
+    // Pause wake mic BEFORE chime starts so microphone restart never ducks or chops playback
+    pauseWakeForSpeech();
     playPersonaSwitchGreeting(newPersona, {
       onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false),
+      onEnd: () => {
+        setIsSpeaking(false);
+        resumeWakeAfterSpeech();
+      },
     });
   };
 
@@ -579,14 +614,21 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
   const speakText = (text: string, overridePersona?: AssistantPersona, force = false) => {
     if (!voiceEnabled && !force) return;
     const currentPers = overridePersona || persona;
+    pauseWakeForSpeech();
     const sessionId = stopAllAudio();
     speakDynamicSpeech(
       text,
       currentPers,
       {
         onStart: () => setIsSpeaking(true),
-        onEnd: () => setIsSpeaking(false),
-        onError: () => setIsSpeaking(false),
+        onEnd: () => {
+          setIsSpeaking(false);
+          resumeWakeAfterSpeech();
+        },
+        onError: () => {
+          setIsSpeaking(false);
+          resumeWakeAfterSpeech();
+        },
       },
       sessionId
     );
@@ -598,10 +640,15 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
     localStorage.setItem('faris_voice_enabled', String(next));
     if (!next) {
       stopAllAudio();
+      setIsSpeaking(false);
     } else {
+      pauseWakeForSpeech();
       playPersonaSwitchGreeting(persona, {
         onStart: () => setIsSpeaking(true),
-        onEnd: () => setIsSpeaking(false),
+        onEnd: () => {
+          setIsSpeaking(false);
+          resumeWakeAfterSpeech();
+        },
       });
     }
   };
@@ -617,14 +664,20 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
       );
       return;
     }
-    setWakeWordEnabled(next);
-    localStorage.setItem('assistant_wake_word_enabled', String(next));
     if (next) {
+      pauseWakeForSpeech();
+      setWakeWordEnabled(true);
+      localStorage.setItem('assistant_wake_word_enabled_v2', 'true');
       playWakeEnabledGreeting(persona, {
         onStart: () => setIsSpeaking(true),
-        onEnd: () => setIsSpeaking(false),
+        onEnd: () => {
+          setIsSpeaking(false);
+          resumeWakeAfterSpeech();
+        },
       });
     } else {
+      setWakeWordEnabled(false);
+      localStorage.setItem('assistant_wake_word_enabled_v2', 'false');
       if (wakeRecognitionRef.current) {
         try {
           wakeRecognitionRef.current.stop();
@@ -634,7 +687,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
     }
   };
 
-  // Seamless Voice Dictation Engine
+  // Seamless Voice Dictation Engine (with instant barge-in: silences TTS before opening mic)
   const startDictation = (autoSend = false) => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -647,13 +700,10 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
       return;
     }
 
-    // Stop wake recognition to prevent audio-capture collision in Chromium
-    isPausedWakeRef.current = true;
-    if (wakeRecognitionRef.current) {
-      try {
-        wakeRecognitionRef.current.stop();
-      } catch (_) {}
-    }
+    // Immediate barge-in: stop any active speech so speaker output never bleeds into microphone
+    stopAllAudio();
+    setIsSpeaking(false);
+    pauseWakeForSpeech();
 
     if (recognitionRef.current) {
       try {
@@ -1037,21 +1087,51 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
     setInputQuery('');
     setIsTyping(true);
 
-    // 0. Check for Instant Direct Voice Command (Navigation, Persona switch, Audio toggle, Direct tools)
+    // 0. Enforce PDPL & Two-Way KAS Trading Isolation BEFORE Direct Voice Command Dispatch
+    const stepZeroPrivacy = evaluateAiPrivacyGuard(
+      textToSend,
+      currentUserProfile,
+      useAppStore.getState().activeTab,
+      activeCompany.id
+    );
+    if (!stepZeroPrivacy.allowed && stepZeroPrivacy.refusalAr) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `guard-${Date.now()}`,
+          sender: 'ai',
+          text: stepZeroPrivacy.refusalAr!,
+          timestamp: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+      setIsTyping(false);
+      speakText(stepZeroPrivacy.refusalAr, persona, isVoiceInput);
+      return;
+    }
+
+    // 0.5. Check for Instant Direct Voice Command (Navigation, Persona switch, Audio toggle, Direct tools)
     try {
       const voiceResult = await dispatchVoiceCommand(textToSend, persona, {
         onNavigate: (pageKey, pageTitle) => {
+          if (currentUserProfile && !authService.isTabAuthorizedForUser(currentUserProfile, pageKey)) {
+            return;
+          }
           if (onNavigate) {
             onNavigate(pageKey, pageTitle);
           } else {
             window.dispatchEvent(new CustomEvent('alsulaim_navigate', { detail: { tab: pageKey, title: pageTitle } }));
           }
         },
-        onSwitchPersona: (newP) => switchPersona(newP),
+        onSwitchPersona: (newP) => switchPersona(newP, true),
         onToggleVoice: (enable) => {
           setVoiceEnabled(enable);
           localStorage.setItem('faris_voice_enabled', String(enable));
-          if (!enable) stopAllAudio();
+          if (!enable) {
+            stopAllAudio();
+            setIsSpeaking(false);
+          } else {
+            speakText('تم تفعيل النطق الصوتي بنجاح.', persona, true);
+          }
         },
         onCloseWidget: () => setIsOpen(false),
         onClearChat: () => handleClearChat(),
@@ -1091,7 +1171,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
             }
           }
         },
-      });
+      }, activeCompany.id);
 
       if (voiceResult.isCommand) {
         if (voiceResult.displayText) {
@@ -1106,7 +1186,12 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
           ]);
         }
         setIsTyping(false);
-        if (voiceResult.spokenResponse && voiceResult.commandType !== 'direct_tool') {
+        if (
+          voiceResult.spokenResponse &&
+          voiceResult.commandType !== 'direct_tool' &&
+          voiceResult.commandType !== 'switch_persona' &&
+          voiceResult.commandType !== 'audio_control'
+        ) {
           speakText(voiceResult.spokenResponse, persona, true);
         }
         return;
@@ -1127,6 +1212,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
         },
         conversationHistory: messages.map((m) => ({ sender: m.sender, text: m.text })),
         activePage: useAppStore.getState().activeTab,
+        multiAgentMode,
       });
 
       const isMutatingTool = Boolean(aiRes.toolCall && aiRes.toolCall.tool.isMutating);
@@ -1135,11 +1221,13 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
         id: `ai-${Date.now()}`,
         sender: 'ai',
         text: aiRes.text,
+        spokenSummary: aiRes.spokenSummary,
         timestamp: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
         actionButton: aiRes.actionButton,
         suggestedPersonaHandoff: aiRes.suggestedPersonaHandoff,
         toolCall: isMutatingTool ? aiRes.toolCall! : undefined,
         toolStatus: isMutatingTool ? 'pending' : undefined,
+        multiAgentTrace: aiRes.multiAgentTrace,
       };
 
       setMessages((prev) => [...prev, newAiMsg]);
@@ -1172,7 +1260,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
             console.error('[AI Tool Auto-Execute] Error:', autoErr);
           }
         } else {
-          // Mutating operations (create invoice, approve funds, etc.) trigger Gate 2 approval modal
+          // Mutating operations (create invoice, approve funds, etc.) trigger Gate 2 approval
           setPendingToolCall(aiRes.toolCall);
         }
       }
@@ -1182,6 +1270,18 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
     } catch (err) {
       console.error('[AI Copilot] Inference error:', err);
       setIsTyping(false);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-err-${Date.now()}`,
+          sender: 'ai',
+          text:
+            persona === 'noura'
+              ? 'عذراً، واجهتُ تعثراً مؤقتاً في معالجة طلبكِ. يرجى المحاولة مرة أخرى الآن.'
+              : 'عذراً، واجهتُ تعثراً مؤقتاً في معالجة طلبك. يرجى المحاولة مرة أخرى الآن.',
+          timestamp: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
     }
   };
 
@@ -1213,14 +1313,12 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
 
   return (
     <>
-      {/* 1. Docked Edge Orb (Compact circular avatar in corner — expands on hover) */}
-      {!isOpen && (
+      {/* 1. Compact Docked Mini-Orb (shown only if user explicitly minimized the floating mascot) */}
+      {!isOpen && isDocked && (
         <div
           data-ai-copilot="true"
           data-no-print="true"
-          className={`no-print print:hidden dock-pill-slide-in fixed bottom-[calc(74px+env(safe-area-inset-bottom,0px))] lg:bottom-3 left-3 z-[9990] ${
-            isDocked ? 'block' : 'block lg:hidden'
-          }`}
+          className="no-print print:hidden dock-pill-slide-in fixed bottom-[calc(68px+env(safe-area-inset-bottom,0px))] left-2.5 lg:bottom-3 lg:left-3 z-[45] flex items-center gap-1"
           style={{ direction: 'rtl' }}
         >
           <button
@@ -1229,47 +1327,56 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
               setIsOpen(true);
               setShowTooltip(false);
             }}
-            className="group flex items-center gap-0 hover:gap-2 p-1 hover:px-3 hover:py-1.5 bg-[#ffffff]/95 backdrop-blur-xs border border-[#e0e0e0] rounded-full hover:bg-[#f3f3f3] hover:border-[#141414]  transition-all cursor-pointer"
-            title={`التحدث مع ${persona === 'noura' ? 'نُورة' : 'فارس'} (Alt + A)`}
+            className="group flex items-center gap-0 hover:gap-1.5 p-0.5 hover:px-2.5 hover:py-1 bg-white border border-[#e0e0e0] rounded-full hover:bg-[#f3f3f3] hover:border-[#141414] shadow-xs transition-all cursor-pointer"
+            title={`التحدث مع ${persona === 'noura' ? 'نُورة' : 'فارس'} (Ctrl + Space)`}
           >
-            <div className="relative w-9 h-9 flex-shrink-0 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] overflow-hidden flex items-center justify-center">
+            <div className="relative w-8 h-8 shrink-0 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] overflow-hidden flex items-center justify-center">
               <img
                 src={persona === 'noura' ? '/noura.webp' : '/mascot.webp'} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = persona === 'noura' ? '/noura.png' : '/mascot.png'; }}
                 alt={persona === 'noura' ? 'نُورة' : 'فارس'}
                 className="w-full h-full object-cover object-top"
               />
-              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#707070] border-2 border-[#ffffff]" />
+              <span className="absolute bottom-0 right-0 w-2 h-2 rounded-full bg-emerald-500 border border-[#ffffff]" />
             </div>
 
-            <div className="max-w-0 overflow-hidden group-hover:max-w-[120px] transition-all duration-200 flex items-center gap-1 whitespace-nowrap">
-              <span className="text-xs font-bold text-[#141414]">
+            <div className="max-w-0 overflow-hidden group-hover:max-w-[100px] transition-all duration-200 flex items-center gap-1 whitespace-nowrap">
+              <span className="text-[11px] font-bold text-[#141414]">
                 {persona === 'noura' ? 'نُورة' : 'فارس'}
               </span>
-              <span className="text-[10px] text-[#141414] font-semibold bg-[#f3f3f3] border border-[#e0e0e0] px-1.5 py-0.5 rounded-full">
-                AI
-              </span>
             </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsDocked(false);
+              localStorage.setItem('assistant_mascot_docked_v2', 'false');
+            }}
+            className="w-6 h-6 rounded-full bg-white border border-[#e0e0e0] text-[#707070] hover:text-[#141414] hover:border-[#141414] flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+            title="إظهار الشخصية العائمة المصغرة"
+          >
+            <Maximize2 className="w-3 h-3" />
           </button>
         </div>
       )}
 
-      {/* 2. Frameless 3D Mascot Character (Desktop Only so it never blocks mobile viewport) */}
+      {/* 2. Miniaturized Floating 3D Mascot Character (Visible on Desktop & Mobile — Sleek & Unobtrusive) */}
       {!isDocked && !isOpen && (
         <div
           data-ai-copilot="true"
           data-no-print="true"
-          className="no-print print:hidden mascot-pop-in group hidden lg:flex fixed bottom-4 left-6 z-[9999] flex-col items-center"
+          className="no-print print:hidden mascot-pop-in group flex fixed bottom-[calc(66px+env(safe-area-inset-bottom,0px))] left-2.5 lg:bottom-3 lg:left-3.5 z-[45] flex-col items-center"
           style={{
             direction: 'rtl',
           }}
         >
-          {/* Floating Greeting Bubble with Persona Switcher & Dismiss/Dock Button */}
+          {/* Compact Auto-Dismissing Greeting Bubble (Desktop only so mobile stays super clean) */}
           {showTooltip && (
             <div
-              className="speech-bubble-anim relative mb-2 max-w-[280px] bg-[#ffffff] border border-[#e0e0e0] rounded-[20px] p-3  select-none"
+              className="speech-bubble-anim hidden lg:block relative mb-1.5 max-w-[215px] bg-white border border-[#e0e0e0] rounded-[16px] p-2.5 select-none shadow-md"
+              style={{ backgroundColor: '#ffffff' }}
             >
-              {/* Top Control Bar: Persona Switcher & Minimize to Dock */}
-              <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-[#f0f0f0] text-[10.5px]">
+              <div className="flex items-center justify-between gap-1.5 pb-1 mb-1 border-b border-[#f0f0f0] text-[10px]">
                 <div className="inline-flex items-center bg-[#f3f3f3] rounded-full p-0.5 border border-[#e0e0e0]">
                   <button
                     type="button"
@@ -1277,13 +1384,12 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
                       e.stopPropagation();
                       switchPersona('faris');
                     }}
-                    className={`px-2 py-0.5 rounded-full font-bold transition-all flex items-center gap-1 cursor-pointer ${
+                    className={`px-1.5 py-0.5 rounded-full font-bold transition-all flex items-center gap-1 cursor-pointer ${
                       persona === 'faris'
                         ? 'bg-[#141414] text-[#ffffff]'
                         : 'text-[#707070] hover:text-[#141414]'
                     }`}
                   >
-                    <img src="/mascot.webp" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/mascot.png'; }} alt="فارس" className="w-3.5 h-3.5 rounded-full object-cover object-top bg-[#ffffff]" />
                     <span>فارس</span>
                   </button>
                   <button
@@ -1292,33 +1398,29 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
                       e.stopPropagation();
                       switchPersona('noura');
                     }}
-                    className={`px-2 py-0.5 rounded-full font-bold transition-all flex items-center gap-1 cursor-pointer ${
+                    className={`px-1.5 py-0.5 rounded-full font-bold transition-all flex items-center gap-1 cursor-pointer ${
                       persona === 'noura'
                         ? 'bg-[#141414] text-[#ffffff]'
                         : 'text-[#707070] hover:text-[#141414]'
                     }`}
                   >
-                    <img src="/noura.webp" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/noura.png'; }} alt="نُورة" className="w-3.5 h-3.5 rounded-full object-cover object-top bg-[#ffffff]" />
                     <span>نُورة</span>
                   </button>
                 </div>
 
-                {/* Quick Dismiss / Minimize to Dock */}
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setIsDocked(true);
-                    localStorage.setItem('assistant_mascot_docked', 'true');
+                    setShowTooltip(false);
                   }}
-                  className="text-[#707070] hover:text-[#141414] p-1 rounded-full hover:bg-[#f3f3f3] transition-colors cursor-pointer"
-                  title="تصغير إلى الشريط الجانبي"
+                  className="text-[#707070] hover:text-[#141414] p-0.5 rounded-full hover:bg-[#f3f3f3] transition-colors cursor-pointer"
+                  title="إخفاء الرسالة"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3 h-3" />
                 </button>
               </div>
 
-              {/* Bubble Message / Click Prompt */}
               <div
                 onClick={() => {
                   setIsOpen(true);
@@ -1326,37 +1428,19 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
                 }}
                 className="cursor-pointer hover:opacity-90 transition-opacity"
               >
-                <p className="text-xs font-bold text-[#141414] leading-snug m-0">
+                <p className="text-[11px] font-bold text-[#141414] leading-snug m-0">
                   {persona === 'noura'
-                    ? 'أهلاً بكِ! أنا نُورة، المستشارة المؤسسية'
-                    : 'أهلاً بك! أنا فارس، المستشار التنفيذي'}
+                    ? 'أهلاً بكِ! أنا نُورة، مستشارتكِ الذكية'
+                    : 'أهلاً بك! أنا فارس، مستشارك الذكي'}
                 </p>
-                <p className="text-[11px] text-[#707070] mt-1 mb-0 flex items-center gap-1">
-                  <span>انقر للمحادثة أو نادني صوتياً: </span>
-                  <strong className="text-[#141414] font-bold whitespace-nowrap">
-                    {persona === 'noura' ? '"يا نُورة"' : '"يا فارس"'}
-                  </strong>
+                <p className="text-[10px] text-[#707070] mt-0.5 mb-0">
+                  انقر للمحادثة الفورية والصوتية
                 </p>
               </div>
-
-              {/* Bubble Pointer Arrow pointing down to character */}
-              <div
-                style={{
-                  position: 'absolute',
-                  bottom: '-6px',
-                  left: '48px',
-                  width: '12px',
-                  height: '12px',
-                  backgroundColor: '#ffffff',
-                  borderRight: '1px solid #e0e0e0',
-                  borderBottom: '1px solid #e0e0e0',
-                  transform: 'rotate(45deg)',
-                }}
-              />
             </div>
           )}
 
-          {/* 3D Saudi Mascot Character Image (Faris /mascot.webp or Noura /noura.webp) */}
+          {/* Miniaturized 3D Saudi Mascot Character Image (42x54px Mobile, 56x72px Desktop) */}
           <button
             type="button"
             onClick={() => {
@@ -1366,20 +1450,47 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
             className="relative cursor-pointer select-none flex flex-col items-center group/mascot bg-transparent border-0 p-0 focus:outline-none"
             title={persona === 'noura' ? 'انقري للتحدث مع نُورة' : 'انقر للتحدث مع فارس'}
           >
-            <div className="relative w-[108px] h-[142px] flex items-end justify-center overflow-visible">
+            <div className="relative w-[42px] h-[54px] lg:w-[56px] lg:h-[72px] flex items-end justify-center overflow-visible">
               <img
                 src={persona === 'noura' ? '/noura.webp' : '/mascot.webp'} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = persona === 'noura' ? '/noura.png' : '/mascot.png'; }}
                 alt={persona === 'noura' ? 'نُورة المستشارة المؤسسية' : 'فارس المستشار التنفيذي'}
-                className="w-full h-full object-contain object-bottom drop- group-hover/mascot:scale-105 transition-transform duration-300"
+                className={`w-full h-full object-contain object-bottom group-hover/mascot:scale-105 transition-transform duration-200 ${
+                  isSpeaking ? 'scale-105' : ''
+                }`}
               />
             </div>
-            <div className="-mt-2 px-3.5 py-1.5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] border border-[#141414]  flex items-center gap-2 transition-all">
-              <span className="w-2 h-2 rounded-full bg-[#707070] animate-pulse" />
-              <span className="text-xs font-bold whitespace-nowrap">
-                {persona === 'noura' ? 'نُورة — مستشارة' : 'فارس — مستشار'}
-              </span>
-            </div>
           </button>
+
+          {/* Compact Non-Overlapping Bottom Pill + Quick Minimize Button */}
+          <div className="mt-0.5 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setIsOpen(true);
+                setShowTooltip(false);
+              }}
+              className="px-2 py-0.5 lg:px-2.5 lg:py-0.5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] border border-[#141414] flex items-center gap-1 transition-all cursor-pointer"
+              title={persona === 'noura' ? 'فتح محادثة نُورة' : 'فتح محادثة فارس'}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isSpeaking ? 'bg-emerald-400 animate-ping' : 'bg-emerald-400'}`} />
+              <span className="text-[9.5px] lg:text-[10.5px] font-bold whitespace-nowrap">
+                {persona === 'noura' ? 'نُورة' : 'فارس'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsDocked(true);
+                localStorage.setItem('assistant_mascot_docked_v2', 'true');
+              }}
+              className="w-5 h-5 rounded-full bg-[#ffffff]/95 border border-[#e0e0e0] text-[#707070] hover:text-[#141414] hover:border-[#141414] flex items-center justify-center lg:opacity-0 lg:group-hover:opacity-100 transition-opacity cursor-pointer shrink-0"
+              title="تصغير الشخصية"
+            >
+              <Minimize2 className="w-2.5 h-2.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1388,7 +1499,9 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
         <div
           data-ai-copilot="true"
           data-no-print="true"
-          className="no-print print:hidden speech-bubble-anim fixed inset-x-2.5 bottom-[calc(70px+env(safe-area-inset-bottom,0px))] lg:inset-x-auto lg:bottom-6 lg:left-6 lg:w-[410px] max-w-[calc(100vw-20px)] h-[calc(100dvh-96px-env(safe-area-inset-bottom,0px))] lg:h-[580px] lg:max-h-[82vh] z-[9999] flex flex-col overflow-hidden rounded-[22px] bg-[#ffffff] border border-[#e0e0e0] "
+          className={`no-print print:hidden speech-bubble-anim fixed inset-x-2.5 bottom-[calc(72px+env(safe-area-inset-bottom,0px))] lg:inset-x-auto lg:bottom-5 lg:left-5 ${
+            isExpanded ? 'lg:w-[520px] lg:h-[650px]' : 'lg:w-[395px] lg:h-[560px]'
+          } max-w-[calc(100vw-20px)] max-h-[calc(100vh-96px)] h-[calc(100dvh-96px-env(safe-area-inset-bottom,0px))] lg:max-h-[84vh] z-[9999] flex flex-col overflow-hidden rounded-[22px] bg-[#ffffff] border border-[#e0e0e0] shadow-xl`}
           style={{
             fontFamily: 'var(--font-family-ui)',
             direction: 'rtl',
@@ -1404,7 +1517,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
                   alt={persona === 'noura' ? 'نُورة' : 'فارس'}
                   className="w-full h-full object-cover object-top"
                 />
-                <span className="absolute bottom-0 left-0 w-2.5 h-2.5 rounded-full bg-[#707070] border-2 border-[#ffffff]" />
+                <span className="absolute bottom-0 left-0 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-[#ffffff]" />
               </div>
 
               <div className="inline-flex items-center bg-[#f3f3f3] p-0.5 rounded-full border border-[#e0e0e0]">
@@ -1443,8 +1556,29 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
               </div>
             </div>
 
-                        {/* Minimal Controls (Left): Saudi Voice Studio + Wake Word + Voice + Clear + Close */}
+            {/* Minimal Controls (Left): Multi-Agent Toggle + Saudi Voice Studio + Wake Word + Voice + Expand + Clear + Close */}
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !multiAgentMode;
+                  setMultiAgentMode(next);
+                  localStorage.setItem('assistant_multi_agent_mode_v1', String(next));
+                }}
+                title={
+                  multiAgentMode
+                    ? 'وضع تنسيق الوكلاء المتعددين مفعّل (Supervisor + Specialists + Critic)'
+                    : 'تفعيل وضع الوكلاء المتعددين بعزل السياق'
+                }
+                className={`px-2 h-7 rounded-full text-[10.5px] font-bold flex items-center gap-1 transition-all cursor-pointer border ${
+                  multiAgentMode
+                    ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                    : 'bg-[#f3f3f3] text-[#707070] border-[#e0e0e0] hover:text-[#141414]'
+                }`}
+              >
+                <Layers className="w-3 h-3" />
+                <span className="hidden sm:inline">وكلاء</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setShowVoiceGuide((prev) => !prev)}
@@ -1481,6 +1615,15 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
                 }`}
               >
                 {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleExpandWindow}
+                title={isExpanded ? 'تصغير النافذة' : 'توسيع النافذة'}
+                className="hidden lg:flex w-7 h-7 rounded-full items-center justify-center bg-[#f3f3f3] text-[#707070] hover:text-[#141414] hover:bg-[#e0e0e0] transition-all cursor-pointer"
+              >
+                {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               </button>
 
               <button
@@ -1644,6 +1787,50 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
                       </div>
                     )}
                   </div>
+
+                  {/* Multi-Agent Execution Trace Card */}
+                  {msg.multiAgentTrace && (
+                    <div className="mt-1 p-2.5 rounded-[16px] bg-[#ffffff] border border-[#e0e0e0] flex flex-col gap-1.5 text-[10.5px]">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-bold text-[#141414] flex items-center gap-1">
+                          <Layers className="w-3 h-3 text-[#141414]" />
+                          <span>{msg.multiAgentTrace.patternLabelAr}</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full font-mono font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
+                          إجماع {msg.multiAgentTrace.criticReport.weightedConsensusPct}%
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap text-[#707070]">
+                        <span>
+                          وكلاء معزولو السياق: {msg.multiAgentTrace.specialistOutputs.length}
+                        </span>
+                        <span>•</span>
+                        <span>تحويلات Handoff: {msg.multiAgentTrace.handoffs.length}</span>
+                        <span>•</span>
+                        <span>
+                          حكم المدقق:{' '}
+                          {msg.multiAgentTrace.criticReport.verdict === 'APPROVED'
+                            ? 'معتمد'
+                            : msg.multiAgentTrace.criticReport.verdict === 'REVISED_WITH_NOTES'
+                            ? 'معتمد مع ملاحظات'
+                            : 'موقوف رقابياً'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleTriggerActionButton(
+                            'multi-agent-orchestrator',
+                            'مركز تنسيق الوكلاء المتعددين'
+                          )
+                        }
+                        className="self-start px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border border-[#e0e0e0] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>استعراض مسار التنسيق وعزل السياق</span>
+                        <ArrowLeft className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
 
                   {/* Inline Tool Approval Card (only when a mutating tool is triggered) */}
                   {msg.toolCall && (
@@ -1840,7 +2027,7 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
                   ? 'اكتبي أمرك لنُورة...'
                   : 'اكتب أمرك لفارس...'
               }
-              className="flex-1 px-3.5 py-2 rounded-full text-xs text-[#141414] placeholder:text-[#707070] outline-none bg-[#f3f3f3] border border-transparent focus:bg-[#ffffff] focus:border-[#141414]"
+              className="flex-1 px-3.5 py-2 rounded-full text-base sm:text-xs text-[#141414] placeholder:text-[#707070] outline-none bg-[#f3f3f3] border border-transparent focus:bg-[#ffffff] focus:border-[#141414]"
             />
 
             <button
@@ -1859,8 +2046,8 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
         </div>
       )}
 
-      {/* ═══ TOOL CALL CONFIRMATION MODAL (Gate 2) ═══ */}
-      {pendingToolCall && (
+      {/* ═══ TOOL CALL CONFIRMATION MODAL (Gate 2 — standalone only when chat drawer is closed) ═══ */}
+      {pendingToolCall && !isOpen && (
         <div
           style={{
             position: 'fixed',

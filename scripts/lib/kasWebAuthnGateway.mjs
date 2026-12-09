@@ -17,7 +17,12 @@
  */
 
 const WA_USER_HANDLE_DOMAIN = 'KAS-FIDO2-USER-HANDLE-V1|';
-const WA_EXCLUDED_EMAILS = ['o.saeed.hospitality@kas.sa', 'o.saeed.hospitality@kas-erp.com'];
+const WA_EXCLUDED_EMAILS = [
+  'o.saeed.hospitality@kas.sa',
+  'o.saeed.hospitality@kas-erp.com',
+  'mustafa.marketing@kas.sa',
+  'mustafa.marketing@kas-erp.com',
+];
 const WA_IAM_ADMINS = [
   'khalid@kas.sa',
   'a.salif.dev@kas.sa',
@@ -26,6 +31,27 @@ const WA_IAM_ADMINS = [
   'h.alsalim@kas.sa',
   'hani@kas.sa',
 ];
+const WA_MEMORY_RATE_FALLBACK = new Map();
+
+function waEscapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function waIsAllowedEmployeeEmail(email, hashes) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || !clean.endsWith('@kas.sa') || WA_EXCLUDED_EMAILS.includes(clean)) {
+    return false;
+  }
+  if (hashes && typeof hashes === 'object' && Object.keys(hashes).length > 0) {
+    return Boolean(hashes[clean]);
+  }
+  return true;
+}
 
 function waBytesToB64Url(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -127,7 +153,17 @@ async function waCheckRateLimit(kv, key, maxCount, windowSeconds) {
     });
     return { allowed: true, count: current + 1 };
   } catch {
-    return { allowed: true, count: 0 };
+    const now = Date.now();
+    const entry = WA_MEMORY_RATE_FALLBACK.get(key);
+    if (!entry || entry.expiresAt <= now) {
+      WA_MEMORY_RATE_FALLBACK.set(key, { count: 1, expiresAt: now + windowSeconds * 1000 });
+      return { allowed: true, count: 1 };
+    }
+    if (entry.count >= maxCount) {
+      return { allowed: false, count: entry.count };
+    }
+    entry.count += 1;
+    return { allowed: true, count: entry.count };
   }
 }
 
@@ -301,7 +337,7 @@ export async function handleKasWebAuthnGateway({
     const action = String(body?.action || '').trim().toLowerCase();
     const email = String(body?.email || '').trim().toLowerCase();
 
-    if (!email || !email.endsWith('@kas.sa') || WA_EXCLUDED_EMAILS.includes(email)) {
+    if (!waIsAllowedEmployeeEmail(email, hashes)) {
       return {
         status: 403,
         body: {
@@ -337,7 +373,7 @@ export async function handleKasWebAuthnGateway({
         );
       }
 
-      const fullName = String(body?.fullName || email).trim();
+      const fullName = waEscapeHtml(String(body?.fullName || email).trim());
       const fromAddr = resendFromEmail || 'KAS Holding Security <HR@kas-erp.com>';
       const htmlBody = `
         <div dir="rtl" style="font-family: 'Segoe UI', Tahoma, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #ffffff; border: 1px solid #e0e0e0; border-radius: 16px; padding: 28px; color: #141414;">
@@ -466,7 +502,7 @@ export async function handleKasWebAuthnGateway({
     const email = String(body?.email || '').trim().toLowerCase();
     const password = String(body?.password || '').trim();
 
-    if (!email || !email.endsWith('@kas.sa') || WA_EXCLUDED_EMAILS.includes(email)) {
+    if (!waIsAllowedEmployeeEmail(email, hashes)) {
       return {
         status: 403,
         body: { ok: false, errorAr: 'رفض أمني: التسجيل البيومتري مقتصر على موظفي المجموعة المعتمدين (@kas.sa).' },
@@ -569,7 +605,14 @@ export async function handleKasWebAuthnGateway({
     const biometricType = String(body?.biometricType || 'Touch ID (بصمة إصبع)');
     const authenticatorType = String(body?.authenticatorType || 'generic-biometric');
 
-    if (!email || !challenge || !credentialId || !clientDataJSONB64 || !publicKeySpki) {
+    if (!waIsAllowedEmployeeEmail(email, hashes)) {
+      return {
+        status: 403,
+        body: { ok: false, errorAr: 'رفض أمني: التسجيل البيومتري مقتصر على موظفي المجموعة المعتمدين (@kas.sa).' },
+      };
+    }
+
+    if (!email || !challenge || !credentialId || !clientDataJSONB64 || !authenticatorDataB64 || !publicKeySpki) {
       return { status: 400, body: { ok: false, errorAr: 'بيانات تسجيل البصمة غير مكتملة.' } };
     }
 
@@ -614,26 +657,23 @@ export async function handleKasWebAuthnGateway({
       };
     }
 
-    // Verify authenticatorData (rpIdHash + UP + UV=1)
-    let signCount = 0;
-    if (authenticatorDataB64) {
-      const authDataBytes = waB64UrlToBytes(authenticatorDataB64);
-      if (authDataBytes.byteLength < 37) {
-        return { status: 403, body: { ok: false, errorAr: 'بيانات المصادق العتادي غير مكتملة.' } };
-      }
-      const expectedRpHash = await waSha256Bytes(stored.rpId);
-      if (!waConstantTimeEqual(authDataBytes.slice(0, 32), expectedRpHash)) {
-        return { status: 403, body: { ok: false, errorAr: 'رفض أمني: rpIdHash غير مطابق.' } };
-      }
-      const flags = authDataBytes[32];
-      if ((flags & 0x01) === 0 || (flags & 0x04) === 0) {
-        return {
-          status: 403,
-          body: { ok: false, errorAr: 'رفض أمني: لم يتحقق المستشعر من البصمة الحيوية فعلياً (UV=0).' },
-        };
-      }
-      signCount = waExtractSignCount(authDataBytes);
+    // Verify authenticatorData (rpIdHash + UP + UV=1) — mandatory on all FIDO2 registrations
+    const authDataBytes = waB64UrlToBytes(authenticatorDataB64);
+    if (authDataBytes.byteLength < 37) {
+      return { status: 403, body: { ok: false, errorAr: 'بيانات المصادق العتادي غير مكتملة.' } };
     }
+    const expectedRpHash = await waSha256Bytes(stored.rpId);
+    if (!waConstantTimeEqual(authDataBytes.slice(0, 32), expectedRpHash)) {
+      return { status: 403, body: { ok: false, errorAr: 'رفض أمني: rpIdHash غير مطابق.' } };
+    }
+    const flags = authDataBytes[32];
+    if ((flags & 0x01) === 0 || (flags & 0x04) === 0) {
+      return {
+        status: 403,
+        body: { ok: false, errorAr: 'رفض أمني: لم يتحقق المستشعر من البصمة الحيوية فعلياً (UV=0).' },
+      };
+    }
+    const signCount = waExtractSignCount(authDataBytes);
 
     // Validate SPKI public key by importing it into WebCrypto
     try {
@@ -742,7 +782,7 @@ export async function handleKasWebAuthnGateway({
       return { status: 503, body: { ok: false, errorAr: 'بوابة التحقق السحابية غير مهيأة.' } };
     }
     const email = String(body?.email || '').trim().toLowerCase();
-    if (!email || !email.endsWith('@kas.sa') || WA_EXCLUDED_EMAILS.includes(email)) {
+    if (!waIsAllowedEmployeeEmail(email, hashes)) {
       return {
         status: 403,
         body: { ok: false, errorAr: 'رفض أمني: الدخول بالبصمة متاح حصرياً لحسابات الموظفين المخوّلين (@kas.sa).' },
@@ -1112,26 +1152,46 @@ export async function handleKasWebAuthnGateway({
 
     const jwtEmail = await waVerifyBearerEmail(supabaseUrl, serviceKey, authHeader);
     const actorEmail = jwtEmail || String(body?.actorEmail || '').trim().toLowerCase();
-    const isAuthorizedActor =
-      Boolean(jwtEmail) &&
-      (jwtEmail === targetEmail || WA_IAM_ADMINS.includes(jwtEmail));
+    const isJwtAdmin = Boolean(jwtEmail && WA_IAM_ADMINS.includes(jwtEmail));
+    const isJwtSelf = Boolean(jwtEmail && (!targetEmail || jwtEmail === targetEmail));
 
     // Also allow IAM admin with valid verified password if session JWT is absent
     let passwordAuthOk = false;
-    if (!isAuthorizedActor && body?.adminPassword && actorEmail && WA_IAM_ADMINS.includes(actorEmail) && typeof verifyPasswordFn === 'function') {
+    if (!isJwtAdmin && body?.adminPassword && actorEmail && WA_IAM_ADMINS.includes(actorEmail) && typeof verifyPasswordFn === 'function') {
       passwordAuthOk = await verifyPasswordFn(hashes || {}, actorEmail, String(body.adminPassword));
     }
 
-    if (!isAuthorizedActor && !passwordAuthOk) {
+    const isAdmin = isJwtAdmin || passwordAuthOk;
+    if (!isAdmin && !isJwtSelf) {
       return {
         status: 403,
         body: { ok: false, errorAr: 'رفض أمني: إلغاء البصمة من الخادم يتطلب جلسة موثقة لصاحب الحساب أو مسؤول IAM.' },
       };
     }
 
-    const filter = recordId
+    // Strict ownership enforcement (IDOR guard): non-admin callers can only revoke their own credentials
+    const effectiveOwnerEmail = isAdmin ? targetEmail : jwtEmail;
+    if (!isAdmin) {
+      const ownCredentials = await waSupabaseFetchCredentialsByEmail(supabaseUrl, serviceKey, jwtEmail);
+      const ownsTarget = ownCredentials.some(
+        (c) =>
+          (recordId && c.id === recordId) ||
+          (credentialId && c.credentialId === credentialId)
+      );
+      if (!ownsTarget) {
+        return {
+          status: 403,
+          body: { ok: false, errorAr: 'رفض أمني (IDOR): لا تملك صلاحية إلغاء بصمة موظف آخر.' },
+        };
+      }
+    }
+
+    const baseFilter = recordId
       ? `id=eq.${encodeURIComponent(recordId)}`
       : `credential_id=eq.${encodeURIComponent(credentialId)}`;
+    const filter = effectiveOwnerEmail
+      ? `${baseFilter}&email=eq.${encodeURIComponent(effectiveOwnerEmail)}`
+      : baseFilter;
 
     const patchResp = await fetch(`${supabaseUrl}/rest/v1/user_biometrics?${filter}`, {
       method: 'PATCH',

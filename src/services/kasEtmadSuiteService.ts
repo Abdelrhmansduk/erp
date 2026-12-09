@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import { downloadThemedXlsxWorkbook } from './excelThemeEngine';
 import { journalEngine } from './accounting/journalEngine';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
+import { erpIndexedStorage } from './storage/erpIndexedStorage';
 import {
   KasEtmadCompetition,
   KasEtmadCategory,
@@ -292,6 +293,28 @@ class KasEtmadSuiteService {
 
   constructor() {
     this.loadFromStorage();
+    if (typeof window !== 'undefined' && import.meta.env?.MODE !== 'test') {
+      const syncFromCloud = () => {
+        void erpIndexedStorage.getAsync<Record<string, any>>(STORAGE_KEY).then((cloudData) => {
+          if (cloudData && typeof cloudData === 'object') {
+            try {
+              localStorage.setItem(STORAGE_KEY, encryptStoragePayload(JSON.stringify(cloudData)));
+              this.loadFromStorage();
+              window.dispatchEvent(new Event('erp-data-updated'));
+            } catch {
+              // ignore
+            }
+          }
+        });
+      };
+      syncFromCloud();
+      window.addEventListener('kas-supabase-session-ready', syncFromCloud);
+      window.addEventListener('alsulaim_erp_storage_hydrated', (ev: Event) => {
+        if ((ev as CustomEvent)?.detail?.key === STORAGE_KEY) {
+          this.loadFromStorage();
+        }
+      });
+    }
   }
 
   private loadFromStorage() {
@@ -358,6 +381,9 @@ class KasEtmadSuiteService {
         emailTemplates: this.emailTemplates
       };
       localStorage.setItem(STORAGE_KEY, encryptStoragePayload(JSON.stringify(data)));
+      if (import.meta.env?.MODE !== 'test') {
+        void erpIndexedStorage.setAsync(STORAGE_KEY, data);
+      }
     } catch (e) {
       console.warn('LocalStorage quota reached', e);
     }

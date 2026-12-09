@@ -437,7 +437,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
       badge: 'عقود الاستقدام مساند',
       desc: 'بوابة متكاملة لإدارة عقود استقدام الأفراد، إصدار التأشيرات الفورية، التوثيق عبر مساند، وبوالص التأمين الشاملة.',
       image: 'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80',
-      stats: '1,420+ عقد نشط',
+      stats: 'ربط مباشر مع مساند',
       themeColor: '#141414',
       license: 'ترخيص مساند RC01 • س.ت 1010123456'
     },
@@ -450,7 +450,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
       badge: 'التأجير والتشغيل المرن',
       desc: 'حلول تشغيلية مرنة لقطاع الأعمال وباقات تأجير الكوادر المهنية والعمالة المنزلية المعتمدة.',
       image: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1200&q=80',
-      stats: '890+ عقد إيجار',
+      stats: 'عقود تأجير وتشغيل مرن',
       themeColor: '#141414',
       license: 'ترخيص مساند RC02 • س.ت 1010543210'
     },
@@ -463,7 +463,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
       badge: 'التوظيف الذكي و ATS',
       desc: 'منظومة الفرز والتوظيف الذكي ATS، استيراد السير بالدفعة، وشبكة مكاتب التوظيف في 14 دولة.',
       image: 'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1200&q=80',
-      stats: '3,250+ سيرة ذاتية',
+      stats: 'فرز ذكي وتوظيف ATS',
       themeColor: '#141414',
       license: 'ترخيص مساند RC03 • س.ت 1010776543'
     },
@@ -489,7 +489,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
       badge: 'ترخيص مراكز الإيواء HRSD',
       desc: 'بوابة إدارة غرف وأسرة الإيواء والضيافة، المتابعة الصحية والغذائية، وإجراءات الترحيل الممتثلة لمعايير وزارة الموارد البشرية.',
       image: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=1200&q=80',
-      stats: '120 سرير • امتثال 100%',
+      stats: 'تسكين ورعاية HRSD',
       themeColor: '#141414',
       license: 'ترخيص مراكز الإيواء HRSD-MOL • س.ت 1010642918'
     }
@@ -933,7 +933,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="••••••••"
                         dir="ltr"
-                        className="w-full pl-10 pr-10 py-3 rounded-2xl bg-[#f3f3f3] border border-transparent focus:border-[#141414] focus:bg-white text-xs font-medium text-[#141414] placeholder:text-[#707070] outline-none transition-all text-left"
+                        className="w-full pl-11 pr-10 py-3 rounded-2xl bg-[#f3f3f3] border border-transparent focus:border-[#141414] focus:bg-white text-xs font-medium text-[#141414] placeholder:text-[#707070] outline-none transition-all text-left"
                       />
                       <Lock className="w-4 h-4 text-[#707070] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <button
@@ -1185,7 +1185,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
               </div>
             </div>
 
-            {/* Card 2: SMACC & Advanced Accounting */}
+            {/* Card 2: KAS Finance ERP & Advanced Accounting */}
             <div
               className="white-feature-card group"
               style={{ backgroundColor: '#ffffff', color: '#141414' }}
@@ -1542,7 +1542,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
                       <div className="text-[11px] font-mono text-[#707070] truncate dir-ltr text-right">
                         {gAcc.email} {gAcc.phone ? `• ${gAcc.phone}` : ''}
                       </div>
-                      <div className="text-[10px] text-[#0066ff] font-bold truncate">
+                      <div className="text-[10px] text-[#707070] font-bold truncate">
                         {gAcc.roleAr} • UID: {gAcc.uid.slice(0, 8)}...
                       </div>
                     </div>

@@ -8,6 +8,8 @@
 import * as XLSX from 'xlsx';
 import { realErpDataStore } from './realErpDataStore';
 import { downloadThemedXlsxWorkbook } from './excelThemeEngine';
+import { RealZatcaEngine } from './realZatcaEngine';
+import { journalEngine } from './accounting/journalEngine';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -1041,87 +1043,434 @@ export async function executeImport(
   let imported = 0;
   const failedErrors: ImportError[] = [];
 
+  const lastPihByCompany = new Map<string, string>();
+  if (entityKey === 'invoices' || entityKey === 'zatca_invoices') {
+    try {
+      const existingZatca = await realErpDataStore.getRecords<any>('zatca_invoices');
+      if (Array.isArray(existingZatca)) {
+        const sorted = existingZatca.toSorted((a, b) =>
+          String(b?.created_at || b?.issue_date || '').localeCompare(String(a?.created_at || a?.issue_date || ''))
+        );
+        for (const z of sorted) {
+          const cid = String(z?.company_id || 'SAF');
+          const pihCandidate = z?.invoice_hash_base64 || z?.xml_hash || z?.hash;
+          if (pihCandidate && !lastPihByCompany.has(cid)) {
+            lastPihByCompany.set(cid, String(pihCandidate));
+          }
+        }
+      }
+    } catch {
+      // fallback to genesis PIH inside RealZatcaEngine
+    }
+  }
+
   for (let i = 0; i < validRows.length; i++) {
     try {
       const row = validRows[i] as any;
-      await realErpDataStore.addRecord(entityKey, row);
 
-      // Bridge into specialized department tables so all views & SMACC ledgers stay in sync
-      if (entityKey === 'invoices') {
-        const companyId = row.company_id || 'SAF';
-        const subtotal = Number(row.subtotal) || Math.round(((Number(row.total) || 0) / 1.15) * 100) / 100;
-        const vatAmount = Number(row.vat_amount) || Math.round(((Number(row.total) || 0) - subtotal) * 100) / 100;
-        const totalAmount = Number(row.total) || subtotal + vatAmount;
-        const invNum = row.invoice_number || `${companyId}-INV-${Date.now().toString().slice(-4)}-${i + 1}`;
-        const issueDate = row.invoice_date || row.date || new Date().toISOString().slice(0, 10);
+      // Bridge into specialized department tables with canonical ZATCA Phase 2 & Single Authoritative GL Posting
+      if (entityKey === 'invoices' || entityKey === 'zatca_invoices') {
+        const companyId = row.company_id && row.company_id !== 'all' ? String(row.company_id) : 'SAF';
+        const rawTotal = Number(row.total ?? row.total_amount ?? 0) || 0;
+        const rawSub = Number(row.subtotal ?? row.amount ?? 0) || 0;
+        const rawVat = Number(row.vat_amount ?? row.tax ?? 0) || 0;
 
-        await realErpDataStore.addRecord('zatca_invoices', {
-          id: `zatca-${row.id || Date.now()}-${i}`,
+        let subtotal = 0;
+        let vatAmount = 0;
+        let totalAmount = 0;
+        if (rawSub > 0) {
+          subtotal = Math.round(rawSub * 100) / 100;
+          vatAmount = rawVat > 0 ? Math.round(rawVat * 100) / 100 : Math.round(subtotal * 0.15 * 100) / 100;
+          totalAmount = rawTotal > 0 ? Math.round(rawTotal * 100) / 100 : Math.round((subtotal + vatAmount) * 100) / 100;
+          subtotal = Math.round((totalAmount - vatAmount) * 100) / 100;
+        } else {
+          totalAmount = Math.round(Math.max(0, rawTotal) * 100) / 100;
+          subtotal = Math.round((totalAmount / 1.15) * 100) / 100;
+          vatAmount = Math.round((totalAmount - subtotal) * 100) / 100;
+        }
+
+        const invNum = String(
+          row.invoice_number || `${companyId}-INV-${Date.now().toString().slice(-4)}-${i + 1}`
+        ).trim();
+        const issueDate = String(
+          row.invoice_date || row.issue_date || row.date || new Date().toISOString().slice(0, 10)
+        ).slice(0, 10);
+        const issueTime = String(row.issue_time || new Date().toTimeString().slice(0, 8)).slice(0, 8);
+        const clientName = String(row.client_name || row.vendor_name || 'عميل / مورد مستخلص آلياً');
+        const rawInvType = String(row.invoice_type || 'STANDARD').trim().toUpperCase();
+        const invType = (
+          ['STANDARD', 'SIMPLIFIED', 'CREDIT_NOTE', 'DEBIT_NOTE'].includes(rawInvType)
+            ? rawInvType
+            : 'STANDARD'
+        ) as 'STANDARD' | 'SIMPLIFIED' | 'CREDIT_NOTE' | 'DEBIT_NOTE';
+
+        if (journalEngine.isPeriodLocked(companyId, issueDate)) {
+          throw new Error(
+            `[Fiscal Period Locked] الفترة المحاسبية (${issueDate.slice(0, 7)}) مقفلة مالياً — لا يمكن استيراد أو ترحيل الفاتورة (${invNum}).`
+          );
+        }
+
+        const previousInvoiceHash = lastPihByCompany.get(companyId);
+        const zatcaProcessed = await RealZatcaEngine.processInvoice({
+          invoiceNumber: invNum,
+          invoiceType: invType,
+          originalInvoiceNumber: row.original_invoice_number || row.contract_ref || undefined,
+          issueDate,
+          issueTime,
+          sellerName: RealZatcaEngine.DEFAULT_SELLER.name,
+          sellerVatNumber: RealZatcaEngine.DEFAULT_SELLER.vatNumber,
+          sellerCrNumber: RealZatcaEngine.DEFAULT_SELLER.crNumber,
+          buyerName: clientName,
+          buyerVatNumber: invType === 'SIMPLIFIED' ? undefined : row.client_vat_number || undefined,
+          subtotal,
+          vatRate: subtotal > 0 && vatAmount === 0 ? 0 : 15,
+          vatAmount,
+          grandTotal: totalAmount,
+          previousInvoiceHash,
+          items: [
+            {
+              name: String(row.description || `خدمات / توريدات (${invNum})`),
+              quantity: 1,
+              unitPrice: subtotal,
+              totalPrice: subtotal,
+              vatAmount,
+              totalWithVat: totalAmount,
+            },
+          ],
+        });
+        lastPihByCompany.set(companyId, zatcaProcessed.invoiceHashBase64);
+
+        let postedEntry = null;
+        if (totalAmount > 0) {
+          const isCreditNote = invType === 'CREDIT_NOTE';
+          const arCode = invType === 'STANDARD' ? '110402' : '110401';
+          const arName =
+            arCode === '110402'
+              ? 'ذمم عملاء قطاع الأعمال وعقود التأجير والتشغيل (B2B)'
+              : 'ذمم عملاء عقود الاستقدام الأفراد (B2C)';
+          const revCode = companyId === 'YAQ' ? '410201' : '410101';
+          const revName =
+            companyId === 'KAS'
+              ? 'مبيعات المعارض التجارية والسلع والأجهزة (نقاط البيع والفواتير)'
+              : 'إيرادات المبيعات والعقود';
+
+          const glLines = isCreditNote
+            ? [
+                {
+                  accountCode: revCode,
+                  accountName: revName,
+                  description: `عكس إيراد — إشعار دائن مستورد (${invNum})`,
+                  debit: subtotal,
+                  credit: 0,
+                  costCenterCode: `CC-${companyId}-01`,
+                },
+                ...(vatAmount > 0
+                  ? [
+                      {
+                        accountCode: '210301',
+                        accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+                        description: `عكس ضريبة مخرجات 15% — (${invNum})`,
+                        debit: vatAmount,
+                        credit: 0,
+                        costCenterCode: `CC-${companyId}-01`,
+                      },
+                    ]
+                  : []),
+                {
+                  accountCode: arCode,
+                  accountName: arName,
+                  description: `تخفيض ذمة العميل ${clientName} — (${invNum})`,
+                  debit: 0,
+                  credit: totalAmount,
+                  costCenterCode: `CC-${companyId}-01`,
+                },
+              ]
+            : [
+                {
+                  accountCode: arCode,
+                  accountName: arName,
+                  description: `فاتورة ضريبية مستوردة (${invNum}) — ${clientName}`,
+                  debit: totalAmount,
+                  credit: 0,
+                  costCenterCode: `CC-${companyId}-01`,
+                },
+                {
+                  accountCode: revCode,
+                  accountName: revName,
+                  description: `صافي إيراد فاتورة مستوردة (${invNum})`,
+                  debit: 0,
+                  credit: subtotal,
+                  costCenterCode: `CC-${companyId}-01`,
+                },
+                ...(vatAmount > 0
+                  ? [
+                      {
+                        accountCode: '210301',
+                        accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+                        description: `ضريبة مخرجات 15% — (${invNum})`,
+                        debit: 0,
+                        credit: vatAmount,
+                        costCenterCode: `CC-${companyId}-01`,
+                      },
+                    ]
+                  : []),
+              ];
+
+          const jeRes = journalEngine.createJournalEntry(companyId, {
+            entryDate: issueDate,
+            entryType: 'AUTOMATIC',
+            sourceModule: isCreditNote ? 'ZATCA_CREDIT_NOTE' : 'ZATCA_INVOICE',
+            sourceReference: invNum,
+            description: String(
+              row.description || `قيد فاتورة ضريبية مستخلصة آلياً (${invNum}) — ${clientName}`
+            ),
+            branchName: 'الفرع الرئيسي - الرياض',
+            costCenterCode: `CC-${companyId}-01`,
+            createdBy: 'مستورد الفواتير الضريبية الآلي',
+            autoPost: true,
+            lines: glLines,
+          });
+          if (jeRes.error || !jeRes.entry) {
+            throw new Error(jeRes.error || 'تعذر ترحيل القيد المحاسبي للفاتورة المستوردة');
+          }
+          postedEntry = jeRes.entry;
+        }
+
+        const nowIso = new Date().toISOString();
+        const zatcaRecord = {
+          id: entityKey === 'zatca_invoices' ? row.id || `zatca-${Date.now()}-${i}` : `zatca-${row.id || Date.now()}-${i}`,
           company_id: companyId,
           invoice_number: invNum,
-          invoice_type: 'STANDARD',
+          invoice_type: invType,
+          uuid: zatcaProcessed.uuid,
+          ubl_xml: zatcaProcessed.ublXml,
+          xml_hash: zatcaProcessed.invoiceHash,
+          hash: zatcaProcessed.invoiceHash,
+          invoice_hash_base64: zatcaProcessed.invoiceHashBase64,
+          previous_invoice_hash: zatcaProcessed.previousInvoiceHash,
+          qr_code_payload: zatcaProcessed.qrCodeBase64,
+          cryptographic_stamp: zatcaProcessed.cryptographicStamp,
           issue_date: issueDate,
-          client_name: row.client_name || 'عميل / مورد مستخلص آلياً',
+          issue_time: issueTime,
+          client_name: clientName,
+          client_vat_number: invType === 'SIMPLIFIED' ? undefined : row.client_vat_number || undefined,
           subtotal,
           vat_amount: vatAmount,
           total_amount: totalAmount,
-          zatca_status: 'CLEARED',
+          zatca_status: invType === 'SIMPLIFIED' ? ('REPORTED' as const) : ('CLEARED' as const),
           file_format: row.file_format || 'Extracted Document',
           attachment_name: row.attachment_name || invNum,
           attachment_url: row.attachment_url || '',
-          created_at: new Date().toISOString(),
-        });
-
-        const journalRecord = {
-          id: `jv-inv-${row.id || Date.now()}-${i}`,
-          company_id: companyId,
-          entry_no: `JV-${invNum}`,
-          date: issueDate,
-          description: row.description || `قيد فاتورة مستخلصة آلياً (${invNum}) - ${row.client_name || ''}`,
-          debit_account: '1102 - البنك / الذمم المدينة',
-          credit_account: '4101 - إيرادات العقود والمبيعات / ضريبة القيمة المضافة',
-          amount: totalAmount,
-          debit: totalAmount,
-          credit: totalAmount,
-          cost_center: `CC-${companyId}-01`,
-          status: 'مرحّل',
-          attachment_url: row.attachment_url || '',
-          attachment_name: row.attachment_name || '',
-          file_format: row.file_format || '',
-          created_at: new Date().toISOString(),
+          created_at: nowIso,
+          _autoJournalPosted: true,
         };
-        await realErpDataStore.addRecord('company_journal_entries', journalRecord);
-        await realErpDataStore.addRecord('finance_journals', journalRecord);
-      } else if (entityKey === 'journal_entries') {
-        const companyId = row.company_id || 'SAF';
-        const amount = Number(row.debit) || Number(row.credit) || Number(row.amount) || 0;
+
+        if (entityKey === 'invoices') {
+          await realErpDataStore.addRecord('invoices', {
+            ...row,
+            company_id: companyId,
+            invoice_number: invNum,
+            invoice_date: issueDate,
+            client_name: clientName,
+            subtotal,
+            vat_amount: vatAmount,
+            total: totalAmount,
+            uuid: zatcaProcessed.uuid,
+            xml_hash: zatcaProcessed.invoiceHash,
+            hash: zatcaProcessed.invoiceHash,
+            qr_code_payload: zatcaProcessed.qrCodeBase64,
+            _autoJournalPosted: true,
+          });
+        }
+        await realErpDataStore.addRecord('zatca_invoices', zatcaRecord);
+
+        if (postedEntry) {
+          const journalRecord = {
+            id: postedEntry.id,
+            company_id: companyId,
+            entry_number: postedEntry.entryNumber,
+            entry_no: postedEntry.entryNumber,
+            entry_date: issueDate,
+            date: issueDate,
+            entry_type: 'AUTOMATIC' as const,
+            source_module: postedEntry.sourceModule,
+            source_reference: invNum,
+            description: postedEntry.description,
+            debit_account: '110401 - الذمم المدينة التجارية',
+            credit_account: '410101 - إيرادات العقود والمبيعات / ضريبة القيمة المضافة',
+            amount: totalAmount,
+            debit: postedEntry.totalDebit,
+            credit: postedEntry.totalCredit,
+            total_debit: postedEntry.totalDebit,
+            total_credit: postedEntry.totalCredit,
+            branch_name: postedEntry.branchName,
+            cost_center: `CC-${companyId}-01`,
+            cost_center_code: `CC-${companyId}-01`,
+            status: 'POSTED' as const,
+            created_by: postedEntry.createdBy,
+            lines: postedEntry.lines.map((l) => ({
+              id: l.id,
+              account_code: l.accountCode,
+              account_name: l.accountName,
+              debit: l.debit,
+              credit: l.credit,
+              cost_center_code: l.costCenterCode,
+              description: l.description,
+            })),
+            attachment_url: row.attachment_url || '',
+            attachment_name: row.attachment_name || '',
+            file_format: row.file_format || '',
+            created_at: nowIso,
+            _autoJournalPosted: true,
+          };
+          await realErpDataStore.addRecord('company_journal_entries', journalRecord);
+          await realErpDataStore.addRecord('finance_journals', journalRecord);
+        }
+      } else if (
+        entityKey === 'journal_entries' ||
+        entityKey === 'company_journal_entries' ||
+        entityKey === 'journals'
+      ) {
+        const companyId = row.company_id && row.company_id !== 'all' ? String(row.company_id) : 'SAF';
+        const entryDate = String(
+          row.entry_date || row.date || new Date().toISOString().slice(0, 10)
+        ).slice(0, 10);
+        const rawDebit = Number(row.total_debit ?? row.debit ?? row.amount ?? 0) || 0;
+        const rawCredit = Number(row.total_credit ?? row.credit ?? rawDebit ?? 0) || 0;
+        const amount = Math.round(Math.max(rawDebit, rawCredit, 0) * 100) / 100;
+        const sourceRef = String(
+          row.reference || row.entry_number || row.entry_no || `JV-IMP-${Date.now().toString().slice(-4)}-${i + 1}`
+        ).trim();
+        const desc = String(row.description || row.notes || `قيد محاسبي مستورد (${sourceRef})`);
+        const costCenterCode = String(row.cost_center_code || row.cost_center || `CC-${companyId}-01`);
+
+        if (journalEngine.isPeriodLocked(companyId, entryDate)) {
+          throw new Error(
+            `[Fiscal Period Locked] الفترة المحاسبية (${entryDate.slice(0, 7)}) مقفلة مالياً — لا يمكن استيراد القيد (${sourceRef}).`
+          );
+        }
+
+        const primaryCode = String(row.account_code || '110201').trim();
+        const primaryName = String(row.account_name || 'حساب مستورد (مدين)');
+        const contraCode = String(
+          row.contra_account_code || (primaryCode.startsWith('4') ? '110201' : '410101')
+        ).trim();
+        const contraName = primaryCode.startsWith('4')
+          ? 'مصرف الراجحي - الحساب التشغيلي الرئيسي'
+          : 'الحساب المقابل المتوازن';
+
+        let postedEntry = null;
+        if (amount > 0) {
+          const providedLines =
+            Array.isArray(row.lines) && row.lines.length >= 2
+              ? row.lines.map((l: any) => ({
+                  accountCode: String(l.account_code || l.accountCode || '110201'),
+                  accountName: l.account_name || l.accountName,
+                  debit: Number(l.debit) || 0,
+                  credit: Number(l.credit) || 0,
+                  description: l.description || desc,
+                  costCenterCode: l.cost_center_code || l.costCenterCode || costCenterCode,
+                }))
+              : [
+                  {
+                    accountCode: primaryCode,
+                    accountName: primaryName,
+                    description: desc,
+                    debit: amount,
+                    credit: 0,
+                    costCenterCode,
+                  },
+                  {
+                    accountCode: contraCode,
+                    accountName: contraName,
+                    description: desc,
+                    debit: 0,
+                    credit: amount,
+                    costCenterCode,
+                  },
+                ];
+
+          const jeRes = journalEngine.createJournalEntry(companyId, {
+            entryDate,
+            entryType: 'AUTOMATIC',
+            sourceModule: 'EXTERNAL_IMPORT',
+            sourceReference: sourceRef,
+            description: desc,
+            branchName: String(row.branch_name || 'الفرع الرئيسي - الرياض'),
+            costCenterCode,
+            createdBy: String(row.created_by || 'مستورد القيود المحاسبية'),
+            autoPost: true,
+            lines: providedLines,
+          });
+          if (jeRes.error || !jeRes.entry) {
+            throw new Error(jeRes.error || 'تعذر ترحيل القيد المحاسبي المستورد');
+          }
+          postedEntry = jeRes.entry;
+        }
+
+        const canonicalNumber = postedEntry ? postedEntry.entryNumber : sourceRef;
         const journalRecord = {
           ...row,
+          id: postedEntry ? postedEntry.id : row.id || `jv-imp-${Date.now()}-${i}`,
           company_id: companyId,
-          entry_no: row.reference || `JV-${Date.now().toString().slice(-4)}-${i + 1}`,
-          date: row.entry_date || row.date || new Date().toISOString().slice(0, 10),
-          debit_account: `${row.account_code || '1102'} - ${row.account_name || 'حساب مدين'}`,
-          credit_account: '4101 - الحساب المقابل المتوازن',
+          entry_number: canonicalNumber,
+          entry_no: canonicalNumber,
+          entry_date: entryDate,
+          date: entryDate,
+          entry_type: 'AUTOMATIC' as const,
+          source_module: 'EXTERNAL_IMPORT',
+          source_reference: sourceRef,
+          description: desc,
+          debit_account: `${primaryCode} - ${primaryName}`,
+          credit_account: `${contraCode} - ${contraName}`,
           amount,
-          status: 'مرحّل',
+          debit: postedEntry ? postedEntry.totalDebit : amount,
+          credit: postedEntry ? postedEntry.totalCredit : amount,
+          total_debit: postedEntry ? postedEntry.totalDebit : amount,
+          total_credit: postedEntry ? postedEntry.totalCredit : amount,
+          branch_name: String(row.branch_name || 'الفرع الرئيسي - الرياض'),
+          cost_center: costCenterCode,
+          cost_center_code: costCenterCode,
+          status: 'POSTED' as const,
+          created_by: String(row.created_by || 'مستورد القيود المحاسبية'),
+          lines: postedEntry
+            ? postedEntry.lines.map((l) => ({
+                id: l.id,
+                account_code: l.accountCode,
+                account_name: l.accountName,
+                debit: l.debit,
+                credit: l.credit,
+                cost_center_code: l.costCenterCode,
+                description: l.description,
+              }))
+            : undefined,
+          created_at: row.created_at || new Date().toISOString(),
+          _autoJournalPosted: true,
         };
-        await realErpDataStore.addRecord('company_journal_entries', journalRecord);
+
+        await realErpDataStore.addRecord(entityKey, journalRecord);
+        if (entityKey !== 'company_journal_entries' && entityKey !== 'journals') {
+          await realErpDataStore.addRecord('company_journal_entries', journalRecord);
+        }
         await realErpDataStore.addRecord('finance_journals', journalRecord);
-      } else if (entityKey === 'employees') {
-        const companyId = row.company_id || 'SAF';
-        await realErpDataStore.addRecord('hr_employees', {
-          id: row.id || `EMP-${Date.now()}-${i}`,
-          company_id: companyId,
-          employee_code: row.employee_number || `EMP-2026-${String(i + 1).padStart(3, '0')}`,
-          name: row.name || row.employee_name || 'موظف مستخلص',
-          national_id: row.iqama_id || row.national_id || `10${String(10000000 + i)}`,
-          job_title: row.job_title || 'أخصائي تشغيل',
-          department: row.department || 'التشغيل والاستقدام',
-          branch: 'الفرع الرئيسي - الرياض',
-          hire_date: row.hire_date || new Date().toISOString().slice(0, 10),
-          salary: Number(row.salary) || 6500,
-          status: 'نشط',
-        });
+      } else {
+        await realErpDataStore.addRecord(entityKey, row);
+        if (entityKey === 'employees') {
+          const companyId = row.company_id || 'SAF';
+          await realErpDataStore.addRecord('hr_employees', {
+            id: row.id || `EMP-${Date.now()}-${i}`,
+            company_id: companyId,
+            employee_code: row.employee_number || `EMP-2026-${String(i + 1).padStart(3, '0')}`,
+            name: row.name || row.employee_name || 'موظف مستخلص',
+            national_id: row.iqama_id || row.national_id || `10${String(10000000 + i)}`,
+            job_title: row.job_title || 'أخصائي تشغيل',
+            department: row.department || 'التشغيل والاستقدام',
+            branch: 'الفرع الرئيسي - الرياض',
+            hire_date: row.hire_date || new Date().toISOString().slice(0, 10),
+            salary: Number(row.salary) || 6500,
+            status: 'نشط',
+          });
+        }
       }
 
       imported++;
@@ -1281,8 +1630,8 @@ export function autoClassifyDocument(
   let entityKey = fallbackEntityKey;
   let sourceSystemLabel = 'مستند مؤسسي مهيكل';
 
-  if (combinedText.includes('smacc') || combinedText.includes('سماك')) {
-    sourceSystemLabel = 'النظام المحاسبي المالي (ERP Export)';
+  if (combinedText.includes('kas finance') || combinedText.includes('النظام المالي والمحاسبي الموحد')) {
+    sourceSystemLabel = 'النظام المالي والمحاسبي الموحد (KAS Finance ERP)';
   } else if (combinedText.includes('qoyod') || combinedText.includes('قيود') || combinedText.includes('daftra') || combinedText.includes('دفترة') || combinedText.includes('odoo') || combinedText.includes('sap')) {
     sourceSystemLabel = 'نظام محاسبي خارجي مستقل (External ERP)';
   } else if (combinedText.includes('zatca') || combinedText.includes('ubl') || combinedText.includes('ضريب')) {

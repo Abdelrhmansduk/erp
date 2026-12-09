@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   normalizeMusanedPulledRecord,
+  normalizeMusanedFollowupRecord,
+  normalizeMusanedComplaintRecord,
+  normalizeMusanedRefundRecord,
+  normalizeMusanedTransferRecord,
   pullAndSyncFromMusaned,
+  pullAndSyncAllMusanedInOrder,
 } from '../musanedPullSyncService';
 import { getMusanedTransactions } from '../externalAgencyMasterService';
 
@@ -70,5 +75,52 @@ describe('Musaned inbound pull & ERP auto-sync pipeline', () => {
     );
     expect(followup).toBeDefined();
     expect(followup?.assigned_coordinator_email).toBe('m.fouda.followup@kas.sa');
+  });
+
+  it('normalizes Package 2 & Package 3 records and executes all 3 packages in order', async () => {
+    expect(normalizeMusanedFollowupRecord({}, 'SAF')).toBeNull();
+    expect(normalizeMusanedComplaintRecord({}, 'SAF')).toBeNull();
+    expect(normalizeMusanedRefundRecord({}, 'SAF')).toBeNull();
+    expect(normalizeMusanedTransferRecord({}, 'SAF')).toBeNull();
+
+    const callOrder: string[] = [];
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}')) as { resource?: string };
+      const resource = body.resource || 'contracts';
+      callOrder.push(resource);
+
+      const mockByResource: Record<string, unknown[]> = {
+        contracts: [{ musanedContractNo: '2026990001', clientName: 'سعود القحطاني', paidAmountSar: 8500 }],
+        followup: [{ musanedContractNo: '2026990001', stage: 'اجتياز الفحص الطبي', medicalStatus: 'لائق' }],
+        complaints: [{ ticketNo: 'CMP-901', clientName: 'سعود القحطاني', subject: 'تأخر التفييز' }],
+        refunds: [{ claimId: 'RFN-901', musanedContractNo: '2026990001', clientName: 'سعود القحطاني', amount: 8500 }],
+        transfers: [{ transferId: 'TRF-901', workerName: 'SARA HASSAN', feeSar: 2000 }],
+      };
+
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          upstreamMode: 'LIVE_M2M',
+          records: mockByResource[resource] || [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const fullResult = await pullAndSyncAllMusanedInOrder({
+      companyId: 'SAF',
+      environment: 'PRODUCTION',
+      authToken: 'jwt-test-token',
+      fetcher,
+    });
+
+    expect(fullResult.ok).toBe(true);
+    expect(callOrder).toEqual(['contracts', 'followup', 'complaints', 'refunds', 'transfers']);
+    expect(fullResult.package1Contracts.syncedContractsCount).toBe(1);
+    expect(fullResult.package2Followup.syncedCount).toBe(1);
+    expect(fullResult.package3Complaints.syncedCount).toBe(1);
+    expect(fullResult.package3Refunds.syncedCount).toBe(1);
+    expect(fullResult.package3Transfers.syncedCount).toBe(1);
+    expect(fullResult.totalSyncedRecords).toBe(5);
   });
 });

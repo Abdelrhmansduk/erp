@@ -4,9 +4,10 @@
  * Direct PostgreSQL connection via Supabase
  */
 
-import { supabase, isDummySupabase } from './supabaseClient';
+import { supabase, isDummySupabase, isSupabaseCircuitOpen, hasActiveSupabaseAuthSession } from './supabaseClient';
 import { KAS_ALLOWED_EMPLOYEES } from '../config/kasAllowedEmails';
 import { cryptoRandomInt, encryptStoragePayload, decryptStoragePayload } from '../utils/securitySanitizers';
+import { getCachedDeviceTelemetry } from './deviceTelemetryService';
 import {
   IamUser,
   IamCompany,
@@ -30,12 +31,16 @@ import {
 } from '../types/iam';
 
 class IamPolicyEngine {
+  private canUseCloudIam(): boolean {
+    return !isDummySupabase && !isSupabaseCircuitOpen() && hasActiveSupabaseAuthSession();
+  }
+
   // ============================================================================
   // 1. COMPANIES & STRUCTURE
   // ============================================================================
 
   public async getCompanies(): Promise<IamCompany[]> {
-    if (isDummySupabase) return DEFAULT_IAM_COMPANIES;
+    if (!this.canUseCloudIam()) return DEFAULT_IAM_COMPANIES;
     try {
       const { data, error } = await supabase
         .from('iam_companies')
@@ -62,11 +67,20 @@ class IamPolicyEngine {
     }
   }
 
+  private isValidUuid(value?: string | null): boolean {
+    return Boolean(
+      value &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim())
+    );
+  }
+
   public async getBranches(companyId?: string): Promise<IamBranch[]> {
-    if (isDummySupabase) return [];
+    if (!this.canUseCloudIam()) return [];
     try {
       let query = supabase.from('iam_branches').select('*').order('name', { ascending: true });
-      if (companyId) query = query.eq('company_id', companyId);
+      if (companyId && this.isValidUuid(companyId)) {
+        query = query.eq('company_id', companyId);
+      }
 
       const { data, error } = await query;
       if (error) throw error;
@@ -88,10 +102,12 @@ class IamPolicyEngine {
   }
 
   public async getDepartments(companyId?: string): Promise<IamDepartment[]> {
-    if (isDummySupabase) return [];
+    if (!this.canUseCloudIam()) return [];
     try {
       let query = supabase.from('iam_departments').select('*').order('name', { ascending: true });
-      if (companyId) query = query.eq('company_id', companyId);
+      if (companyId && this.isValidUuid(companyId)) {
+        query = query.eq('company_id', companyId);
+      }
 
       const { data, error } = await query;
       if (error) throw error;
@@ -243,7 +259,7 @@ class IamPolicyEngine {
 
   public async getUsers(): Promise<IamUser[]> {
     const fallback = this.getLocalIamList('ALSULAIM_IAM_USERS', IamPolicyEngine.DEFAULT_USERS);
-    if (isDummySupabase) return fallback;
+    if (!this.canUseCloudIam()) return fallback;
     try {
       const { data, error } = await supabase
         .from('iam_users')
@@ -292,7 +308,7 @@ class IamPolicyEngine {
         validFrom: '2026-01-01',
       },
     ];
-    if (isDummySupabase) return defaultMembership;
+    if (!this.canUseCloudIam()) return defaultMembership;
     // Corporate directory IDs (e.g. KAS-EMP-001, USR-...) are non-UUIDs; querying a Postgres UUID column
     // with a non-UUID string triggers HTTP 400 (22P02). Return authoritative local corporate membership directly.
     const isValidUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId || '');
@@ -361,7 +377,7 @@ class IamPolicyEngine {
       // ignore
     }
 
-    if (isDummySupabase) return savedLocal;
+    if (!this.canUseCloudIam()) return savedLocal;
 
     try {
       const payload = {
@@ -409,7 +425,7 @@ class IamPolicyEngine {
     } catch {
       // ignore
     }
-    if (!isDummySupabase) {
+    if (this.canUseCloudIam()) {
       try {
         await supabase.from('iam_users').delete().eq('id', userId);
       } catch {
@@ -425,7 +441,7 @@ class IamPolicyEngine {
 
   public async getRoles(): Promise<IamRole[]> {
     const fallback = this.getLocalIamList('ALSULAIM_IAM_ROLES', IamPolicyEngine.DEFAULT_ROLES);
-    if (isDummySupabase) return fallback;
+    if (!this.canUseCloudIam()) return fallback;
     try {
       const { data, error } = await supabase.from('iam_roles').select('*').order('name', { ascending: true });
       if (error || !data || data.length === 0) return fallback;
@@ -446,7 +462,7 @@ class IamPolicyEngine {
 
   public async getPermissions(): Promise<IamPermission[]> {
     const fallback = IamPolicyEngine.DEFAULT_PERMISSIONS;
-    if (isDummySupabase) return fallback;
+    if (!this.canUseCloudIam()) return fallback;
     try {
       const { data, error } = await supabase.from('iam_permissions').select('*').order('module', { ascending: true });
       if (error || !data || data.length === 0) return fallback;
@@ -467,7 +483,7 @@ class IamPolicyEngine {
 
   public async getRolePermissions(roleId: string): Promise<string[]> {
     const defaultCodes = IamPolicyEngine.DEFAULT_PERMISSIONS.map((p) => p.code);
-    if (isDummySupabase) return defaultCodes;
+    if (!this.canUseCloudIam()) return defaultCodes;
     try {
       const { data, error } = await supabase
         .from('iam_role_permissions')
@@ -522,7 +538,7 @@ class IamPolicyEngine {
   ];
 
   public async getSoDRules(): Promise<IamSoDRule[]> {
-    if (isDummySupabase) {
+    if (!this.canUseCloudIam()) {
       return IamPolicyEngine.DEFAULT_SOD_RULES;
     }
 
@@ -575,7 +591,7 @@ class IamPolicyEngine {
 
   public async getDelegations(companyId?: string): Promise<IamDelegation[]> {
     const fallback = this.getLocalIamList('ALSULAIM_IAM_DELEGATIONS', IamPolicyEngine.DEFAULT_DELEGATIONS);
-    if (isDummySupabase) return fallback;
+    if (!this.canUseCloudIam()) return fallback;
     try {
       let query = supabase.from('iam_delegations').select('*').order('created_at', { ascending: false });
       if (companyId) query = query.eq('company_id', companyId);
@@ -614,7 +630,7 @@ class IamPolicyEngine {
     } catch {
       // ignore
     }
-    if (isDummySupabase) return createdLocal;
+    if (!this.canUseCloudIam()) return createdLocal;
     try {
       const { data, error } = await supabase
         .from('iam_delegations')
@@ -647,7 +663,7 @@ class IamPolicyEngine {
 
   public async getAccessRequests(): Promise<IamAccessRequest[]> {
     const fallback = IamPolicyEngine.DEFAULT_REQUESTS;
-    if (isDummySupabase) return fallback;
+    if (!this.canUseCloudIam()) return fallback;
     try {
       const { data, error } = await supabase.from('iam_access_requests').select('*').order('created_at', { ascending: false });
       if (error || !data || data.length === 0) return fallback;
@@ -671,7 +687,7 @@ class IamPolicyEngine {
 
   public async getAccessReviews(): Promise<IamAccessReview[]> {
     const fallback = IamPolicyEngine.DEFAULT_REVIEWS;
-    if (isDummySupabase) return fallback;
+    if (!this.canUseCloudIam()) return fallback;
     try {
       const { data, error } = await supabase.from('iam_access_reviews').select('*').order('created_at', { ascending: false });
       if (error || !data || data.length === 0) return fallback;
@@ -698,7 +714,7 @@ class IamPolicyEngine {
 
   public async getActiveSessions(): Promise<IamUserSession[]> {
     const fallback = IamPolicyEngine.DEFAULT_SESSIONS;
-    if (isDummySupabase) return fallback;
+    if (!this.canUseCloudIam()) return fallback;
     try {
       const { data, error } = await supabase.from('iam_user_sessions').select('*').order('created_at', { ascending: false });
       if (error || !data || data.length === 0) return fallback;
@@ -721,7 +737,7 @@ class IamPolicyEngine {
 
   public async getAuditLogs(limit: number = 100): Promise<IamAuditLog[]> {
     const fallback = IamPolicyEngine.DEFAULT_AUDIT_LOGS.slice(0, limit);
-    if (isDummySupabase) return fallback;
+    if (!this.canUseCloudIam()) return fallback;
     try {
       const { data, error } = await supabase
         .from('iam_audit_logs')
@@ -908,21 +924,26 @@ class IamPolicyEngine {
   }
 
   public async logAudit(log: Omit<IamAuditLog, 'id' | 'createdAt'>): Promise<void> {
-    if (isDummySupabase) return;
+    if (!this.canUseCloudIam()) return;
     try {
+      const telemetry = getCachedDeviceTelemetry();
+      const effectiveIp =
+        log.ipAddress && log.ipAddress !== '127.0.0.1' ? log.ipAddress : telemetry.ipAddress;
+      const effectiveUa =
+        log.userAgent || telemetry.compactDeviceBrowser || telemetry.userAgent || 'Server';
       await supabase.from('iam_audit_logs').insert([
         {
-          actor_id: log.actorId,
+          actor_id: this.isValidUuid(log.actorId) ? log.actorId : null,
           actor_email: log.actorEmail,
-          company_id: log.companyId,
+          company_id: this.isValidUuid(log.companyId) ? log.companyId : null,
           company_code: log.companyCode,
           action: log.action,
           resource: log.resource,
           record_id: log.recordId,
           result: log.result,
           severity: log.severity || 'معلومات',
-          ip_address: log.ipAddress || '127.0.0.1',
-          user_agent: log.userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : 'Server'),
+          ip_address: effectiveIp,
+          user_agent: effectiveUa,
           old_values: log.oldValues,
           new_values: log.newValues,
         }

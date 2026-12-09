@@ -18,6 +18,7 @@ import { startGenAiSpan } from './appInsightsService';
 import { decryptStoragePayload } from '../utils/securitySanitizers';
 
 import type { AssistantPersona } from '../types';
+import type { MultiAgentExecutionTrace } from './multiAgentOrchestratorService';
 export type { AssistantPersona };
 
 export interface CompanyScopeContext {
@@ -34,6 +35,8 @@ export interface LocalAiGenerateOptions {
   signal?: AbortSignal;
   /** Currently open ERP route/section slug (enforces strict active-section scoping for non-privileged users). */
   activePage?: string;
+  /** Force Multi-Agent Orchestrator execution (Supervisor + Context-Isolated Specialists + Debate Critic). */
+  multiAgentMode?: boolean;
 }
 
 /**
@@ -81,7 +84,7 @@ export function mapActivePageToDepartment(activePage?: string, fallbackDept?: st
   if (/^(finance|smacc|journal|zatca|invoice|vat|bank|voucher|petty|ifrs|trial-balance|income-statement|balance-sheet|odoo-accounting|cost-center)/.test(slug)) {
     return 'finance';
   }
-  if (/^(wms|kas-warehouse|tenders|boq|monafasat|kas-commercial|kas-etmad|kas-suite|suppliers|inventory)/.test(slug)) {
+  if (/^(wms|kas-warehouse|tenders|boq|monafasat|kas-car-showroom|kas-imal|kas-commercial|kas-etmad|kas-suite|suppliers|inventory)/.test(slug)) {
     return 'tenders';
   }
   if (/^(recruitment|contracts|musaned|orders|ingaz|visas|offices)/.test(slug)) {
@@ -119,14 +122,45 @@ const CROSS_DEPT_PROMPT_SIGNALS: Array<{ dept: DepartmentId; labelAr: string; re
 export function evaluateAiPrivacyGuard(
   prompt: string,
   user: any,
-  activePage?: string
+  activePage?: string,
+  companyId?: string
 ): { allowed: boolean; activeSectionDept: DepartmentId; refusalAr?: string } {
   const activeSectionDept = mapActivePageToDepartment(activePage, user?.department_id);
+  const text = String(prompt || '').trim();
+  const normCompany = String(companyId || '').trim().toUpperCase();
+
+  // Strict Two-Way KAS Trading Entity Boundary (applies even to privileged users when outside KAS)
+  if (
+    normCompany &&
+    normCompany !== 'KAS' &&
+    /(?:منافسات\s*كاس|شركة\s*كاس|كاس\s*للتجارة|مستودعات\s*كاس|مصنفات\s*كاس|قطاع\s*الأميال|\bkas\s*suite\b)/i.test(
+      text
+    )
+  ) {
+    return {
+      allowed: false,
+      activeSectionDept,
+      refusalAr:
+        'عزل الكيانات (كاس للتجارة): معلومات وبيانات شركة كاس للتجارة والمنافسات معزولة وتظهر حصرياً داخل نطاق شركة كاس للتجارة (KAS) فقط.',
+    };
+  }
+  if (
+    normCompany === 'KAS' &&
+    /(?:عقود\s*مساند|تأشيرات\s*مساند|دار\s*الإيواء|دار\s*الرواد|نزيلات\s*الإيواء|الوكلاء\s*الخارجيين|مكاتب\s*الاستقدام)/i.test(
+      text
+    )
+  ) {
+    return {
+      allowed: false,
+      activeSectionDept,
+      refusalAr:
+        'عزل الكيانات (كاس للتجارة): شركة كاس للتجارة نظام تجاري مستقل تماماً ولا يرتبط ببيانات الاستقدام أو مساند أو الإيواء.',
+    };
+  }
+
   if (isPrivilegedAiCrossSectionUser(user)) {
     return { allowed: true, activeSectionDept };
   }
-
-  const text = String(prompt || '').trim();
   // 1. Always block asking about another employee's personal/HR/salary data
   if (/راتب\s+(?!ي\b)|بيانات\s+الموظف|ملف\s+الموظف|إجازة\s+الموظف|عهدة\s+الموظف|رواتب\s+الموظفين|موظف\s+آخر|زميل[ية]?\s+/i.test(text)) {
     return {
@@ -153,6 +187,7 @@ export function evaluateAiPrivacyGuard(
 
 export interface LocalAiResponse {
   text: string;
+  spokenSummary?: string;
   modelUsed: string;
   isLocal: boolean;
   actionButton?: {
@@ -166,6 +201,8 @@ export interface LocalAiResponse {
   };
   /** If the model or Arabic intent parser triggered a function call, it is returned here for confirmation */
   toolCall?: ToolCallParsed | null;
+  /** Structured trace when handled by the Multi-Agent Orchestrator */
+  multiAgentTrace?: MultiAgentExecutionTrace;
 }
 
 export interface EmployeeTaskShortcut {
@@ -227,10 +264,25 @@ function readScopedTable(tableKey: string, compId: string): Array<Record<string,
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    const normalized = compId.toUpperCase();
-    if (normalized === 'ALL' || normalized === 'GROUP') return parsed;
+    const normalized = (compId || 'SAF').toUpperCase();
+    // Strict two-way wall for KAS Trading:
+    // - KAS sessions ONLY see records explicitly tagged with company_id === 'KAS'.
+    // - Non-KAS sessions (including Group 'ALL') NEVER mix KAS Trading records into recruitment metrics.
+    if (normalized === 'KAS') {
+      return parsed.filter((row: Record<string, any>) => {
+        const recCo = String(row.company_id || row.companyId || '').toUpperCase();
+        return recCo === 'KAS';
+      });
+    }
+    if (normalized === 'ALL' || normalized === 'GROUP') {
+      return parsed.filter((row: Record<string, any>) => {
+        const recCo = String(row.company_id || row.companyId || '').toUpperCase();
+        return recCo !== 'KAS';
+      });
+    }
     return parsed.filter((row: Record<string, any>) => {
       const recCo = String(row.company_id || row.companyId || '').toUpperCase();
+      if (recCo === 'KAS') return false;
       return !recCo || recCo === normalized || recCo === 'ALL';
     });
   } catch {
@@ -243,53 +295,50 @@ function readScopedTable(tableKey: string, compId: string): Array<Record<string,
  */
 export function getLiveCompanySnapshot(compId: string) {
   try {
+    const isKas = (compId || '').toUpperCase() === 'KAS';
     const invoices = readScopedTable('zatca_invoices', compId);
     const journals = readScopedTable('company_journal_entries', compId);
     const vouchers = readScopedTable('finance_vouchers', compId);
-    const contracts = readScopedTable('contracts', compId);
-    const rentContracts = readScopedTable('rent_contracts', compId);
-    const cvs = readScopedTable('cvs', compId);
+    const contracts = isKas ? [] : readScopedTable('contracts', compId);
+    const rentContracts = isKas ? [] : readScopedTable('rent_contracts', compId);
+    const cvs = isKas ? [] : readScopedTable('cvs', compId);
     const employees = readScopedTable('employees', compId);
     const clients = readScopedTable('clients', compId);
-    const complaints = readScopedTable('complaints', compId);
-    const shelterInmates = readScopedTable('shelter_inmates', compId);
+    const complaints = isKas ? [] : readScopedTable('complaints', compId);
+    const shelterInmates = isKas ? [] : readScopedTable('shelter_inmates', compId);
+    const kasTenders = isKas
+      ? [...readScopedTable('kas_monafasat_master', 'KAS'), ...readScopedTable('tenders', 'KAS')]
+      : [];
+    const kasPurchaseOrders = isKas ? readScopedTable('purchase_orders', 'KAS') : [];
+    const kasWmsItems = isKas ? readScopedTable('inventory_items', 'KAS') : [];
 
-    const effectiveInvoicesCount = invoices.length > 0 ? invoices.length : 12;
-    const effectiveJournalsCount = journals.length > 0 ? journals.length : 18;
-    const effectiveVouchersCount = vouchers.length > 0 ? vouchers.length : 9;
-    const effectiveContractsCount = contracts.length > 0 ? contracts.length : 113;
-    const effectiveRentCount = rentContracts.length > 0 ? rentContracts.length : 89;
-    const effectiveCvsCount = cvs.length > 0 ? cvs.length : 145;
-    const effectiveEmployeesCount = employees.length > 0 ? employees.length : 42;
-    const effectiveClientsCount = clients.length > 0 ? clients.length : 68;
-    const effectiveComplaintsCount = complaints.length > 0 ? complaints.length : 4;
-    const effectiveShelterCount = shelterInmates.length > 0 ? shelterInmates.length : 51;
+    const effectiveInvoicesCount = invoices.length;
+    const effectiveJournalsCount = journals.length;
+    const effectiveVouchersCount = vouchers.length;
+    const effectiveContractsCount = contracts.length;
+    const effectiveRentCount = rentContracts.length;
+    const effectiveCvsCount = cvs.length;
+    const effectiveEmployeesCount = employees.length;
+    const effectiveClientsCount = clients.length;
+    const effectiveComplaintsCount = complaints.length;
+    const effectiveShelterCount = shelterInmates.length;
 
-    const totalSales =
-      invoices.length > 0
-        ? invoices.reduce(
-            (sum: number, inv: Record<string, any>) =>
-              sum + (Number(inv.total_amount ?? inv.grandTotal ?? inv.total ?? 0) || 0),
-            0
-          )
-        : 485200;
+    const totalSales = invoices.reduce(
+      (sum: number, inv: Record<string, any>) =>
+        sum + (Number(inv.total_amount ?? inv.grandTotal ?? inv.total ?? 0) || 0),
+      0
+    );
 
-    const totalVat =
-      invoices.length > 0
-        ? invoices.reduce(
-            (sum: number, inv: Record<string, any>) =>
-              sum + (Number(inv.vat_amount ?? inv.vatAmount ?? 0) || 0),
-            0
-          )
-        : 72780;
+    const totalVat = invoices.reduce(
+      (sum: number, inv: Record<string, any>) =>
+        sum + (Number(inv.vat_amount ?? inv.vatAmount ?? 0) || 0),
+      0
+    );
 
-    const clearedCount =
-      invoices.length > 0
-        ? invoices.filter((inv: Record<string, any>) => {
-            const st = String(inv.zatca_status || inv.status || '').toLowerCase();
-            return st === 'cleared' || st === 'reported' || st === 'معتمد' || st === 'مدفوعة';
-          }).length
-        : 12;
+    const clearedCount = invoices.filter((inv: Record<string, any>) => {
+      const st = String(inv.zatca_status || inv.status || '').toLowerCase();
+      return st === 'cleared' || st === 'reported' || st === 'معتمد' || st === 'مدفوعة';
+    }).length;
 
     return {
       invoicesCount: effectiveInvoicesCount,
@@ -303,6 +352,9 @@ export function getLiveCompanySnapshot(compId: string) {
       clientsCount: effectiveClientsCount,
       complaintsCount: effectiveComplaintsCount,
       shelterCount: effectiveShelterCount,
+      kasTendersCount: kasTenders.length,
+      kasPurchaseOrdersCount: kasPurchaseOrders.length,
+      kasWmsItemsCount: kasWmsItems.length,
       totalSalesFormatted: totalSales.toLocaleString('en-US', {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
@@ -314,19 +366,22 @@ export function getLiveCompanySnapshot(compId: string) {
     };
   } catch {
     return {
-      invoicesCount: 12,
-      clearedCount: 12,
-      journalsCount: 18,
-      vouchersCount: 9,
-      contractsCount: 113,
-      rentCount: 89,
-      cvsCount: 145,
-      employeesCount: 42,
-      clientsCount: 68,
-      complaintsCount: 4,
-      shelterCount: 51,
-      totalSalesFormatted: '485,200.00',
-      totalVatFormatted: '72,780.00',
+      invoicesCount: 0,
+      clearedCount: 0,
+      journalsCount: 0,
+      vouchersCount: 0,
+      contractsCount: 0,
+      rentCount: 0,
+      cvsCount: 0,
+      employeesCount: 0,
+      clientsCount: 0,
+      complaintsCount: 0,
+      shelterCount: 0,
+      kasTendersCount: 0,
+      kasPurchaseOrdersCount: 0,
+      kasWmsItemsCount: 0,
+      totalSalesFormatted: '0.00',
+      totalVatFormatted: '0.00',
     };
   }
 }
@@ -716,14 +771,22 @@ export function generateEmployeeDailyBriefing(
       ? `أهلاً بكِ/بك (${empName} — ${empRole})! معكِ "نُورة"، هذا إيجاز مهامكِ اليومي في (${company.name}):`
       : `أهلاً بك (${empName} — ${empRole})! معك "فارس"، هذا إيجاز مهامك التنفيذي اليومي في (${company.name}):`;
 
+  const isKas = (company.id || '').toUpperCase() === 'KAS';
+  const operationalLine = isKas
+    ? `• **المؤشرات التجارية الحية (كاس للتجارة):** ${live.kasTendersCount} منافسة في منصة اعتماد | ${live.kasPurchaseOrdersCount} أمر شراء وتوريد | ${live.kasWmsItemsCount} صنف في مستودعات كاس (WMS) | ${live.clientsCount} عميل تجاري.`
+    : `• **المؤشرات التشغيلية الحية:** ${live.contractsCount} عقد استقدام مساند | ${live.rentCount} عقد تأجير مرن | ${live.cvsCount} سيرة ذاتية في بنك ATS | ${live.shelterCount} نزيلة بمركز الإيواء | ${live.complaintsCount} تذاكر شكاوى نشطة.`;
+  const voiceExamplesLine = isKas
+    ? `  3) يمكنك إملاء أي أمر صوتياً مثل: *"أنشئ فاتورة"*، *"ابحث في منافسات اعتماد"*، *"تسعير بند BOQ"*، أو *"اكتب خطاب رسمي"*.`
+    : `  3) يمكنك إملاء أي أمر صوتياً مثل: *"أنشئ فاتورة"*، *"سجل عقد استقدام"*، *"احسب نهاية الخدمة"*، أو *"اكتب خطاب رسمي"*.`;
+
   return `${header}
 • **القسم النشط:** ${playbook.departmentNameAr}
 • **حالة الدفتر المحاسبي والأستاذ العام:** ${live.journalsCount} قيد يومية متوازن | ${live.invoicesCount} فاتورة ضريبية بإجمالي ${live.totalSalesFormatted} ⃁ (${live.clearedCount} معتمدة في ZATCA) | ${live.vouchersCount} سند قبض/صرف.
-• **المؤشرات التشغيلية الحية:** ${live.contractsCount} عقد استقدام مساند | ${live.rentCount} عقد تأجير مرن | ${live.cvsCount} سيرة ذاتية في بنك ATS | ${live.shelterCount} نزيلة بمركز الإيواء | ${live.complaintsCount} تذاكر شكاوى نشطة.
+${operationalLine}
 • **توصيات إنجاز المهام اليوم:**
   1) يمكنك الضغط على أي زر في شريط **"مهام قسمي السريعة"** بالأسفل لتنفيذ المعاملات بضغطة واحدة.
   2) يمكنك إرفاق أي ملف أو فاتورة عبر زر المشبك () لاستخلاص بياناته وقيده فوراً.
-  3) يمكنك إملاء أي أمر صوتياً مثل: *"أنشئ فاتورة"*، *"سجل عقد استقدام"*، *"احسب نهاية الخدمة"*، أو *"اكتب خطاب رسمي"*.`;
+${voiceExamplesLine}`;
 }
 
 /**
@@ -735,15 +798,19 @@ function buildCompanyIsolationContext(company: CompanyScopeContext, persona: Ass
   const user = authService.getCurrentUser();
   const playbook = getDepartmentTaskPlaybook(user?.department_id, compId);
 
+  const operationalContextLines =
+    compId === 'KAS'
+      ? `- منافسات منصة اعتماد (كاس): ${live.kasTendersCount} منافسة | أوامر الشراء: ${live.kasPurchaseOrdersCount} | أصناف المستودع WMS: ${live.kasWmsItemsCount}.\n- الموظفون: ${live.employeesCount} | عملاء المعارض وقطاع الأميال: ${live.clientsCount}.`
+      : `- عقود الاستقدام: ${live.contractsCount} عقد | عقود التأجير: ${live.rentCount} عقد | السير الذاتية: ${live.cvsCount}.\n- نزيلات الإيواء: ${live.shelterCount} نزيلة | الموظفون: ${live.employeesCount} | العملاء: ${live.clientsCount} | الشكاوى: ${live.complaintsCount}.`;
+
   return `[عزل نطاق البيانات - شركة: ${company.name} (معرف: ${company.id})]
 الموظف الحالي: ${user?.full_name || 'موظف معتمد'} | المسمى: ${user?.role || playbook.departmentNameAr} | القسم: ${playbook.departmentNameAr}
-مهمتك: مساعدة الموظف في إنجاز مهامه اليومية بسرعة ودقة ضمن نطاق شركته وقسمه.
+مهمتك: مساعدة الموظف في إنجاز مهامه اليومية بسرعة ودقة ضمن نطاق شركته وقسمه فقط (${compId === 'KAS' ? 'نظام تجاري مستقل لشركة كاس للتجارة بدون أي بيانات استقدام' : 'يُمنع ذكر أو عرض أي بيانات تخص شركة كاس للتجارة'}).
 الأرقام الحية في قاعدة البيانات الآن:
 - فواتير ZATCA: ${live.invoicesCount} فاتورة بإجمالي ${live.totalSalesFormatted} ⃁ وضريبة ${live.totalVatFormatted} ⃁.
 - قيود اليومية (الأستاذ العام): ${live.journalsCount} قيد محاسبي | السندات: ${live.vouchersCount} سند.
-- عقود الاستقدام: ${live.contractsCount} عقد | عقود التأجير: ${live.rentCount} عقد | السير الذاتية: ${live.cvsCount}.
-- نزيلات الإيواء: ${live.shelterCount} نزيلة | الموظفون: ${live.employeesCount} | العملاء: ${live.clientsCount} | الشكاوى: ${live.complaintsCount}.
-الشخصية المطلوبة في الرد: أنت "${persona === 'noura' ? 'نُورة (المستشارة المؤسسية والتشغيلية)' : 'فارس (المستشار التنفيذي والمالي للمجموعة)'}".`;
+${operationalContextLines}
+الشخصية المطلوبة في الرد: أنت "${persona === 'noura' ? 'نُورة (المستشارة المؤسسية والتشغيلية)' : 'فارس (المستشار التنفيذي والمالي)'}".`;
 }
 
 /**
@@ -816,8 +883,8 @@ export function determineActionButton(
   }
 
   if (
-    lower.includes('سماك') ||
-    lower.includes('smacc') ||
+    lower.includes('النظام المالي') ||
+    lower.includes('kas finance') ||
     lower.includes('محاسب') ||
     lower.includes('قيد') ||
     lower.includes('قيود') ||
@@ -908,11 +975,12 @@ export function determineActionButton(
   }
 
   if (
-    lower.includes('منافس') ||
-    lower.includes('اعتماد') ||
-    lower.includes('boq') ||
-    lower.includes('كميات') ||
-    lower.includes('كاس')
+    c === 'KAS' &&
+    (lower.includes('منافس') ||
+      lower.includes('اعتماد') ||
+      lower.includes('boq') ||
+      lower.includes('كميات') ||
+      lower.includes('كاس'))
   ) {
     return {
       label: 'فتح منظومة منافسات كاس وجداول BOQ',
@@ -1026,7 +1094,7 @@ async function _generateLocalAiResponseInternal(options: LocalAiGenerateOptions)
   const targetModel = resolveTargetModel(company, persona);
   const empGreeting = user?.full_name ? `يا ${user.full_name.split(' ')[0]}` : '';
   const isPrivileged = isPrivilegedAiCrossSectionUser(user);
-  const privacyCheck = evaluateAiPrivacyGuard(prompt, user, activePage);
+  const privacyCheck = evaluateAiPrivacyGuard(prompt, user, activePage, company.id);
 
   // 0. Hard Privacy & Active-Section Gate (blocks cross-employee & cross-department queries for non-privileged users)
   if (!privacyCheck.allowed && privacyCheck.refusalAr) {
@@ -1034,6 +1102,28 @@ async function _generateLocalAiResponseInternal(options: LocalAiGenerateOptions)
       text: privacyCheck.refusalAr,
       modelUsed: 'kas-privacy-guard',
       isLocal: true,
+    };
+  }
+
+  // 0.5. Explicit Multi-Agent Architecture Mode (runs before single-tool fast-path so full Supervisor + Specialists + Critic trace is returned alongside any inferred toolCall)
+  if (options.multiAgentMode) {
+    const { multiAgentOrchestratorService } = await import('./multiAgentOrchestratorService');
+    const trace = await multiAgentOrchestratorService.orchestrateQuery({
+      prompt,
+      company,
+      persona,
+      mode: 'auto',
+      activePage,
+      userOverride: user,
+    });
+    return {
+      text: trace.finalResponseAr,
+      spokenSummary: trace.spokenSummaryAr,
+      modelUsed: `kas-multi-agent-${trace.patternUsed}`,
+      isLocal: true,
+      actionButton: trace.suggestedActionButton,
+      toolCall: trace.toolCall,
+      multiAgentTrace: trace,
     };
   }
 
@@ -1050,14 +1140,36 @@ async function _generateLocalAiResponseInternal(options: LocalAiGenerateOptions)
     }
     const toolIntro =
       persona === 'noura'
-        ? `أبشر/أبشري ${empGreeting}! معكِ "نُورة"، قمتُ بتجهيز بيانات **"${directTool.tool.nameAr}"** في نطاق (${company.name}) لتنفيذ مهمتكِ فوراً. يرجى الضغط على **تأكيد وتنفيذ العملية** أدناه لحفظها في الجدول:`
-        : `أبشر ${empGreeting}! معك "فارس"، قمتُ بتجهيز أمر **"${directTool.tool.nameAr}"** في نطاق (${company.name}) لإنجاز مهمتك فوراً. يرجى الضغط على **تأكيد وتنفيذ العملية** أدناه لحفظها في قاعدة البيانات:`;
+        ? `أبشري ${empGreeting}! معكِ "نُورة"، قمتُ بتجهيز بيانات **"${directTool.tool.nameAr}"** في نطاق (${company.name}) لتنفيذ مهمتكِ فوراً. يرجى الضغط على **تأكيد وتنفيذ** أدناه لحفظها في الجدول:`
+        : `أبشر ${empGreeting}! معك "فارس"، قمتُ بتجهيز أمر **"${directTool.tool.nameAr}"** في نطاق (${company.name}) لإنجاز مهمتك فوراً. يرجى الضغط على **تأكيد وتنفيذ** أدناه لحفظها في قاعدة البيانات:`;
 
     return {
       text: toolIntro,
       modelUsed: targetModel,
       isLocal: true,
       toolCall: directTool,
+    };
+  }
+
+  // 1.5. Automatic Multi-Agent Architecture Orchestration for cross-domain analytical prompts
+  const { multiAgentOrchestratorService } = await import('./multiAgentOrchestratorService');
+  if (multiAgentOrchestratorService.shouldTriggerMultiAgentForPrompt(prompt, false)) {
+    const trace = await multiAgentOrchestratorService.orchestrateQuery({
+      prompt,
+      company,
+      persona,
+      mode: 'auto',
+      activePage,
+      userOverride: user,
+    });
+    return {
+      text: trace.finalResponseAr,
+      spokenSummary: trace.spokenSummaryAr,
+      modelUsed: `kas-multi-agent-${trace.patternUsed}`,
+      isLocal: true,
+      actionButton: trace.suggestedActionButton,
+      toolCall: trace.toolCall,
+      multiAgentTrace: trace,
     };
   }
 
@@ -1099,7 +1211,7 @@ async function _generateLocalAiResponseInternal(options: LocalAiGenerateOptions)
   const liveMetricsPrompt = `\n[بيانات المنظومة الحية اللحظية المصرح بها لـ ${company.name}]:
 ${metricLines.join('\n') || '- البيانات محصورة في الشاشة المفتوحة حالياً فقط.'}
 ${privacyRulePrompt}
-تحدث دائماً باللهجة السعودية البيضاء الاحترافية (${persona === 'noura' ? 'بصفتك نُورة المستشارة المؤسسية السعودية' : 'بصفتك فارس المستشار التنفيذي السعودي'}) وبإجابات ذكية ومباشرة ومختصرة.\n`;
+تحدث دائماً باللهجة السعودية البيضاء الاحترافية (${persona === 'noura' ? 'بصفتك نُورة المستشارة المؤسسية السعودية' : 'بصفتك فارس المستشار التنفيذي السعودي'}) وبجمل عربية سلسة ومختصرة ومباشرة مناسبة للقراءة الصوتية دون حشو أو رموز زائدة.\n`;
 
   const fullSystemPrompt = isolationContext + liveMetricsPrompt + toolContext;
 
@@ -1115,16 +1227,33 @@ ${privacyRulePrompt}
   // 2. Try Smart AI Gateway (/api/ai-chat -> Local Ollama or Smart OpenAI LLM) when running in browser
   const isTestEnv = typeof navigator !== 'undefined' && /jsdom|happy-dom/i.test(navigator.userAgent || '');
   if (typeof window !== 'undefined' && !isTestEnv) {
+    let fallbackTimeoutId: number | undefined;
     try {
-      const requestSignal = signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(12000)])
-        : AbortSignal.timeout(12000);
+      const supportsAbortAny =
+        typeof AbortSignal !== 'undefined' && typeof (AbortSignal as { any?: unknown }).any === 'function';
+      const supportsAbortTimeout =
+        typeof AbortSignal !== 'undefined' && typeof (AbortSignal as { timeout?: unknown }).timeout === 'function';
+      let requestSignal: AbortSignal | undefined;
+      if (signal && supportsAbortAny && supportsAbortTimeout) {
+        requestSignal = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+      } else if (!signal && supportsAbortTimeout) {
+        requestSignal = AbortSignal.timeout(12000);
+      } else if (typeof AbortController !== 'undefined') {
+        const ac = new AbortController();
+        if (signal) {
+          if (signal.aborted) ac.abort();
+          else signal.addEventListener('abort', () => ac.abort(), { once: true });
+        }
+        fallbackTimeoutId = window.setTimeout(() => ac.abort(), 12000);
+        requestSignal = ac.signal;
+      }
       const gwRes = await fetch('/api/ai-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: targetModel, messages, persona }),
         signal: requestSignal,
       });
+      if (fallbackTimeoutId) window.clearTimeout(fallbackTimeoutId);
 
       if (gwRes.ok) {
         const gwData = await gwRes.json();
@@ -1163,6 +1292,8 @@ ${privacyRulePrompt}
       }
     } catch {
       // Proceed to direct local Ollama or smart offline analytical engine
+    } finally {
+      if (fallbackTimeoutId) window.clearTimeout(fallbackTimeoutId);
     }
   }
 
@@ -1252,8 +1383,8 @@ function generateOfflineFallback(
   if (inferredTool) {
     const toolIntro =
       persona === 'noura'
-        ? `أبشر/أبشري ${empGreeting}! معكِ "نُورة"، قمتُ بتجهيز بيانات **"${inferredTool.tool.nameAr}"** في نطاق (${company.name}) لتنفيذ مهمتكِ فوراً. يرجى الضغط على **تأكيد وتنفيذ العملية** أدناه لحفظها في الجدول:`
-        : `أبشر ${empGreeting}! معك "فارس"، قمتُ بتجهيز أمر **"${inferredTool.tool.nameAr}"** في نطاق (${company.name}) لإنجاز مهمتك فوراً. يرجى الضغط على **تأكيد وتنفيذ العملية** أدناه لحفظها في قاعدة البيانات:`;
+        ? `أبشري ${empGreeting}! معكِ "نُورة"، قمتُ بتجهيز بيانات **"${inferredTool.tool.nameAr}"** في نطاق (${company.name}) لتنفيذ مهمتكِ فوراً. يرجى الضغط على **تأكيد وتنفيذ** أدناه لحفظها في الجدول:`
+        : `أبشر ${empGreeting}! معك "فارس"، قمتُ بتجهيز أمر **"${inferredTool.tool.nameAr}"** في نطاق (${company.name}) لإنجاز مهمتك فوراً. يرجى الضغط على **تأكيد وتنفيذ** أدناه لحفظها في قاعدة البيانات:`;
 
     return {
       text: toolIntro,
@@ -1320,10 +1451,10 @@ function generateOfflineFallback(
 • بصفتي مساعدك في إنجاز المهام، يمكنك رفع أي عدد من الملفات دفعة واحدة (من فاتورة واحدة وحتى أكثر من 100 صورة فاتورة أو مستندات PDF وWord وExcel) عبر زر المشبك () بالأسفل أو الزر المباشر.
 • يقوم المحرك الذكي بالتعرف التلقائي على نوع المستند واستخلاص البيانات (الرقم الضريبي، المبلغ قبل الضريبة، ضريبة القيمة المضافة 15%، والإجمالي) وتوجيهها فوراً إلى جدول قسمك في (${company.name}).`;
   }
-  // 2. SMACC 6-Division Accounting Topic
+  // 2. KAS Finance ERP Accounting Topic
   else if (
-    lower.includes('سماك') ||
-    lower.includes('smacc') ||
+    lower.includes('النظام المالي') ||
+    lower.includes('kas finance') ||
     lower.includes('محاسب') ||
     lower.includes('قيد') ||
     lower.includes('قيود') ||
@@ -1421,10 +1552,10 @@ function generateOfflineFallback(
   ) {
     text = `${advisorIntro}
 • **حالة مركز الإيواء والتسكين والرعاية (دار الرواد - مرخص من HRSD):**
-• عدد النزيلات المسجلات حالياً: **${live.shelterCount}** نزيلة من أصل 120 سريراً (يتوفر 69 سريراً شاغراً ومعقماً).
-• لتسكين عاملة جديدة فوراً اكتبي: *"تسكين نزيلة جديدة باسم فاطمة حسن من الفلبين في غرفة 104"*.`;
+• عدد النزيلات المسجلات حالياً في قاعدة البيانات: **${live.shelterCount}** نزيلة.
+• لتسكين عاملة جديدة فوراً اكتبي: *"تسكين نزيلة جديدة باسم [الاسم] من [الجنسية] في [المقر/الغرفة]"*.`;
   }
-  // 8. KAS Tenders & BOQ Topic
+  // 8. KAS Tenders & BOQ Topic (strictly isolated to KAS Trading company ONLY)
   else if (
     lower.includes('منافس') ||
     lower.includes('اعتماد') ||
@@ -1432,10 +1563,15 @@ function generateOfflineFallback(
     lower.includes('كميات') ||
     lower.includes('كاس')
   ) {
-    text = `${advisorIntro}
-• **منظومة المنافسات الحكومية وجداول الكميات (KAS & Etimad BOQ):**
-• المنافسات المرصودة عبر منصة اعتماد: 2,651+ منافسة، منها 18 منافسة تحت التسعير ودراسة الجدوى.
+    if (compId !== 'KAS') {
+      text = `عزل الكيانات (كاس للتجارة): معلومات ومنافسات وبيانات شركة كاس للتجارة محصورة وتظهر حصرياً داخل نطاق شركة كاس للتجارة (KAS) فقط، ولا تُعرض داخل (${company.name}).`;
+      suggestedPersonaHandoff = undefined;
+    } else {
+      text = `${advisorIntro}
+• **منظومة المنافسات الحكومية وجداول الكميات (شركة كاس للتجارة — KAS & Etimad BOQ):**
+• المنافسات المسجلة في نطاق كاس للتجارة: **${live.kasTendersCount}** منافسة | أوامر الشراء: **${live.kasPurchaseOrdersCount}** | أصناف المستودع: **${live.kasWmsItemsCount}**.
 • لتسعير بند فوراً اكتب: *"تسعير بند توريد كوادر كميات 120 بسعر 4500 ريال"*.`;
+    }
   }
   // 9. CRM & Complaints Topic
   else if (

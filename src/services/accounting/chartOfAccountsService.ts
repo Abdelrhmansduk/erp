@@ -1,7 +1,21 @@
 import { CompanyId } from '../../types';
-import { normalizeCompanyId } from '../../contexts/CompanyContext';
-import { resolveIfrsClassificationMetadata, ComputedTrialBalanceRow } from './ifrsFinancialEngineService';
+import {
+  resolveIfrsClassificationMetadata,
+  resolveLegacyGlAccountCode,
+  ComputedTrialBalanceRow,
+  computeIfrsEngine,
+  ifrsFinancialEngineService,
+  normalizeAccountingCompanyId,
+} from './ifrsFinancialEngineService';
 import { erpIndexedStorage } from '../storage/erpIndexedStorage';
+
+const COA_ENTITY_IDS: readonly ('SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR')[] = [
+  'SAF',
+  'YAQ',
+  'TOP',
+  'KAS',
+  'DAR',
+];
 
 export interface CustomFieldDefinition {
   key: string;
@@ -344,6 +358,9 @@ export const STANDARD_SMACC_COA: Omit<AccountItem, 'id' | 'companyId'>[] = [
   { code: '4102', nameAr: 'إيرادات عقود التأجير والتشغيل المرن والباقات الشهرية (Leasing & Manpower)', nameEn: 'Flexible Leasing & Manpower Revenues', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '41', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-01', ifrsSubCode: 'R-01-15' },
   { code: '410201', nameAr: 'إيرادات باقات التأجير الشهري والسنوي للعمالة المنزلية المقيمة', nameEn: 'Monthly & Annual Resident Worker Leasing Revenue', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '4102', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-01', ifrsSubCode: 'R-01-15' },
 
+  { code: '4103', nameAr: 'إيرادات نقل الخدمات والتنازل والوساطة التشغيلية (Transfer & Brokerage)', nameEn: 'Sponsorship Transfer & Brokerage Revenues', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '41', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-01', ifrsSubCode: 'R-01-12' },
+  { code: '410301', nameAr: 'إيرادات رسوم نقل الخدمات والتنازل والوساطة', nameEn: 'Sponsorship Transfer & Services Brokerage Revenue', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '4103', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-01', ifrsSubCode: 'R-01-12' },
+
   // ─── 42. الإيرادات الأخرى وعوائد التمويل (Other & Finance Income — R-05, R-08) ───
   { code: '42', nameAr: 'الإيرادات الأخرى وعوائد الودائع والتمويل (Other & Finance Income)', nameEn: 'Other Operating & Finance Income', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 2, parentCode: '4', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-05', ifrsSubCode: 'R-05-06' },
   { code: '4201', nameAr: 'إيرادات نقل الكفالة وخدمات الإيواء والإعاشة الأخرى (Other Income — R-05)', nameEn: 'Sponsorship Transfer & Ancillary Income', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '42', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-05', ifrsSubCode: 'R-05-06' },
@@ -351,6 +368,9 @@ export const STANDARD_SMACC_COA: Omit<AccountItem, 'id' | 'companyId'>[] = [
 
   { code: '4202', nameAr: 'إيرادات الودائع البنكية وعوائد المرابحة والتمويل (Finance Income — R-08)', nameEn: 'Murabaha Deposit & Finance Income', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '42', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-08', ifrsSubCode: 'R-08-01' },
   { code: '420201', nameAr: 'عوائد ودائع المرابحة البنكية والصكوك الاستثمارية', nameEn: 'Islamic Murabaha Time Deposit Returns', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '4202', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-08', ifrsSubCode: 'R-08-01' },
+
+  { code: '4209', nameAr: 'فائض ومكاسب تسويات الجرد المخزني والإيرادات المتنوعة (IAS 2)', nameEn: 'Inventory Count Surplus & Adjustments Income', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '42', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-05', ifrsSubCode: 'R-05-06' },
+  { code: '420901', nameAr: 'فائض ومكاسب تسوية الجرد المخزني (IAS 2)', nameEn: 'Inventory Surplus & Stock Count Gains (IAS 2)', category: 'إيرادات', nature: 'دائن', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '4209', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-05', ifrsSubCode: 'R-05-06' },
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 5. المصروفات والتكاليف التشغيلية والتمويلية والزكاة (Expenses — R-02..R-04, R-06, R-07, R-09, R-10)
@@ -372,6 +392,10 @@ export const STANDARD_SMACC_COA: Omit<AccountItem, 'id' | 'companyId'>[] = [
   { code: '520101', nameAr: 'عمولات وحوافز فريق المبيعات وخدمة العملاء وتحصيل العقود', nameEn: 'Sales Representatives & Call Center Commissions', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '5201', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-03', ifrsSubCode: 'R-03-01' },
   { code: '520102', nameAr: 'إعلانات المنصات الرقمية والحملات الترويجية والعلاقات العامة', nameEn: 'Digital Advertising & Promotional Campaigns', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '5201', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-03', ifrsSubCode: 'R-03-02' },
 
+  { code: '5209', nameAr: 'فروقات وتوالف تسويات الجرد المخزني المعتمدة (IAS 2 — R-06)', nameEn: 'Inventory Shortage & Scrap Write-offs (IAS 2)', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '52', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-06', ifrsSubCode: 'R-06-05' },
+  { code: '520901', nameAr: 'فروقات وعجز تسويات الجرد المخزني (IAS 2)', nameEn: 'Inventory Count Shortage & Variance Expense', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '5209', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-06', ifrsSubCode: 'R-06-05' },
+  { code: '520902', nameAr: 'مصروف تالف وإتلاف مخزون معتمد (IAS 2)', nameEn: 'Approved Scrap & Damaged Inventory Write-off', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '5209', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-06', ifrsSubCode: 'R-06-05' },
+
   // ─── 53. المصروفات العمومية والإدارية (General & Administrative Expenses — R-04) ───
   { code: '53', nameAr: 'المصروفات العمومية والإدارية (General & Administrative — R-04)', nameEn: 'General & Administrative Expenses', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 2, parentCode: '5', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-04', ifrsSubCode: 'R-04-01' },
   { code: '5301', nameAr: 'رواتب وأجور ومنافع الكادر الإداري والقيادي (Admin Salaries & Benefits)', nameEn: 'Administrative Salaries, Wages & GOSI', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '53', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-04', ifrsSubCode: 'R-04-01' },
@@ -381,6 +405,9 @@ export const STANDARD_SMACC_COA: Omit<AccountItem, 'id' | 'companyId'>[] = [
   { code: '5302', nameAr: 'المصروفات الإدارية والمكتبية والمهنية والتقنية (Office, Legal & IT Expenses)', nameEn: 'Office, Utilities, Legal & Audit Expenses', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '53', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-04', ifrsSubCode: 'R-04-08' },
   { code: '530201', nameAr: 'الكهرباء والمياه والاتصالات والإنترنت واشتراكات الأنظمة السحابية', nameEn: 'Utilities, Telecom & Cloud SaaS Subscriptions', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '5302', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-04', ifrsSubCode: 'R-04-07' },
   { code: '530202', nameAr: 'أتعاب المراجع القانوني والاستشارات المهنية والرسوم الحكومية والبلدية', nameEn: 'External Audit, Legal Advisory & Gov Fees', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '5302', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-04', ifrsSubCode: 'R-04-11' },
+
+  { code: '5303', nameAr: 'عمولات البنوك وبوابات الدفع الإلكتروني وسداد ومدى (Gateway & Bank Fees)', nameEn: 'Bank, SADAD & Payment Gateway Fees', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 3, parentCode: '53', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-04', ifrsSubCode: 'R-04-17' },
+  { code: '530301', nameAr: 'عمولات بوابات الدفع الإلكتروني ورسوم سداد ومدى والحوالات البنكية', nameEn: 'Electronic Payment Gateway, MADA & SADAD Fees', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 4, parentCode: '5303', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: false, ifrsCode: 'R-04', ifrsSubCode: 'R-04-17' },
 
   // ─── 54. الإهلاك والإطفاء والخسائر الائتمانية المتوقعة (D&A & ECL — R-04, R-10) ───
   { code: '54', nameAr: 'مصروف الإهلاك والإطفاء والخسائر الائتمانية (D&A & ECL — R-04 / R-10)', nameEn: 'Depreciation, Amortization & ECL Provision', category: 'مصروفات', nature: 'مدين', statementType: 'قائمة الدخل (أرباح وخسائر)', level: 2, parentCode: '5', balance: 0, openingBalance: 0, currentDebit: 0, currentCredit: 0, currency: 'SAR', isActive: true, isHeader: true, ifrsCode: 'R-10', ifrsSubCode: 'R-10-02' },
@@ -434,6 +461,8 @@ const KAS_TRADE_ACCOUNT_OVERRIDES: Record<string, { nameAr: string; nameEn: stri
   '410102': { nameAr: 'إيرادات عقود وتوريدات قطاع الأميال التجاري لقطاع الأعمال (B2B)', nameEn: 'Imal Division B2B Commercial Supply Revenues', ifrsSubCode: 'R-01-01' },
   '4102': { nameAr: 'إيرادات عقود المنافسات والتوريدات الحكومية عبر منصة اعتماد (Etimad)', nameEn: 'Government Tenders & Etimad Supply Revenues', ifrsSubCode: 'R-01-01' },
   '410201': { nameAr: 'إيرادات مستخلصات وأوامر توريد مشاريع المنافسات الحكومية', nameEn: 'Approved Etimad Tender & Project Billing Revenues', ifrsSubCode: 'R-01-01' },
+  '4103': { nameAr: 'إيرادات عقود الخدمات التجارية وخدمات ما بعد البيع والضمان', nameEn: 'Commercial Services & After-Sales Support Revenues', ifrsSubCode: 'R-01-01' },
+  '410301': { nameAr: 'إيرادات رسوم عقود التشغيل التجاري وخدمات الصيانة المعتمدة', nameEn: 'Commercial Service Contracts & Support Fees', ifrsSubCode: 'R-01-01' },
   '4201': { nameAr: 'إيرادات خدمات التوزيع اللوجستي والتركيب والصيانة التجارية', nameEn: 'Commercial Logistics, Installation & Maintenance Income' },
   '420101': { nameAr: 'إيرادات خدمات التركيب والتشغيل الفني وعقود الصيانة السنوية', nameEn: 'Installation & Annual Maintenance Contract Fees' },
   '5101': { nameAr: 'تكلفة البضاعة المباعة ومشتريات التوريدات التجارية (COGS — IAS 2)', nameEn: 'Cost of Goods Sold & Commercial Supplies (COGS)', ifrsSubCode: 'R-02-01' },
@@ -455,61 +484,191 @@ function applyCompanyAccountOverrides<T extends Partial<AccountItem> & { code: s
   };
 }
 
+function roundCoa2(val: number): number {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+const DEDICATED_GENERAL_LEAF_BY_PREFIX: Record<string, string> = {
+  '11': '110701',
+  '12': '120301',
+  '21': '210201',
+  '22': '220301',
+  '31': '310101',
+  '32': '320101',
+  '41': '410101',
+  '42': '420101',
+  '51': '510201',
+  '52': '520102',
+  '53': '530201',
+  '54': '540201',
+  '55': '550101',
+  '1': '110701',
+  '2': '210201',
+  '3': '320101',
+  '4': '420101',
+  '5': '530201',
+};
+
+function findTargetLeafAccount(
+  accounts: AccountItem[],
+  rawCode: string,
+  accountName = '',
+  warnOnFallback = false
+): AccountItem | undefined {
+  const cleanRaw = String(rawCode || '').trim();
+  const mappedCode = resolveLegacyGlAccountCode(cleanRaw, accountName);
+  if (!mappedCode) return undefined;
+
+  let targetLeaf = accounts.find((a) => !a.isHeader && a.code === mappedCode);
+  if (!targetLeaf && cleanRaw !== mappedCode) {
+    targetLeaf = accounts.find((a) => !a.isHeader && a.code === cleanRaw);
+  }
+  if (!targetLeaf && mappedCode.length >= 4) {
+    targetLeaf = accounts.find((a) => !a.isHeader && a.code.startsWith(mappedCode));
+  }
+  if (!targetLeaf && mappedCode.length >= 4) {
+    targetLeaf = accounts.find((a) => !a.isHeader && a.code.startsWith(mappedCode.slice(0, 4)));
+  }
+  if (!targetLeaf && mappedCode.length >= 2) {
+    const dedicated2 = DEDICATED_GENERAL_LEAF_BY_PREFIX[mappedCode.slice(0, 2)];
+    if (dedicated2) {
+      targetLeaf = accounts.find((a) => !a.isHeader && a.code === dedicated2);
+    }
+    if (!targetLeaf) {
+      targetLeaf = accounts.find((a) => !a.isHeader && a.code.startsWith(mappedCode.slice(0, 2)));
+    }
+    if (warnOnFallback && targetLeaf) {
+      console.warn(
+        `[chartOfAccountsService] Unmapped GL code "${cleanRaw}" (mapped "${mappedCode}") routed to dedicated group leaf "${targetLeaf.code}".`
+      );
+    }
+  }
+  if (!targetLeaf && mappedCode.length >= 1) {
+    const dedicated1 = DEDICATED_GENERAL_LEAF_BY_PREFIX[mappedCode[0]];
+    if (dedicated1) {
+      targetLeaf = accounts.find((a) => !a.isHeader && a.code === dedicated1);
+    }
+    if (warnOnFallback) {
+      console.warn(
+        `[chartOfAccountsService] Unknown GL code "${cleanRaw}" routed to general suspense leaf "${targetLeaf?.code || 'NONE'}".`
+      );
+    }
+  }
+  return targetLeaf;
+}
+
 export const chartOfAccountsService = {
+  /**
+   * Resolve any 4/5/6-digit operational or legacy GL account code to its canonical 6-digit Level-4 leaf code
+   */
+  resolveAccountCode(companyId: CompanyId | string, rawCode: string, accountName = ''): string {
+    const cleanRaw = String(rawCode || '').trim();
+    if (!cleanRaw) return cleanRaw;
+    const norm = normalizeAccountingCompanyId(companyId);
+    const targetCompany = norm === 'all' ? 'SAF' : norm;
+    const accounts = this.getAccountsByCompany(targetCompany);
+    const leaf = findTargetLeafAccount(accounts, cleanRaw, accountName, false);
+    return leaf ? leaf.code : resolveLegacyGlAccountCode(cleanRaw, accountName);
+  },
+
   /**
    * Get all accounts for a specific company or entire group (sorted & rolled up)
    */
-  getAccountsByCompany(companyId: CompanyId): AccountItem[] {
-    const norm = normalizeCompanyId(companyId);
+  getAccountsByCompany(companyId: CompanyId | string): AccountItem[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    if (norm === 'all') {
+      const aggregatedByCode = new Map<string, AccountItem>();
+      for (const cid of COA_ENTITY_IDS) {
+        const entAccounts = this.getAccountsByCompany(cid);
+        for (const acc of entAccounts) {
+          const existing = aggregatedByCode.get(acc.code);
+          if (!existing) {
+            const baseTemplate =
+              cid === 'SAF'
+                ? acc
+                : STANDARD_SMACC_COA.find((s) => s.code === acc.code) || acc;
+            aggregatedByCode.set(acc.code, {
+              ...acc,
+              nameAr: baseTemplate.nameAr,
+              nameEn: baseTemplate.nameEn,
+              ifrsCode: baseTemplate.ifrsCode || acc.ifrsCode,
+              ifrsSubCode: baseTemplate.ifrsSubCode || acc.ifrsSubCode,
+              id: `all-${acc.code}`,
+              companyId: 'all',
+              openingBalance: acc.isHeader ? 0 : roundCoa2(acc.openingBalance),
+              currentDebit: acc.isHeader ? 0 : roundCoa2(acc.currentDebit),
+              currentCredit: acc.isHeader ? 0 : roundCoa2(acc.currentCredit),
+              balance: acc.isHeader ? 0 : roundCoa2(acc.balance),
+            });
+          } else if (!acc.isHeader) {
+            const sign = acc.nature === existing.nature ? 1 : -1;
+            existing.openingBalance = roundCoa2(existing.openingBalance + (Number(acc.openingBalance) || 0) * sign);
+            existing.currentDebit = roundCoa2(existing.currentDebit + (Number(acc.currentDebit) || 0));
+            existing.currentCredit = roundCoa2(existing.currentCredit + (Number(acc.currentCredit) || 0));
+            existing.balance = roundCoa2(existing.balance + (Number(acc.balance) || 0) * sign);
+          }
+        }
+      }
+      return recalculateHierarchyRollups(Array.from(aggregatedByCode.values()));
+    }
+
     const key = `${STORAGE_KEY_PREFIX}${norm}`;
     const stored = erpIndexedStorage.getSync<AccountItem[] | null>(key, null);
     if (Array.isArray(stored) && stored.length > 0) {
       return recalculateHierarchyRollups(stored.map((a) => applyCompanyAccountOverrides(a, norm)));
     }
 
-    return this.resetToStandardTree(companyId);
+    return this.resetToStandardTree(norm);
   },
 
   /**
    * Save entire account list for a company (automatically sorted & rolled up)
    */
-  saveAccountsForCompany(companyId: CompanyId, accounts: AccountItem[]): AccountItem[] {
-    const norm = normalizeCompanyId(companyId);
-    const organized = recalculateHierarchyRollups(accounts.map((a) => applyCompanyAccountOverrides(a, norm)));
-    erpIndexedStorage.setSync(`${STORAGE_KEY_PREFIX}${norm}`, organized);
+  saveAccountsForCompany(companyId: CompanyId | string, accounts: AccountItem[]): AccountItem[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    const target = norm === 'all' ? 'SAF' : norm;
+    const organized = recalculateHierarchyRollups(accounts.map((a) => applyCompanyAccountOverrides(a, target)));
+    erpIndexedStorage.setSync(`${STORAGE_KEY_PREFIX}${target}`, organized);
     return organized;
   },
 
   /**
    * Reset to the full 4-level standard Saudi SOCPA / IFRS tree
    */
-  resetToStandardTree(companyId: CompanyId): AccountItem[] {
-    const norm = normalizeCompanyId(companyId);
+  resetToStandardTree(companyId: CompanyId | string): AccountItem[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    if (norm === 'all') {
+      for (const cid of COA_ENTITY_IDS) {
+        this.resetToStandardTree(cid);
+      }
+      return this.getAccountsByCompany('all');
+    }
     const seeded: AccountItem[] = STANDARD_SMACC_COA.map((item, idx) =>
       enrichAccountWithIfrsClassification(
         applyCompanyAccountOverrides(
           {
             ...item,
             id: `${norm.toLowerCase()}-${item.code}-${idx}`,
-            companyId: norm === 'all' ? 'SAF' : norm,
+            companyId: norm,
           },
           norm
         )
       )
     );
-    return this.saveAccountsForCompany(companyId, seeded);
+    return this.saveAccountsForCompany(norm, seeded);
   },
 
   /**
    * Organize tree, add any missing standard accounts/levels without losing custom accounts,
    * fix hierarchy links, and recalculate all parent rollups.
    */
-  syncAndCompleteMissingAccounts(companyId: CompanyId): {
+  syncAndCompleteMissingAccounts(companyId: CompanyId | string): {
     accounts: AccountItem[];
     addedCount: number;
   } {
-    const norm = normalizeCompanyId(companyId);
-    const current = this.getAccountsByCompany(companyId);
+    const norm = normalizeAccountingCompanyId(companyId);
+    const target = norm === 'all' ? 'SAF' : norm;
+    const current = this.getAccountsByCompany(target);
     const existingCodes = new Set(current.map((a) => a.code));
     let addedCount = 0;
     const merged = [...current];
@@ -521,10 +680,10 @@ export const chartOfAccountsService = {
             applyCompanyAccountOverrides(
               {
                 ...stdAcc,
-                id: `${norm.toLowerCase()}-${stdAcc.code}-sync-${idx}`,
-                companyId: norm === 'all' ? 'SAF' : norm,
+                id: `${target.toLowerCase()}-${stdAcc.code}-sync-${idx}`,
+                companyId: target,
               },
-              norm
+              target
             )
           )
         );
@@ -533,87 +692,166 @@ export const chartOfAccountsService = {
       }
     });
 
-    const organized = this.saveAccountsForCompany(companyId, merged);
+    const organized = this.saveAccountsForCompany(target, merged);
     return { accounts: organized, addedCount };
   },
 
   /**
    * Sync leaf balances in the COA tree with the live 211-account Trial Balance
-   * grouped by IFRS subCode / primaryCode.
+   * matching by ifrsSubCode first (falling back to ifrsCode) with exact final-leaf remainder assignment (0.00 drift).
    */
   syncBalancesFromTrialBalance(
-    companyId: CompanyId,
-    tbRows: ComputedTrialBalanceRow[]
+    companyId: CompanyId | string,
+    tbRows?: ComputedTrialBalanceRow[]
   ): AccountItem[] {
-    const current = this.syncAndCompleteMissingAccounts(companyId).accounts;
+    const norm = normalizeAccountingCompanyId(companyId);
+    const targetCompany = norm === 'all' ? 'SAF' : norm;
+    const effectiveRows: ComputedTrialBalanceRow[] =
+      Array.isArray(tbRows) && tbRows.length > 0
+        ? tbRows
+        : computeIfrsEngine(
+            ifrsFinancialEngineService.getTrialBalance(targetCompany),
+            ifrsFinancialEngineService.getSettings(targetCompany)
+          ).rows;
+    const current = this.syncAndCompleteMissingAccounts(targetCompany).accounts;
     const leafAccounts = current.filter((a) => !a.isHeader);
 
-    // Group TB rows by primaryCode
-    const byPrimary = new Map<string, { openNet: number; debit: number; credit: number; closeNet: number }>();
-    for (const r of tbRows) {
-      if (!r.approvedCode) continue;
-      const prev = byPrimary.get(r.approvedCode) || { openNet: 0, debit: 0, credit: 0, closeNet: 0 };
-      const isDebitNature =
-        r.approvedCode.startsWith('A-') && r.approvedCode !== 'A-02' && r.approvedCode !== 'A-08'
-          ? true
-          : r.approvedCode === 'E-04'
-          ? true
-          : r.approvedCode.startsWith('R-') &&
-            r.approvedCode !== 'R-01' &&
-            r.approvedCode !== 'R-05' &&
-            r.approvedCode !== 'R-08'
-          ? true
-          : false;
-      const openVal = isDebitNature
-        ? r.openingDebit - r.openingCredit
-        : r.openingCredit - r.openingDebit;
-      const closeVal = isDebitNature
-        ? r.closingDebit - r.closingCredit
-        : r.closingCredit - r.closingDebit;
-      prev.openNet += openVal;
-      prev.debit += r.periodDebit;
-      prev.credit += r.periodCredit;
-      prev.closeNet += closeVal;
-      byPrimary.set(r.approvedCode, prev);
+    const priorWeights = new Map<string, number>();
+    for (const leaf of leafAccounts) {
+      priorWeights.set(leaf.code, Math.max(1, Math.abs(Number(leaf.balance) || 0)));
+      leaf.openingBalance = 0;
+      leaf.currentDebit = 0;
+      leaf.currentCredit = 0;
+      leaf.balance = 0;
     }
 
-    // Distribute primary totals proportionally across leaf accounts sharing that ifrsCode
+    const isPrimaryDebitNature = (pCode: string): boolean => {
+      if (pCode.startsWith('A-') && pCode !== 'A-02' && pCode !== 'A-08') return true;
+      if (pCode === 'E-04') return true;
+      if (pCode.startsWith('R-') && pCode !== 'R-01' && pCode !== 'R-05' && pCode !== 'R-08') return true;
+      return false;
+    };
+
     const leavesByPrimary = new Map<string, AccountItem[]>();
     for (const leaf of leafAccounts) {
-      const code = leaf.ifrsCode || 'A-10';
-      const arr = leavesByPrimary.get(code) || [];
+      const pCode = leaf.ifrsCode || 'A-10';
+      const arr = leavesByPrimary.get(pCode) || [];
       arr.push(leaf);
-      leavesByPrimary.set(code, arr);
+      leavesByPrimary.set(pCode, arr);
     }
 
-    leavesByPrimary.forEach((leaves, pCode) => {
-      const tbGroup = byPrimary.get(pCode);
-      if (!tbGroup || leaves.length === 0) return;
-      const currentTotal = leaves.reduce((s, l) => s + Math.max(1, Math.abs(l.balance)), 0);
-      leaves.forEach((leaf, i) => {
-        const weight = currentTotal > 0 ? Math.max(1, Math.abs(leaf.balance)) / currentTotal : 1 / leaves.length;
-        if (i === leaves.length - 1 && leaves.length === 1) {
-          leaf.openingBalance = Math.round(tbGroup.openNet * 100) / 100;
-          leaf.currentDebit = Math.round(tbGroup.debit * 100) / 100;
-          leaf.currentCredit = Math.round(tbGroup.credit * 100) / 100;
-          leaf.balance = Math.round(tbGroup.closeNet * 100) / 100;
+    const rowsByPrimary = new Map<string, ComputedTrialBalanceRow[]>();
+    for (const r of effectiveRows) {
+      if (!r.approvedCode) continue;
+      const arr = rowsByPrimary.get(r.approvedCode) || [];
+      arr.push(r);
+      rowsByPrimary.set(r.approvedCode, arr);
+    }
+
+    const distributeBucketAdditively = (
+      leaves: AccountItem[],
+      bucket: { openNet: number; debit: number; credit: number; closeNet: number },
+      bucketIsDebitNature: boolean
+    ) => {
+      if (leaves.length === 0) return;
+      const targetOpen = roundCoa2(bucket.openNet);
+      const targetDebit = roundCoa2(bucket.debit);
+      const targetCredit = roundCoa2(bucket.credit);
+      const targetClose = roundCoa2(bucket.closeNet);
+      if (targetOpen === 0 && targetDebit === 0 && targetCredit === 0 && targetClose === 0) {
+        return;
+      }
+
+      const totalWeight = leaves.reduce((s, l) => s + (priorWeights.get(l.code) || 1), 0);
+      let allocOpen = 0;
+      let allocDebit = 0;
+      let allocCredit = 0;
+      let allocClose = 0;
+
+      leaves.forEach((leaf, idx) => {
+        const isLast = idx === leaves.length - 1;
+        const w = totalWeight > 0 ? (priorWeights.get(leaf.code) || 1) / totalWeight : 1 / leaves.length;
+        const shareOpen = isLast ? roundCoa2(targetOpen - allocOpen) : roundCoa2(targetOpen * w);
+        const shareDebit = isLast ? roundCoa2(targetDebit - allocDebit) : roundCoa2(targetDebit * w);
+        const shareCredit = isLast ? roundCoa2(targetCredit - allocCredit) : roundCoa2(targetCredit * w);
+        const shareClose = isLast ? roundCoa2(targetClose - allocClose) : roundCoa2(targetClose * w);
+
+        allocOpen = roundCoa2(allocOpen + shareOpen);
+        allocDebit = roundCoa2(allocDebit + shareDebit);
+        allocCredit = roundCoa2(allocCredit + shareCredit);
+        allocClose = roundCoa2(allocClose + shareClose);
+
+        const leafIsDebit = leaf.nature === 'مدين';
+        const sign = leafIsDebit === bucketIsDebitNature ? 1 : -1;
+        leaf.openingBalance = roundCoa2(leaf.openingBalance + shareOpen * sign);
+        leaf.currentDebit = roundCoa2(leaf.currentDebit + shareDebit);
+        leaf.currentCredit = roundCoa2(leaf.currentCredit + shareCredit);
+        leaf.balance = roundCoa2(leaf.balance + shareClose * sign);
+      });
+    };
+
+    leavesByPrimary.forEach((pLeaves, pCode) => {
+      const pRows = rowsByPrimary.get(pCode);
+      if (!pRows || pRows.length === 0 || pLeaves.length === 0) return;
+
+      const debitNature = isPrimaryDebitNature(pCode);
+      const leavesBySub = new Map<string, AccountItem[]>();
+      for (const l of pLeaves) {
+        if (l.ifrsSubCode) {
+          const list = leavesBySub.get(l.ifrsSubCode) || [];
+          list.push(l);
+          leavesBySub.set(l.ifrsSubCode, list);
+        }
+      }
+
+      const subBuckets = new Map<string, { openNet: number; debit: number; credit: number; closeNet: number }>();
+      const fallbackBucket = { openNet: 0, debit: 0, credit: 0, closeNet: 0 };
+
+      for (const r of pRows) {
+        const openVal = debitNature
+          ? (Number(r.openingDebit) || 0) - (Number(r.openingCredit) || 0)
+          : (Number(r.openingCredit) || 0) - (Number(r.openingDebit) || 0);
+        const closeVal = debitNature
+          ? (Number(r.closingDebit) || 0) - (Number(r.closingCredit) || 0)
+          : (Number(r.closingCredit) || 0) - (Number(r.closingDebit) || 0);
+        const subKey = r.approvedSubCode && leavesBySub.has(r.approvedSubCode) ? r.approvedSubCode : '';
+        if (subKey) {
+          const prev = subBuckets.get(subKey) || { openNet: 0, debit: 0, credit: 0, closeNet: 0 };
+          prev.openNet += openVal;
+          prev.debit += Number(r.periodDebit) || 0;
+          prev.credit += Number(r.periodCredit) || 0;
+          prev.closeNet += closeVal;
+          subBuckets.set(subKey, prev);
         } else {
-          leaf.openingBalance = Math.round(tbGroup.openNet * weight * 100) / 100;
-          leaf.currentDebit = Math.round(tbGroup.debit * weight * 100) / 100;
-          leaf.currentCredit = Math.round(tbGroup.credit * weight * 100) / 100;
-          leaf.balance = Math.round(tbGroup.closeNet * weight * 100) / 100;
+          fallbackBucket.openNet += openVal;
+          fallbackBucket.debit += Number(r.periodDebit) || 0;
+          fallbackBucket.credit += Number(r.periodCredit) || 0;
+          fallbackBucket.closeNet += closeVal;
+        }
+      }
+
+      const matchedSubCodes = new Set<string>();
+      subBuckets.forEach((bucket, subCode) => {
+        const subLeaves = leavesBySub.get(subCode) || [];
+        if (subLeaves.length > 0) {
+          matchedSubCodes.add(subCode);
+          distributeBucketAdditively(subLeaves, bucket, debitNature);
         }
       });
+
+      const unmatchedLeaves = pLeaves.filter((l) => !l.ifrsSubCode || !matchedSubCodes.has(l.ifrsSubCode));
+      const fallbackTargetLeaves = unmatchedLeaves.length > 0 ? unmatchedLeaves : pLeaves;
+      distributeBucketAdditively(fallbackTargetLeaves, fallbackBucket, debitNature);
     });
 
-    return this.saveAccountsForCompany(companyId, current);
+    return this.saveAccountsForCompany(targetCompany, current);
   },
 
   /**
    * Get custom field definitions for Assets and expandable sections
    */
-  getCustomFieldDefinitions(companyId: CompanyId): CustomFieldDefinition[] {
-    const norm = normalizeCompanyId(companyId);
+  getCustomFieldDefinitions(companyId: CompanyId | string): CustomFieldDefinition[] {
+    const norm = normalizeAccountingCompanyId(companyId);
     try {
       const raw = localStorage.getItem(`${CUSTOM_FIELDS_KEY_PREFIX}${norm}`);
       if (raw) return JSON.parse(raw);
@@ -626,8 +864,8 @@ export const chartOfAccountsService = {
   /**
    * Save custom field definitions
    */
-  saveCustomFieldDefinitions(companyId: CompanyId, defs: CustomFieldDefinition[]): void {
-    const norm = normalizeCompanyId(companyId);
+  saveCustomFieldDefinitions(companyId: CompanyId | string, defs: CustomFieldDefinition[]): void {
+    const norm = normalizeAccountingCompanyId(companyId);
     try {
       localStorage.setItem(`${CUSTOM_FIELDS_KEY_PREFIX}${norm}`, JSON.stringify(defs));
     } catch (e) {
@@ -664,15 +902,16 @@ export const chartOfAccountsService = {
    * Add a new account node and persist to storage
    */
   addAccount(
-    companyId: CompanyId,
+    companyId: CompanyId | string,
     newAcc: Omit<AccountItem, 'id' | 'companyId' | 'currentDebit' | 'currentCredit' | 'balance'> & {
       currentDebit?: number;
       currentCredit?: number;
       balance?: number;
     }
   ): AccountItem {
-    const norm = normalizeCompanyId(companyId);
-    const current = this.getAccountsByCompany(companyId);
+    const norm = normalizeAccountingCompanyId(companyId);
+    const target = norm === 'all' ? 'SAF' : norm;
+    const current = this.getAccountsByCompany(target);
 
     if (current.some((a) => a.code === newAcc.code)) {
       throw new Error(`كود الحساب (${newAcc.code}) مسجل مسبقاً في الدليل المحاسبي.`);
@@ -690,8 +929,8 @@ export const chartOfAccountsService = {
 
     const created: AccountItem = enrichAccountWithIfrsClassification({
       ...newAcc,
-      id: `${norm.toLowerCase()}-${newAcc.code}-${Date.now()}`,
-      companyId: norm === 'all' ? 'SAF' : norm,
+      id: `${target.toLowerCase()}-${newAcc.code}-${Date.now()}`,
+      companyId: target,
       openingBalance: opBal,
       currentDebit: curDeb,
       currentCredit: curCred,
@@ -699,7 +938,7 @@ export const chartOfAccountsService = {
     });
 
     const updated = [...current, created];
-    this.saveAccountsForCompany(companyId, updated);
+    this.saveAccountsForCompany(target, updated);
     return created;
   },
 
@@ -762,11 +1001,14 @@ export const chartOfAccountsService = {
   },
 
   /**
-   * Find account by code
+   * Find account by code (resolving legacy 4/5-digit aliases if exact match not found)
    */
-  getAccountByCode(companyId: CompanyId, code: string): AccountItem | undefined {
+  getAccountByCode(companyId: CompanyId | string, code: string, accountName = ''): AccountItem | undefined {
     const accounts = this.getAccountsByCompany(companyId);
-    return accounts.find((a) => a.code === code);
+    const exact = accounts.find((a) => a.code === code);
+    if (exact) return exact;
+    const resolved = resolveLegacyGlAccountCode(code, accountName);
+    return accounts.find((a) => a.code === resolved);
   },
 
   /**
@@ -774,50 +1016,43 @@ export const chartOfAccountsService = {
    * and recalculate all parent hierarchy rollups.
    */
   applyJournalLinesToAccounts(
-    companyId: CompanyId,
-    lines: Array<{ accountCode: string; debit: number; credit: number }>,
+    companyId: CompanyId | string,
+    lines: Array<{ accountCode: string; accountName?: string; debit: number; credit: number }>,
     factor: 1 | -1 = 1
   ): AccountItem[] {
-    const current = this.getAccountsByCompany(companyId);
-    const legacyCodeMap: Record<string, string> = {
-      '11010': '110101',
-      '11020': '110201',
-      '11030': '110301',
-      '11040': '110401',
-      '21010': '210101',
-      '21020': '210201',
-      '21050': '210501',
-      '41100': '410101',
-      '41200': '410201',
-      '41300': '410301',
-      '51100': '510101',
-      '52100': '530101',
-    };
+    const norm = normalizeAccountingCompanyId(companyId);
+    const targetCompany = norm === 'all' ? 'SAF' : norm;
+    const current = this.getAccountsByCompany(targetCompany);
 
     for (const line of lines) {
       const rawCode = String(line.accountCode || '').trim();
-      const mappedCode = legacyCodeMap[rawCode] || rawCode;
-
-      // Locate matching leaf account (exact code, or first leaf child under prefix)
-      let targetLeaf = current.find((a) => !a.isHeader && a.code === mappedCode);
-      if (!targetLeaf) {
-        targetLeaf = current.find((a) => !a.isHeader && a.code.startsWith(mappedCode));
-      }
+      const targetLeaf = findTargetLeafAccount(current, rawCode, line.accountName, true);
       if (!targetLeaf) continue;
 
-      const d = (Number(line.debit) || 0) * factor;
-      const c = (Number(line.credit) || 0) * factor;
+      const d = roundCoa2((Number(line.debit) || 0) * factor);
+      const c = roundCoa2((Number(line.credit) || 0) * factor);
 
-      targetLeaf.currentDebit = Math.max(0, Math.round(((Number(targetLeaf.currentDebit) || 0) + d) * 100) / 100);
-      targetLeaf.currentCredit = Math.max(0, Math.round(((Number(targetLeaf.currentCredit) || 0) + c) * 100) / 100);
+      let nextDebit = roundCoa2((Number(targetLeaf.currentDebit) || 0) + d);
+      let nextCredit = roundCoa2((Number(targetLeaf.currentCredit) || 0) + c);
+      if (nextDebit < 0) {
+        nextCredit = roundCoa2(nextCredit + Math.abs(nextDebit));
+        nextDebit = 0;
+      }
+      if (nextCredit < 0) {
+        nextDebit = roundCoa2(nextDebit + Math.abs(nextCredit));
+        nextCredit = 0;
+      }
+
+      targetLeaf.currentDebit = Math.max(0, nextDebit);
+      targetLeaf.currentCredit = Math.max(0, nextCredit);
 
       const op = Number(targetLeaf.openingBalance) || 0;
       targetLeaf.balance =
         targetLeaf.nature === 'مدين'
-          ? Math.round((op + targetLeaf.currentDebit - targetLeaf.currentCredit) * 100) / 100
-          : Math.round((op + targetLeaf.currentCredit - targetLeaf.currentDebit) * 100) / 100;
+          ? roundCoa2(op + targetLeaf.currentDebit - targetLeaf.currentCredit)
+          : roundCoa2(op + targetLeaf.currentCredit - targetLeaf.currentDebit);
     }
 
-    return this.saveAccountsForCompany(companyId, current);
+    return this.saveAccountsForCompany(targetCompany, current);
   },
 };

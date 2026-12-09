@@ -695,13 +695,13 @@ class EnterpriseErrorMonitorService {
 
     return {
       healthScore,
-      uptimePercent: open === 0 ? '99.99%' : '99.94%',
+      uptimePercent: open === 0 ? '100%' : `${healthScore}%`,
       totalIncidents: total,
       openIncidents: open,
       autoHealedCount: autoHealed,
       resolvedCount: resolved,
       criticalCount: critical,
-      avgRecoveryMs: 42,
+      avgRecoveryMs: 0,
       lastScanAt: formatNowTimestamp(),
       checks,
     };

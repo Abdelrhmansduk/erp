@@ -16,11 +16,14 @@ import {
   MessageCircle,
   Mail,
   RefreshCw,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useAppStore, AppNotification } from '../../stores/appStore';
 import { notificationPopupEngine } from '../../services/notificationPopupEngine';
 import { shareViaWhatsApp, shareViaEmail } from '../../services/quickShareService';
 import { runStartupGlobalSmartAlertsScan } from '../../services/hrSmartAlertsEngine';
+import { runLiveOperationsSmartRadar } from '../../services/operationsSmartAlertsRadar';
+import { AlertsSoundControlModal } from './AlertsSoundControlModal';
 
 interface NotificationDropdownProps {
   isOpen: boolean;
@@ -51,6 +54,19 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   );
   const [category, setCategory] = useState<NotifCategory>('all');
   const [isScanningRadar, setIsScanningRadar] = useState(false);
+  const [showSoundControlModal, setShowSoundControlModal] = useState(false);
+
+  const handleVoiceBriefing = async () => {
+    setIsScanningRadar(true);
+    try {
+      await runLiveOperationsSmartRadar({
+        speakBriefing: true,
+        playChime: true,
+      });
+    } finally {
+      setIsScanningRadar(false);
+    }
+  };
 
   const handleRefreshRadar = async () => {
     setIsScanningRadar(true);
@@ -318,6 +334,15 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
 
             <button
               type="button"
+              onClick={() => setShowSoundControlModal(true)}
+              className="p-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border border-[#e0e0e0] transition-colors cursor-pointer"
+              title="إعدادات الهوية الصوتية وعتبات رادار الإيواء والمهل"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#141414]" />
+            </button>
+
+            <button
+              type="button"
               onClick={onClose}
               className="p-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] transition-colors cursor-pointer"
               title="إغلاق"
@@ -507,6 +532,16 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
             <span>مسح السجل</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => void handleVoiceBriefing()}
+            disabled={isScanningRadar}
+            className="px-2.5 py-1 rounded-full bg-[#141414] text-[#ffffff] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <Volume2 className="w-3 h-3" />
+            <span>الموجز الصوتي</span>
+          </button>
+
           {unreadCount > 0 ? (
             <button
               type="button"
@@ -523,6 +558,11 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
           )}
         </div>
       </div>
+
+      <AlertsSoundControlModal
+        isOpen={showSoundControlModal}
+        onClose={() => setShowSoundControlModal(false)}
+      />
     </>
   );
 };

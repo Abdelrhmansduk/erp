@@ -161,8 +161,8 @@ export const AppearanceDisplayCustomizer: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div className="p-3.5 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] flex items-center justify-between">
             <div>
-              <div className="text-[11px] text-[#707070] font-semibold">إجمالي التدفق النقدي</div>
-              <div className="text-base font-bold text-[#141414] mt-0.5">148,500 ⃁</div>
+              <div className="text-[11px] text-[#707070] font-semibold">مؤشر العرض الفوري</div>
+              <div className="text-base font-bold text-[#141414] mt-0.5">0.00 ⃁</div>
             </div>
             <span
               className="w-9 h-9 rounded-xl flex items-center justify-center text-white"

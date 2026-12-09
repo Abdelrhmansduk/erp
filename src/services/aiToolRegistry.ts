@@ -47,7 +47,7 @@ export interface AiToolDefinition {
  */
 export const AI_TOOL_REGISTRY: AiToolDefinition[] = [
   // ═══════════════════════════════════════════════════════════
-  //  1. FINANCE & SMACC ACCOUNTING DEPARTMENT (قسم المحاسبة وسماك)
+  //  1. FINANCE & UNIFIED ACCOUNTING DEPARTMENT (قسم النظام المالي والمحاسبي الموحد)
   // ═══════════════════════════════════════════════════════════
   {
     id: 'create_invoice',
@@ -684,10 +684,44 @@ AI_TOOL_REGISTRY.push(
   }
 );
 
+const KAS_EXCLUSIVE_TOOL_IDS = new Set([
+  'update_tender_status',
+  'generate_boq_pricing',
+  'search_etmad_tenders',
+]);
+
+const RECRUITMENT_GROUP_ONLY_TOOL_IDS = new Set([
+  'create_recruitment_contract',
+  'check_contract_status',
+  'schedule_musaned_reminder',
+  'create_rent_contract',
+  'create_candidate_cv',
+  'get_followup_sla_radar',
+  'get_external_agency_scorecard',
+  'dispatch_agency_sla_followup',
+  'register_shelter_inmate',
+  'get_shelter_occupancy',
+  'get_shelter_daily_status',
+  'calculate_sponsorship_transfer',
+  'check_inmate_medical_status',
+]);
+
+for (const toolDef of AI_TOOL_REGISTRY) {
+  if (KAS_EXCLUSIVE_TOOL_IDS.has(toolDef.id)) {
+    toolDef.companyScope = ['KAS'];
+  } else if (RECRUITMENT_GROUP_ONLY_TOOL_IDS.has(toolDef.id)) {
+    toolDef.companyScope = ['SAF', 'YAQ', 'TOP', 'DAR'];
+  }
+}
+
 export function getToolsForCompany(companyId: string): AiToolDefinition[] {
-  const cid = companyId.toUpperCase();
+  const cid = (companyId || 'SAF').toUpperCase();
   return AI_TOOL_REGISTRY.filter(
-    (tool) => tool.companyScope.length === 0 || cid === 'ALL' || tool.companyScope.includes(cid)
+    (tool) =>
+      tool.companyScope.length === 0 ||
+      (tool.companyScope.length === 1 && tool.companyScope[0] === 'KAS'
+        ? cid === 'KAS'
+        : cid === 'ALL' || tool.companyScope.includes(cid))
   );
 }
 
@@ -724,7 +758,16 @@ export function buildToolDescriptionsForLLM(companyId: string, departmentId?: st
       .map(
         (p) =>
           `    - ${p.name} (${p.type}${p.required ? ', مطلوب' : ', اختياري'}): ${p.description}${
-            p.enumValues ? ` [القيم: ${p.enumValues.join(' | ')}]` : ''
+            p.enumValues
+              ? ` [القيم: ${(tool.id === 'navigate_to_page'
+                  ? p.enumValues.filter((v) =>
+                      (companyId || 'SAF').toUpperCase() === 'KAS'
+                        ? !['musaned-escrow', 'recruitment-contracts', 'rent-contracts', 'cvs', 'shelter'].includes(v)
+                        : !['kas-suite', 'tenders-boq'].includes(v)
+                    )
+                  : p.enumValues
+                ).join(' | ')}]`
+              : ''
           }`
       )
       .join('\n');

@@ -85,10 +85,10 @@ function convertCareerAppToCandidate(app: CareerApplicationRecord): ExtendedCand
     targetCompanyId: (app.company_id || 'masi') as Candidate['targetCompanyId'],
     targetBranch: 'المقر الرئيسي - الرياض',
     stage: mapCareerStageToCandidateStage(app.stage),
-    aiScore: app.ai_match_score || 90,
-    experienceYears: app.years_experience || 3,
-    education: app.skills_summary || 'بكالوريوس تخصصي معتمد',
-    expectedSalary: app.expected_salary_sar || 10000,
+    aiScore: app.ai_match_score || 0,
+    experienceYears: app.years_experience || 0,
+    education: app.skills_summary || '',
+    expectedSalary: app.expected_salary_sar || 0,
     source: 'معرض توظيف',
     externalOfficeName: 'بوابة التوظيف والاستقطاب الداخلي',
     appliedDate: (app.applied_at || new Date().toISOString()).slice(0, 10),
@@ -106,8 +106,8 @@ export const EnterpriseATSPipelinePage: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<CandidateCategoryFilter>('كافة المرشحين');
   const [activeCandidate, setActiveCandidate] = useState<ExtendedCandidate | null>(null);
   const [showInterviewModal, setShowInterviewModal] = useState(false);
-  const [interviewDate, setInterviewDate] = useState('2026-08-20T10:00');
-  const [interviewerName, setInterviewerName] = useState('عبدالعزيز التميمي');
+  const [interviewDate, setInterviewDate] = useState('');
+  const [interviewerName, setInterviewerName] = useState('');
   const [processingCandidateId, setProcessingCandidateId] = useState<string | null>(null);
 
   // New Requisition / Candidate Modal
@@ -118,9 +118,9 @@ export const EnterpriseATSPipelinePage: React.FC = () => {
     nationality: 'سعودي',
     appliedPosition: 'أخصائي عمليات وموارد بشرية',
     targetBranch: 'الفرع الرئيسي - الرياض',
-    expectedSalary: 9500,
-    education: 'بكالوريوس إدارة أعمال / موارد بشرية',
-    experienceYears: 3,
+    expectedSalary: 0,
+    education: '',
+    experienceYears: 0,
     sourceType: 'موقع الشركة' as Candidate['source'],
   });
 
@@ -216,9 +216,9 @@ export const EnterpriseATSPipelinePage: React.FC = () => {
           branch: candidate.targetBranch || 'المقر الرئيسي - الرياض',
           nationality: candidate.nationality || 'سعودي',
           national_id: generatedNationalId,
-          phone: candidate.phone || '0500000000',
+          phone: candidate.phone || '',
           email: corporateEmail,
-          salary: Number(candidate.expectedSalary) || 6500,
+          salary: Number(candidate.expectedSalary) || 0,
           hire_date: todayIso,
           probation_days: 90,
           status: 'تحت التجربة',
@@ -240,10 +240,10 @@ export const EnterpriseATSPipelinePage: React.FC = () => {
         department: String(unifiedProfile.department || 'الموارد البشرية والتشغيل'),
         branch: candidate.targetBranch || 'المقر الرئيسي - الرياض',
         hireDate: todayIso,
-        salary: Number(candidate.expectedSalary) || 6500,
+        salary: Number(candidate.expectedSalary) || 0,
         phone: candidate.phone,
         email: corporateEmail,
-        buddyName: interviewerName || 'عبدالعزيز التميمي',
+        buddyName: interviewerName || '',
         autoBroadcastToScreens: true,
         autoSendWelcomeEmail: true,
         initiatedBy: 'مسار التوظيف والفرز الذكي (ATS)',
@@ -264,9 +264,9 @@ export const EnterpriseATSPipelinePage: React.FC = () => {
         hire_date: todayIso,
         probation_days: 90,
         probation_end_date: probationEndIso,
-        day_30_score: 90,
-        day_60_score: 92,
-        day_90_score: 94,
+        day_30_score: 0,
+        day_60_score: 0,
+        day_90_score: 0,
         overall_status: 'تحت التقييم (90 يوماً - المادة 53)',
         mentor_name: interviewerName || 'عبدالعزيز التميمي',
         welcome_broadcast_id: onboardingResult.broadcast.id,
@@ -465,7 +465,9 @@ export const EnterpriseATSPipelinePage: React.FC = () => {
             className="display-sm"
             style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}
           >
-            93.4%
+            {candidates.length > 0
+              ? `${(candidates.reduce((sum, c) => sum + (Number(c.aiScore) || 0), 0) / candidates.length).toFixed(1)}%`
+              : '0%'}
           </div>
           <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>
             مطابقة المعايير والمهارات

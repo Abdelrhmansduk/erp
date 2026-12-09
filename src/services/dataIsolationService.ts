@@ -4,7 +4,7 @@
  * Enforces Zero Cross-Tenant Leakage across Database, Cache, Storage, Queries, and Exports.
  */
 
-import { supabase } from './supabaseClient';
+import { supabase, isDummySupabase, isSupabaseCircuitOpen, hasActiveSupabaseAuthSession } from './supabaseClient';
 import { iamPolicyEngine } from './iamPolicyEngine';
 
 export interface ScopedQueryContext {
@@ -118,14 +118,31 @@ class DataIsolationService {
       pageSize?: number;
     } = {}
   ): Promise<{ data: any[]; count: number }> {
+    const scopeCode = String(context.companyCode || context.companyId || '').trim().toUpperCase();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      String(context.companyId || '')
+    );
+    if (scopeCode !== 'KAS' && !isUuid) {
+      await this.validateCrossTenantAccess(context, 'KAS', 'kas_monafasat_master');
+      return { data: [], count: 0 };
+    }
+    if (isDummySupabase || isSupabaseCircuitOpen() || !hasActiveSupabaseAuthSession()) {
+      return { data: [], count: 0 };
+    }
     const { searchQuery, status, page = 1, pageSize = 25 } = options;
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
 
     let query = supabase
       .from('kas_monafasat_master')
-      .select('*', { count: 'exact' })
-      .eq('company_id', context.companyId);
+      .select('*', { count: 'exact' });
+
+    if (
+      context.companyId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(context.companyId)
+    ) {
+      query = query.eq('company_id', context.companyId);
+    }
 
     if (status && status !== 'all') {
       query = query.eq('status', status);
@@ -133,7 +150,7 @@ class DataIsolationService {
 
     if (searchQuery && searchQuery.trim()) {
       const q = `%${searchQuery.trim()}%`;
-      query = query.or(`tender_name.ilike.${q},tender_number.ilike.${q},government_entity.ilike.${q}`);
+      query = query.or(`tender_name.ilike.${q},reference_number.ilike.${q},government_entity.ilike.${q}`);
     }
 
     query = query.order('created_at', { ascending: false }).range(from, to);
@@ -151,11 +168,27 @@ class DataIsolationService {
    * Scoped Query for Tenders
    */
   public async getScopedTenders(context: ScopedQueryContext): Promise<any[]> {
-    const { data, error } = await supabase
+    const scopeCode = String(context.companyCode || context.companyId || '').trim().toUpperCase();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      String(context.companyId || '')
+    );
+    if (scopeCode !== 'KAS' && !isUuid) {
+      await this.validateCrossTenantAccess(context, 'KAS', 'kas_tenders');
+      return [];
+    }
+    if (isDummySupabase || isSupabaseCircuitOpen() || !hasActiveSupabaseAuthSession()) {
+      return [];
+    }
+    let query = supabase
       .from('kas_tenders')
-      .select('*')
-      .eq('company_id', context.companyId)
-      .order('created_at', { ascending: false });
+      .select('*');
+    if (
+      context.companyId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(context.companyId)
+    ) {
+      query = query.eq('company_id', context.companyId);
+    }
+    const { data, error } = await query.order('created_at', { ascending: false });
 
     if (error) throw error;
     return data || [];
@@ -169,6 +202,9 @@ class DataIsolationService {
    * Retrieves shared, read-only reference data (Countries, Currencies, Standard Job Titles).
    */
   public async getSharedMasterReference(category?: string): Promise<SharedMasterReference[]> {
+    if (isDummySupabase || isSupabaseCircuitOpen() || !hasActiveSupabaseAuthSession()) {
+      return [];
+    }
     try {
       let query = supabase
         .from('shared_master_reference')

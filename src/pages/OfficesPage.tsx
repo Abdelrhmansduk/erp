@@ -30,6 +30,7 @@ import {
   type MusanedFollowupTransaction,
 } from '../services/externalAgencyMasterService';
 import { SAUDI_RIYAL_SYMBOL } from '../utils/saudiRiyal';
+import { SmartMusanedContractExtractorModal } from '../components/musaned/SmartMusanedContractExtractorModal';
 
 export interface ForeignOffice {
   id: string;
@@ -56,6 +57,7 @@ export const OfficesPage: React.FC = () => {
   const [countryFilter, setCountryFilter] = useState<string>('الكل');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddModal, setShowAddModal] = useState(() => storeActiveTab === 'add-office');
+  const [showContractExtractorModal, setShowContractExtractorModal] = useState(false);
   const [selectedOfficeStatement, setSelectedOfficeStatement] = useState<ForeignOffice | null>(null);
   const [selectedOfficeCredentials, setSelectedOfficeCredentials] = useState<ForeignOffice | null>(null);
   const [viewMode, setViewMode] = useState<'cards' | 'table'>(() =>
@@ -301,7 +303,22 @@ export const OfficesPage: React.FC = () => {
     }
   };
 
-  const countries = ['الكل', 'الفلبين', 'إثيوبيا', 'أوغندا', 'سيريلانكا', 'كينيا'];
+  const countries = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          'الكل',
+          'الفلبين',
+          'إثيوبيا',
+          'أوغندا',
+          'سيريلانكا',
+          'كينيا',
+          'السودان',
+          ...offices.map((o) => o.nationality).filter(Boolean),
+        ])
+      ),
+    [offices]
+  );
 
   const filteredOffices = useMemo(() => {
     return offices.filter(o => {
@@ -356,6 +373,16 @@ export const OfficesPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowContractExtractorModal(true)}
+              className="button-white-pill text-xs font-bold flex items-center gap-2 hover:border-[#141414]"
+              style={{ minHeight: '38px', padding: '8px 18px', backgroundColor: '#ffffff', color: '#141414', fontWeight: '700' }}
+            >
+              <FileSignature className="w-4 h-4 text-[#141414]" />
+              <span>استخلاص وتوزيع عقد مساند (PDF)</span>
+            </button>
+
             <button
               onClick={() => setShowAddModal(true)}
               className="button-white-pill text-xs font-bold flex items-center gap-2  hover:border-[#141414]"
@@ -1104,6 +1131,13 @@ export const OfficesPage: React.FC = () => {
           </div>
         </div>
       )}
+      <SmartMusanedContractExtractorModal
+        isOpen={showContractExtractorModal}
+        onClose={() => setShowContractExtractorModal(false)}
+        onSynced={() => {
+          void loadMergedOfficesAndLedgers();
+        }}
+      />
     </div>
   );
 };

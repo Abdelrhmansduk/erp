@@ -50,3 +50,7 @@ mobile_app/*.apk
 
 # OneDrive conflict copies
 *-DESKTOP-*
+
+# Graphify local knowledge graph outputs
+graphify-out/
+

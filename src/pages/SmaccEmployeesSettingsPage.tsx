@@ -531,7 +531,7 @@ export const SmaccEmployeesSettingsPage: React.FC = () => {
               <ExportDropdown
                 sectionKey="employees"
                 data={filteredEmployees}
-                customTitle="سجل الموظفين والرواتب المعتمد - سماك"
+                customTitle="سجل الموظفين والرواتب المعتمد - النظام المالي والمحاسبي الموحد"
                 variant="outline-light"
                 buttonLabel="تصدير الموظفين (12 صيغة)"
               />
@@ -654,7 +654,7 @@ export const SmaccEmployeesSettingsPage: React.FC = () => {
                                   recipientEmail: emp.email,
                                   referenceNumber: emp.id,
                                   entityOrRecord: emp,
-                                  moduleName: 'إدارة الموظفين والرواتب (سماك)',
+                                  moduleName: 'إدارة الموظفين والرواتب (النظام المالي والمحاسبي الموحد)',
                                   summaryLines: [
                                     { label: 'المسمى الوظيفي', value: emp.jobTitle },
                                     { label: 'القسم', value: emp.department },
@@ -1258,7 +1258,7 @@ export const SmaccEmployeesSettingsPage: React.FC = () => {
                   onClick={async () => {
                     const empName = targetEmp?.name || 'موظف';
                     const compId = (targetEmp?.company_id || 'SAF') as any;
-                    const refNo = `SMACC-EOSB-${Date.now().toString().slice(-4)}`;
+                    const refNo = `KAS-EOSB-${Date.now().toString().slice(-4)}`;
                     const entryRes = journalEngine.autoPostOperationalTransaction({
                       companyId: compId,
                       transactionType: 'EOSB_SETTLEMENT',
@@ -1266,7 +1266,7 @@ export const SmaccEmployeesSettingsPage: React.FC = () => {
                       partyName: empName,
                       amount: Math.max(0, liveSettlement.netPayable),
                       description: `صرف مخالصة نهاية الخدمة للموظف (${empName}) — ${liveSettlement.eosbLegalReferenceAr}`,
-                      createdBy: 'إدارة الموظفين والرواتب (سماك)',
+                      createdBy: 'إدارة الموظفين والرواتب (النظام المالي والمحاسبي الموحد)',
                     });
                     await realErpDataStore.addRecord('hr_offboarding_clearances', {
                       id: refNo,

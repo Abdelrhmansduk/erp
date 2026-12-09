@@ -22,7 +22,7 @@ function loadLocalEnv() {
   for (const file of ['.env', '.env.local']) {
     const full = path.join(ROOT, file);
     if (!fs.existsSync(full)) continue;
-    const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+    const lines = fs.readFileSync(full, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/);
     for (const line of lines) {
       const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
       if (m) {
@@ -92,7 +92,11 @@ async function cfJson(endpoint, options = {}) {
   if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  const resp = await fetch(url, { ...options, headers });
+  const resp = await fetch(url, {
+    ...options,
+    headers,
+    signal: options.signal || AbortSignal.timeout(45000),
+  });
   const data = await resp.json().catch(() => ({ success: false, errors: [{ message: `HTTP ${resp.status}` }] }));
   if (!resp.ok || !data.success) {
     const errMsg = (data.errors || []).map((e) => `${e.code || ''}: ${e.message}`).join('; ') || `HTTP ${resp.status}`;
@@ -107,6 +111,7 @@ const TENANT_DEFINITIONS = [
   { slug: 'top', code: 'TOP', nameAr: 'شركة توباز للاستقدام والخدمات العمالية', domain: 'top.kas-erp.com' },
   { slug: 'kas', code: 'KAS', nameAr: 'شركة كاس للتجارة والمنافسات والأميال', domain: 'trade.kas-erp.com' },
   { slug: 'dar', code: 'DAR', nameAr: 'مراكز دار الرواد للإيواء والتسكين', domain: 'dar.kas-erp.com' },
+  { slug: 'ewaa', code: 'EWAA', nameAr: 'منظومة الإيواء والتسكين ونقل الخدمات المستقلة (Ewaa)', domain: 'ewaa.kas-erp.com' },
   { slug: 'external-agencies', code: 'AGENTS', nameAr: 'بوابة الوكلاء والمكاتب الخارجية المعزولة', domain: 'agents.kas-erp.com' },
 ];
 
@@ -165,11 +170,12 @@ function buildAssetsManifest(dir) {
         if (entry.name === '_headers' || entry.name === '_redirects' || entry.name === '.DS_Store') {
           continue;
         }
-        const buf = fs.readFileSync(fullPath);
-        if (buf.length > MAX_ASSET_BYTES) {
-          console.warn(`  ⚠️ Skipping >25MiB file from edge static bundle: /${relPath} (${buf.length} bytes)`);
+        const st = fs.statSync(fullPath);
+        if (st.size > MAX_ASSET_BYTES) {
+          console.warn(`  ⚠️ Skipping >25MiB file from edge static bundle: /${relPath} (${st.size} bytes)`);
           continue;
         }
+        const buf = fs.readFileSync(fullPath);
         const ext = path.extname(entry.name).slice(1);
         const b64 = buf.toString('base64');
         const hash = crypto
@@ -251,18 +257,26 @@ async function deployMainEdgeWorker(assetsJwt) {
   console.log(`\n⚡ [3/5] Deploying Main Edge Worker "${SCRIPT_NAME}" with D1 + KV + Assets + Dispatch Namespace...`);
   let workerSource = fs.readFileSync(WORKER_SCRIPT_PATH, 'utf8');
 
-  // Inline the runtime-agnostic Supabase Session Bridge + issued-password digest table
+  // Inline the runtime-agnostic Supabase Session Bridge + issued-password digest table + employee tenant metadata
   const bridgePath = path.join(ROOT, 'scripts', 'lib', 'kasSessionBridge.mjs');
   const hashesPath = path.join(ROOT, 'src', 'config', 'kasEmployeePasswordHashes.ts');
+  const allowedEmailsPath = path.join(ROOT, 'src', 'config', 'kasAllowedEmails.ts');
   if (workerSource.includes('/*__KAS_SESSION_BRIDGE__*/') && fs.existsSync(bridgePath) && fs.existsSync(hashesPath)) {
-    const { extractKasEmployeeHashes } = await import(pathToFileURL(bridgePath).href);
+    const { extractKasEmployeeHashes, extractKasEmployeeMetadata } = await import(
+      pathToFileURL(bridgePath).href
+    );
     const hashes = extractKasEmployeeHashes(fs.readFileSync(hashesPath, 'utf8'));
+    const empMeta = fs.existsSync(allowedEmailsPath)
+      ? extractKasEmployeeMetadata(fs.readFileSync(allowedEmailsPath, 'utf8'))
+      : {};
     const bridgeSource = fs.readFileSync(bridgePath, 'utf8').replace(/^export\s+/gm, '');
     workerSource = workerSource.replace(
       '/*__KAS_SESSION_BRIDGE__*/',
-      `${bridgeSource}\nconst KAS_EMPLOYEE_PASSWORD_HASHES = Object.freeze(${JSON.stringify(hashes)});\n`
+      `${bridgeSource}\nconst KAS_EMPLOYEE_PASSWORD_HASHES = Object.freeze(${JSON.stringify(hashes)});\nconst KAS_EMPLOYEE_METADATA = Object.freeze(${JSON.stringify(empMeta)});\n`
     );
-    console.log(`  🔐 Session bridge inlined (${Object.keys(hashes).length} employee digests)`);
+    console.log(
+      `  🔐 Session bridge inlined (${Object.keys(hashes).length} employee digests, ${Object.keys(empMeta).length} tenant scopes)`
+    );
   }
 
   // Inline the Marketing Group Websites Gateway (OpenAnalytics + OpenSEO + Lead Webhook)
@@ -280,6 +294,14 @@ async function deployMainEdgeWorker(assetsJwt) {
     workerSource = workerSource.replace('/*__KAS_WEBAUTHN_GATEWAY__*/', `${webAuthnSrc}\n`);
     console.log('  🔐 Server-Side WebAuthn & Activation OTP Gateway inlined (/api/webauthn/*, /api/auth/activation-otp)');
   }
+
+  // Inline the Recruitment AI Voice (Unifonic SIP/Voice) & WhatsApp Cloud API Gateway
+  const voiceGatewayPath = path.join(ROOT, 'scripts', 'lib', 'recruitmentVoiceGateway.mjs');
+  if (workerSource.includes('/*__KAS_VOICE_AGENT_GATEWAY__*/') && fs.existsSync(voiceGatewayPath)) {
+    const voiceGatewaySrc = fs.readFileSync(voiceGatewayPath, 'utf8').replace(/^export\s+/gm, '');
+    workerSource = workerSource.replace('/*__KAS_VOICE_AGENT_GATEWAY__*/', `${voiceGatewaySrc}\n`);
+    console.log('  📞 Recruitment AI Voice (Unifonic) & WhatsApp Gateway inlined (/api/voice-agent/*)');
+  }
   const metadata = {
     main_module: 'edge-worker.mjs',
     compatibility_date: '2026-11-01',
@@ -288,7 +310,7 @@ async function deployMainEdgeWorker(assetsJwt) {
       config: {
         html_handling: 'auto-trailing-slash',
         not_found_handling: 'single-page-application',
-        run_worker_first: ['/api/*', '/iclock/*', '/functions/*'],
+        run_worker_first: ['/*', '!/assets/*', '!/audio/*', '!/logos/*'],
       },
     },
     bindings: [
@@ -324,12 +346,37 @@ async function deployMainEdgeWorker(assetsJwt) {
   console.log(`  ✅ Live on Preview Edge: https://${SCRIPT_NAME}.kas-erp.workers.dev`);
 }
 
+function ensureFieldMasterKeyInLocalEnv() {
+  const existing = process.env.ERP_FIELD_MASTER_KEY || localEnv.ERP_FIELD_MASTER_KEY;
+  if (existing && existing.length >= 32) {
+    return existing;
+  }
+  const generatedHex = crypto.randomBytes(32).toString('hex');
+  localEnv.ERP_FIELD_MASTER_KEY = generatedHex;
+  const envLocalPath = path.join(ROOT, '.env.local');
+  if (fs.existsSync(envLocalPath)) {
+    const raw = fs.readFileSync(envLocalPath, 'utf8');
+    if (!/^ERP_FIELD_MASTER_KEY=/m.test(raw)) {
+      const prefix = raw.endsWith('\n') ? '' : '\n';
+      fs.appendFileSync(envLocalPath, `${prefix}ERP_FIELD_MASTER_KEY=${generatedHex}\n`, 'utf8');
+      console.log('  🔑 Generated 256-bit CSPRNG ERP_FIELD_MASTER_KEY in .env.local (redacted)');
+    }
+  }
+  return generatedHex;
+}
+
 async function syncEncryptedSecrets() {
-  console.log(`\n🔐 [4/5] Syncing Encrypted Runtime Secrets to Edge Worker "${SCRIPT_NAME}"...`);
+  console.log(`\n🔐 [4/6] Syncing Encrypted Runtime Secrets to Edge Worker "${SCRIPT_NAME}"...`);
   const pick = (name) => process.env[name] || localEnv[name];
+  const fieldMasterKey = ensureFieldMasterKeyInLocalEnv();
   const secretCandidates = {
+    ERP_FIELD_MASTER_KEY: fieldMasterKey,
     SUPABASE_URL: localEnv.SUPABASE_URL || localEnv.VITE_SUPABASE_URL,
+    VITE_SUPABASE_URL: localEnv.VITE_SUPABASE_URL || localEnv.SUPABASE_URL,
+    VITE_SUPABASE_ANON_KEY: localEnv.VITE_SUPABASE_ANON_KEY || localEnv.SUPABASE_PUBLISHABLE_KEY,
+    SUPABASE_ANON_KEY: localEnv.VITE_SUPABASE_ANON_KEY || localEnv.SUPABASE_PUBLISHABLE_KEY,
     SUPABASE_SERVICE_ROLE_KEY: localEnv.SUPABASE_SERVICE_ROLE_KEY || localEnv.SUPABASE_SECRET_KEY,
+    VITE_FIREBASE_PROJECT_ID: localEnv.VITE_FIREBASE_PROJECT_ID || 'kassr-platform-sa-e3e4a',
     RESEND_API_KEY: localEnv.RESEND_API_KEY,
     RESEND_FROM_EMAIL: localEnv.RESEND_FROM_EMAIL || 'HR@kas-erp.com',
     TURNSTILE_SECRET_KEY: pick('TURNSTILE_SECRET_KEY') || pick('CLOUDFLARE_TURNSTILE_SECRET_KEY'),
@@ -339,6 +386,21 @@ async function syncEncryptedSecrets() {
     ELEVENLABS_VOICE_NOURA: pick('ELEVENLABS_VOICE_NOURA'),
     TTS_DAILY_CHAR_CAP: pick('TTS_DAILY_CHAR_CAP'),
     AI_CHAT_DAILY_REQUEST_CAP: pick('AI_CHAT_DAILY_REQUEST_CAP'),
+    // Phase 2 Recruitment AI Voice (Unifonic Saudi SIP/Voice) & Meta WhatsApp Cloud API
+    UNIFONIC_APP_SID: pick('UNIFONIC_APP_SID'),
+    UNIFONIC_VOICE_SECRET: pick('UNIFONIC_VOICE_SECRET'),
+    UNIFONIC_CALLER_ID_SAF: pick('UNIFONIC_CALLER_ID_SAF'),
+    UNIFONIC_CALLER_ID_TOP: pick('UNIFONIC_CALLER_ID_TOP'),
+    UNIFONIC_CALLER_ID_YAQ: pick('UNIFONIC_CALLER_ID_YAQ'),
+    UNIFONIC_CALLER_ID_DAR: pick('UNIFONIC_CALLER_ID_DAR'),
+    UNIFONIC_TRANSFER_SAF: pick('UNIFONIC_TRANSFER_SAF'),
+    UNIFONIC_TRANSFER_TOP: pick('UNIFONIC_TRANSFER_TOP'),
+    UNIFONIC_TRANSFER_YAQ: pick('UNIFONIC_TRANSFER_YAQ'),
+    UNIFONIC_TRANSFER_DAR: pick('UNIFONIC_TRANSFER_DAR'),
+    WHATSAPP_CLOUD_ACCESS_TOKEN: pick('WHATSAPP_CLOUD_ACCESS_TOKEN'),
+    WHATSAPP_PHONE_NUMBER_ID: pick('WHATSAPP_PHONE_NUMBER_ID'),
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN: pick('WHATSAPP_WEBHOOK_VERIFY_TOKEN'),
+    WHATSAPP_APP_SECRET: pick('WHATSAPP_APP_SECRET'),
   };
 
   for (const [name, text] of Object.entries(secretCandidates)) {
@@ -369,8 +431,10 @@ async function attachCustomDomains() {
     'top.kas-erp.com',
     'trade.kas-erp.com',
     'dar.kas-erp.com',
+    'ewaa.kas-erp.com',
+    'housing.kas-erp.com',
   ];
-  console.log(`\n🌐 [5/5] Attaching ${hostnames.length} Custom Domains on Zone kas-erp.com...`);
+  console.log(`\n🌐 [5/6] Attaching ${hostnames.length} Custom Domains on Zone kas-erp.com...`);
   for (const hostname of hostnames) {
     try {
       await cfJson(`/accounts/${ACCOUNT_ID}/workers/domains`, {
@@ -389,6 +453,53 @@ async function attachCustomDomains() {
   }
 }
 
+async function configurePostQuantumAndTlsHardening() {
+  console.log(`\n🛡️ [6/6] Enforcing TLS 1.3 + Post-Quantum Cryptography (X25519MLKEM768) on Zone "${ZONE_ID}"...`);
+
+  try {
+    try {
+      await cfJson(`/zones/${ZONE_ID}/settings/tls_1_3`, {
+        method: 'PATCH',
+        body: JSON.stringify({ value: 'zrt' }),
+      });
+      console.log('  ✅ TLS 1.3 (with 0-RTT + Hybrid Post-Quantum Key Exchange X25519MLKEM768) enabled');
+    } catch {
+      await cfJson(`/zones/${ZONE_ID}/settings/tls_1_3`, {
+        method: 'PATCH',
+        body: JSON.stringify({ value: 'on' }),
+      });
+      console.log('  ✅ TLS 1.3 (with Hybrid Post-Quantum Key Exchange X25519MLKEM768) enabled');
+    }
+  } catch (err) {
+    console.warn(`  ⚠️ TLS 1.3 setting note: ${err.message}`);
+  }
+
+  for (const [setting, value, label] of [
+    ['min_tls_version', '1.2', 'Minimum TLS Version >= 1.2'],
+    ['always_use_https', 'on', 'Always Use HTTPS Redirect'],
+  ]) {
+    try {
+      await cfJson(`/zones/${ZONE_ID}/settings/${setting}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ value }),
+      });
+      console.log(`  ✅ ${label} enforced`);
+    } catch (err) {
+      console.warn(`  ⚠️ ${label}: ${err.message}`);
+    }
+  }
+
+  try {
+    await cfJson(`/zones/${ZONE_ID}/cache/origin_post_quantum_encryption`, {
+      method: 'PUT',
+      body: JSON.stringify({ value: 'preferred' }),
+    });
+    console.log('  ✅ Origin Post-Quantum Encryption (ML-KEM / Kyber hybrid) set to "preferred"');
+  } catch (err) {
+    console.log(`  ℹ️ Edge Client-to-Cloudflare Post-Quantum X25519MLKEM768 is active automatically on TLS 1.3 (${err.message})`);
+  }
+}
+
 async function main() {
   console.log('================================================================================');
   console.log('🚀 KAS ENTERPRISE ERP — CLOUDFLARE EDGE & WORKERS FOR PLATFORMS DEPLOYER');
@@ -398,6 +509,7 @@ async function main() {
   await deployMainEdgeWorker(assetsJwt);
   await syncEncryptedSecrets();
   await attachCustomDomains();
+  await configurePostQuantumAndTlsHardening();
   console.log('\n🎉 DEPLOYMENT COMPLETE!');
   console.log('  • Primary Domain : https://kas-erp.com');
   console.log('  • Agents Portal  : https://agents.kas-erp.com');

@@ -142,19 +142,27 @@ export const UnifiedCommunicationCenterPage: React.FC = () => {
 
         <div className="card-pistachio-band" style={{ padding: '24px', borderRadius: '16px' }}>
           <span style={{ fontSize: '13px', color: '#141414', fontWeight: 550 }}>المراسلات العاجلة</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>2 خطابات</div>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {correspondenceList.filter(m => String(m.priority || '').includes('عاجل')).length} خطابات
+          </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>إجراء فوري</span>
         </div>
 
         <div className="card-pricing-featured" style={{ padding: '24px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>التوجيهات للمكاتب الدولية</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>18 توجيهاً</div>
-          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>الفلبين، إثيوبيا</span>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {correspondenceList.filter(m => String(m.category || '').includes('استقدام') || String(m.category || '').includes('مكتب')).length} توجيهاً
+          </div>
+          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>مرتبطة بالسجل الرسمي</span>
         </div>
 
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>نسبة الاعتماد والتنفيذ</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>98.5%</div>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {correspondenceList.length > 0
+              ? `${Math.round((correspondenceList.filter(m => String(m.status || '').includes('معتمد')).length / correspondenceList.length) * 100)}%`
+              : '—'}
+          </div>
           <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>حوكمة متكاملة</span>
         </div>
       </div>

@@ -187,6 +187,10 @@ describe('WpsPayrollEngine — Saudi Labor Law & WPS Enterprise Suite', () => {
 
       const invalid = WpsPayrollEngine.validateSaudiIban('AE0380000000123');
       expect(invalid.isValid).toBe(false);
+
+      const badChecksum = WpsPayrollEngine.validateSaudiIban('SA03 8000 0000 6080 1016 7518');
+      expect(badChecksum.checksumValid).toBe(false);
+      expect(badChecksum.isValid).toBe(false);
     });
 
     it('computes Nitaqat band and scans document expiries accurately', () => {
@@ -478,6 +482,41 @@ describe('WpsPayrollEngine — Saudi Labor Law & WPS Enterprise Suite', () => {
       ]);
       expect(profQuotas.find((p) => p.professionGroupAr === 'المهن المحاسبية')?.compliant).toBe(true);
       expect(profQuotas.find((p) => p.professionGroupAr === 'خدمة العملاء')?.compliant).toBe(false);
+    });
+
+    it('guards 0/0 NaN in sick leave, invalid date strings, and includes sickLeaveDeduction in cost-allocated GL bank credit', () => {
+      const zeroSick = WpsPayrollEngine.calculateSickLeavePay(0, 0, 5);
+      expect(Number.isNaN(zeroSick.effectivePayPercent)).toBe(false);
+      expect(zeroSick.effectivePayPercent).toBe(100);
+
+      expect(() =>
+        WpsPayrollEngine.calculateProbationCompliance({ startDate: 'invalid-date', agreedDays: 90 })
+      ).not.toThrow();
+      expect(() =>
+        WpsPayrollEngine.calculateNoticeAndResignationRules({
+          contractType: 'FIXED_TERM',
+          initiatedBy: 'EMPLOYEE',
+          submissionDate: 'invalid-date',
+        })
+      ).not.toThrow();
+
+      const item = WpsPayrollEngine.calculateComprehensivePayrollItem({
+        employeeId: 'EMP-SICK-GL',
+        employeeNumber: '901',
+        nationalIdOrIqama: '1012345678',
+        employeeName: 'موظف إجازة مرضية وسلفة',
+        isSaudi: true,
+        basicSalary: 6000,
+        housingAllowance: 2000,
+        transportAllowance: 1000,
+        advanceInstallment: 1000,
+        previousSickDaysInYear: 28,
+        sickDaysThisMonth: 5, // 225 sick deduction
+      });
+      const gl = WpsPayrollEngine.buildCostAllocatedPayrollGlJournal('2026-11', 'SAF', [item]);
+      expect(gl.isBalanced).toBe(true);
+      const bankLine = gl.lines.find((l) => l.accountCode === '110201');
+      expect(bankLine?.credit).toBe(item.netSalary);
     });
   });
 });

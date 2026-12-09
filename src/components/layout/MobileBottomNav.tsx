@@ -20,6 +20,7 @@ import {
   Sparkles,
   Star,
   X,
+  Fingerprint,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { useCompany } from '../../contexts/CompanyContext';
@@ -283,6 +284,30 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                   <div className="text-xs font-bold">{t('nav.appPlatform', 'منصة التطبيقات')}</div>
                   <div className="text-[10px] text-[#707070]">{t('nav.appPlatformSub', 'كافة وحدات القسم')}</div>
                 </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowQuickSheet(false);
+                  window.dispatchEvent(
+                    new CustomEvent('alsulaim-open-attendance-gate', {
+                      detail: { mode: 'BADGE_VIEW' },
+                    })
+                  );
+                }}
+                className="col-span-2 p-3 min-h-[52px] rounded-[16px] bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] flex items-center justify-between gap-2.5 text-right border border-[#e0e0e0] motion-spring-press cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Fingerprint className="w-4 h-4 text-[#059669] shrink-0" data-colored-icon="true" />
+                  <div>
+                    <div className="text-xs font-bold">بصمة الحضور والانصراف وبطاقة الباركود</div>
+                    <div className="text-[10px] text-[#707070]">عرض الرمز اليومي + IP الجهاز المسجل والمتصفح</div>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[10px] font-bold shrink-0">
+                  فتح البطاقة
+                </span>
               </button>
             </div>
 

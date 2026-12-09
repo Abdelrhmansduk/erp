@@ -122,6 +122,12 @@ describe('Enterprise High-Performance Infrastructure Engine (ISR, Caching, CDN, 
       // Tag invalidation purges tagged entries for that tenant
       const invalidated = multiTierCacheEngine.invalidateByTag('SAF', 'ledger');
       expect(invalidated).toBe(1);
+
+      // Full invalidation clears entries across all tenants cleanly on sign-out
+      multiTierCacheEngine.set({ companyId: 'DAR', namespace: 'housing', key: 'k1', value: 1, nowMs: t0 });
+      multiTierCacheEngine.set({ companyId: 'KAS', namespace: 'tenders', key: 'k2', value: 2, nowMs: t0 });
+      expect(multiTierCacheEngine.invalidateAll()).toBe(2);
+      expect(multiTierCacheEngine.get({ companyId: 'DAR', namespace: 'housing', key: 'k1', nowMs: t0 }).status).toBe('MISS');
     });
   });
 

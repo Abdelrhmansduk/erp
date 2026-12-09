@@ -111,7 +111,11 @@ export function getToolAuditLog(limit = 50): AuditLogEntry[] {
 // ═══════════════════════════════════════════════════════════
 
 function checkPermission(tool: AiToolDefinition, _companyId: string): boolean {
-  if (!tool.isMutating || tool.id === 'navigate_to_page') return true;
+  const normCompanyGate = (_companyId || 'SAF').toUpperCase();
+  if (tool.companyScope.length === 1 && tool.companyScope[0] === 'KAS' && normCompanyGate !== 'KAS') {
+    return false;
+  }
+  if (tool.id === 'navigate_to_page') return true;
 
   const currentUser = authService.getCurrentUser();
   if (!currentUser) return true; // Demo/Public mode fallback
@@ -253,7 +257,7 @@ export function inferToolCallFromArabicPrompt(
     const req: ToolCallRequest = {
       id: 'approve_payment_voucher',
       params: {
-        voucher_number: voucherMatch?.[1]?.trim() || `PV-${companyId.toUpperCase()}-${numbers[0] || '1042'}`,
+        voucher_number: voucherMatch?.[1]?.trim() || '',
         notes: 'تم الاعتماد عبر المرشد الذكي بعد مطابقة الرصيد',
       },
     };
@@ -268,8 +272,8 @@ export function inferToolCallFromArabicPrompt(
       id: 'create_receipt_or_payment_voucher',
       params: {
         voucher_type: isPayment ? 'سند صرف' : 'سند قبض',
-        party_name: partyMatch?.[1]?.trim() || (isPayment ? 'مؤسسة التوريد المعتمد' : 'عميل عقود التشغيل'),
-        amount: firstAmount > 0 ? firstAmount : 8500,
+        party_name: partyMatch?.[1]?.trim() || '',
+        amount: firstAmount > 0 ? firstAmount : 0,
         description: clean,
       },
     };
@@ -283,10 +287,10 @@ export function inferToolCallFromArabicPrompt(
     const req: ToolCallRequest = {
       id: 'create_recruitment_contract',
       params: {
-        client_name: clientMatch?.[1]?.trim() || 'فهد بن راشد العتيبي',
+        client_name: clientMatch?.[1]?.trim() || '',
         nationality: nat,
         profession: clean.includes('سائق') ? 'سائق خاص' : 'عاملة منزلية',
-        amount: firstAmount > 0 ? firstAmount : 17250,
+        amount: firstAmount > 0 ? firstAmount : 0,
       },
     };
     return validateToolCall(req, companyId, currentUserEmail);
@@ -311,9 +315,9 @@ export function inferToolCallFromArabicPrompt(
     const req: ToolCallRequest = {
       id: 'create_rent_contract',
       params: {
-        client_name: clientMatch?.[1]?.trim() || 'عبدالعزيز بن محمد القحطاني',
+        client_name: clientMatch?.[1]?.trim() || '',
         package_type: clean.includes('ساع') ? 'باقة بالساعة' : clean.includes('سنو') ? 'باقة سنوية' : 'باقة شهرية',
-        monthly_rate: firstAmount > 0 ? firstAmount : 3450,
+        monthly_rate: firstAmount > 0 ? firstAmount : 0,
       },
     };
     return validateToolCall(req, companyId, currentUserEmail);
@@ -326,10 +330,10 @@ export function inferToolCallFromArabicPrompt(
     const req: ToolCallRequest = {
       id: 'create_candidate_cv',
       params: {
-        candidate_name: extractedCandidate || 'ماري جين سانتوس (Mary Jane Santos)',
+        candidate_name: extractedCandidate || '',
         nationality: detectNationalityFromArabic(clean, 'الفلبين'),
         profession: clean.includes('سائق') ? 'سائق خاص' : clean.includes('ممرض') ? 'ممرضة منزلية' : 'عاملة منزلية',
-        salary: firstAmount > 0 ? firstAmount : 1500,
+        salary: firstAmount > 0 ? firstAmount : 0,
       },
     };
     return validateToolCall(req, companyId, currentUserEmail);
@@ -337,8 +341,8 @@ export function inferToolCallFromArabicPrompt(
 
   // 9. Calculate End of Service Benefits ("احسب نهاية الخدمة" / "حاسبة نهاية الخدمة")
   if (/(?:احسب|حاسبه|حاسبة|حساب).*(?:نهاي[ةه]\s*الخدم[ةه]|مستحقات\s*نهاي[ةه])/i.test(clean)) {
-    const salary = numbers.find((n) => n >= 1000) || 8000;
-    const years = numbers.find((n) => n > 0 && n < 50) || 5;
+    const salary = numbers.find((n) => n >= 1000) || 0;
+    const years = numbers.find((n) => n > 0 && n < 50) || 0;
     const req: ToolCallRequest = {
       id: 'calculate_eos_benefits',
       params: {
@@ -352,8 +356,8 @@ export function inferToolCallFromArabicPrompt(
 
   // 10. Calculate Sponsorship Transfer ("احسب تسوية نقل الخدمات" / "حاسبة نقل الكفالة")
   if (/(?:احسب|حاسبه|حاسبة|حساب|تسوي[ةه]|تصفي[ةه]).*(?:نقل\s*ال?خدمات|نقل\s*ال?كفال[ةه])/i.test(clean)) {
-    const totalCost = numbers.find((n) => n >= 1000) || 18000;
-    const monthsWorked = numbers.find((n) => n >= 1 && n <= 24) || 6;
+    const totalCost = numbers.find((n) => n >= 1000) || 0;
+    const monthsWorked = numbers.find((n) => n >= 1 && n <= 24) || 0;
     const req: ToolCallRequest = {
       id: 'calculate_sponsorship_transfer',
       params: {
@@ -371,8 +375,8 @@ export function inferToolCallFromArabicPrompt(
     const req: ToolCallRequest = {
       id: 'create_client_record',
       params: {
-        client_name: nameMatch?.[1]?.trim() || 'سلطان بن عبدالرحمن الدوسري',
-        phone: phoneMatch?.[0] || '0505123456',
+        client_name: nameMatch?.[1]?.trim() || '',
+        phone: phoneMatch?.[0] || '',
         city: clean.includes('دمام') ? 'الدمام' : clean.includes('جد') ? 'جدة' : 'الرياض',
         client_type: clean.includes('شرك') ? 'شركات B2B' : 'أفراد VIP',
       },
@@ -386,7 +390,7 @@ export function inferToolCallFromArabicPrompt(
     const req: ToolCallRequest = {
       id: 'create_complaint_ticket',
       params: {
-        client_name: clientMatch?.[1]?.trim() || 'خالد بن سعد المالكي',
+        client_name: clientMatch?.[1]?.trim() || '',
         subject: clean,
         priority: clean.includes('عاجل') ? 'عاجلة جداً' : 'مرتفعة',
       },
@@ -409,12 +413,12 @@ export function inferToolCallFromArabicPrompt(
 
   // 14. Register Shelter Inmate ("تسكين نزيلة" / "سجل نزيلة")
   if (/(?:سجل|تسكين|اضف|أضف).*(?:نزيل[ةه]|عامل[ةه]\s*في\s*الايواء|عامل[ةه]\s*في\s*الإيواء)/i.test(clean)) {
-    const roomNum = numbers.find((n) => n >= 1 && n <= 500) || 104;
+    const roomNum = numbers.find((n) => n >= 1 && n <= 500) || '';
     const inmateMatch = clean.match(/(?:باسم|للنزيل[ةه]|للعامل[ةه])\s+([^\d،,.]+?)(?:\s+من\s+|\s+في\s+غرف|\s+غرف[ةه]|\s*$)/i);
     const req: ToolCallRequest = {
       id: 'register_shelter_inmate',
       params: {
-        full_name: inmateMatch?.[1]?.trim() || 'فاطمة حسن علي',
+        full_name: inmateMatch?.[1]?.trim() || '',
         nationality: detectNationalityFromArabic(clean, 'الفلبين'),
         room_number: roomNum,
         case_type: clean.includes('نقل') ? 'نقل خدمات' : clean.includes('ترحيل') ? 'ترحيل' : 'إيواء مؤقت',
@@ -425,8 +429,8 @@ export function inferToolCallFromArabicPrompt(
 
   // 15. BOQ Pricing ("سعر بند" / "تسعير بند")
   if (/(?:سعر|تسعير|اضف\s*بند|أضف\s*بند).*(?:كميات|boq|بند)/i.test(lower)) {
-    const qty = numbers[0] || 100;
-    const price = numbers[1] || 450;
+    const qty = numbers[0] || 0;
+    const price = numbers[1] || 0;
     const req: ToolCallRequest = {
       id: 'generate_boq_pricing',
       params: {
@@ -597,7 +601,45 @@ export function validateToolCall(
     return null;
   }
 
-  const normCo = companyId.toUpperCase();
+  const normCo = (companyId || 'SAF').toUpperCase();
+  const isKasExclusiveTool = tool.companyScope.length === 1 && tool.companyScope[0] === 'KAS';
+  if (isKasExclusiveTool && normCo !== 'KAS') {
+    appendAuditLog({
+      timestamp: new Date().toISOString(),
+      toolId: tool.id,
+      toolNameAr: tool.nameAr,
+      params: request.params,
+      companyId,
+      userId,
+      result: 'denied',
+      details: 'بيانات وأدوات شركة كاس للتجارة محصورة حصرياً داخل نطاق شركة كاس للتجارة (KAS)',
+    });
+    return null;
+  }
+  if (tool.id === 'navigate_to_page') {
+    const pageKey = String(request.params?.page_key || '').trim().toLowerCase();
+    const kasOnlyPages = new Set([
+      'kas-suite',
+      'tenders-boq',
+      'kas-car-showroom',
+      'kas-imal',
+      'kas-commercial',
+      'kas-warehouse',
+      'kas-etmad',
+      'kas-exact-sheets',
+      'boq-analytics',
+    ]);
+    const recOnlyPages = new Set([
+      'musaned-escrow',
+      'recruitment-contracts',
+      'rent-contracts',
+      'cvs',
+      'shelter',
+    ]);
+    if ((normCo !== 'KAS' && kasOnlyPages.has(pageKey)) || (normCo === 'KAS' && recOnlyPages.has(pageKey))) {
+      return null;
+    }
+  }
   if (
     tool.companyScope.length > 0 &&
     normCo !== 'ALL' &&
@@ -684,7 +726,7 @@ export async function executeToolCall(
         result = await executeApproveVoucher(params, effectiveCompany);
         break;
       case 'get_cash_balance':
-        result = executeGetCashBalance(params, effectiveCompany);
+        result = await executeGetCashBalance(params, effectiveCompany);
         break;
       case 'create_recruitment_contract':
         result = await executeCreateRecruitmentContract(params, effectiveCompany);
@@ -711,7 +753,7 @@ export async function executeToolCall(
         result = await executeCreateCandidateCv(params, effectiveCompany);
         break;
       case 'get_expiring_iqamas':
-        result = executeGetExpiringIqamas(params);
+        result = await executeGetExpiringIqamas(params, effectiveCompany);
         break;
       case 'calculate_eos_benefits':
         result = executeCalculateEosBenefits(params);
@@ -775,7 +817,7 @@ export async function executeToolCall(
         result = await executeRegisterInmate(params, effectiveCompany);
         break;
       case 'get_shelter_occupancy':
-        result = executeGetShelterOccupancy();
+        result = await executeGetShelterOccupancy(effectiveCompany);
         break;
       case 'get_shelter_daily_status':
         result = executeGetShelterDailyStatus();
@@ -784,7 +826,7 @@ export async function executeToolCall(
         result = executeCalculateSponsorshipTransfer(params);
         break;
       case 'check_inmate_medical_status':
-        result = executeCheckMedicalStatus(params);
+        result = await executeCheckMedicalStatus(params, effectiveCompany);
         break;
       case 'update_tender_status':
         result = await executeUpdateTenderStatus(params);
@@ -1075,49 +1117,50 @@ async function executeApproveVoucher(
   };
 }
 
-function executeGetCashBalance(
+async function executeGetCashBalance(
   params: Record<string, unknown>,
   companyId: string
-): ToolExecutionResult {
+): Promise<ToolExecutionResult> {
   const bankName = params.bank_name ? String(params.bank_name) : null;
+  const normalizedComp = companyId.toUpperCase();
 
-  const balances: Record<string, Array<{ bank: string; balance: number }>> = {
-    KAS: [
+  if (normalizedComp === 'KAS') {
+    const kasBalances = [
       { bank: 'مصرف الراجحي - حساب المنافسات', balance: 2450000 },
       { bank: 'البنك الأهلي السعودي - الضمانات', balance: 1200000 },
       { bank: 'مصرف الإنماء', balance: 890000 },
-    ],
-    SAF: [
-      { bank: 'مصرف الراجحي - أمانات مساند', balance: 1850000 },
-      { bank: 'بنك البلاد - التشغيل', balance: 670000 },
-    ],
-    YAQ: [
-      { bank: 'مصرف الراجحي - تحصيل التأجير', balance: 980000 },
-      { bank: 'البنك الأهلي السعودي', balance: 450000 },
-    ],
-    TOP: [
-      { bank: 'مصرف الراجحي - حساب الوكالات الدولية', balance: 560000 },
-    ],
-    DAR: [
-      { bank: 'مصرف الراجحي - تشغيل مراكز الإيواء', balance: 420000 },
-    ],
-    SHELTER: [
-      { bank: 'مصرف الراجحي - تشغيل مراكز الإيواء', balance: 420000 },
-    ],
-  };
+    ];
+    const filtered = bankName ? kasBalances.filter((b) => b.bank.includes(bankName)) : kasBalances;
+    const total = filtered.reduce((sum, b) => sum + b.balance, 0);
+    const lines = filtered.map((b) => `  • ${b.bank}: ${b.balance.toLocaleString('en-US')} ⃁`).join('\n');
+    return {
+      success: true,
+      message: `رصيد السيولة النقدية في البنوك (${companyId}):\n${lines}\n\n• إجمالي الأرصدة المتاحة: ${total.toLocaleString('en-US')} ⃁`,
+      spokenSummary: `إجمالي السيولة النقدية المتاحة في الحسابات البنكية يبلغ ${total.toLocaleString('ar-SA')} ريال سعودي.`,
+      data: { balances: filtered, total },
+    };
+  }
 
-  const companyBalances = balances[companyId.toUpperCase()] || balances['SAF'];
-  const filtered = bankName
-    ? companyBalances.filter((b) => b.bank.includes(bankName))
-    : companyBalances;
+  const bankAccounts = await realErpDataStore.getRecords<any>('company_bank_accounts', [], companyId);
+  const vouchers = await realErpDataStore.getRecords<any>('finance_vouchers', [], companyId);
+  const voucherNet = vouchers.reduce((s: number, v: any) => {
+    const amt = Number(v.amount) || 0;
+    return v.type === 'قبض' ? s + amt : v.type === 'صرف' ? s - amt : s;
+  }, 0);
 
+  const liveBalances = bankAccounts.map((acc: any) => ({
+    bank: String(acc.bank_name || acc.account_number || 'حساب بنكي'),
+    balance: Number(acc.current_balance) || 0,
+  }));
+  const companyBalances = liveBalances.length > 0 ? liveBalances : [{ bank: 'السجلات المالية الفعلية', balance: Math.max(0, voucherNet) }];
+  const filtered = bankName ? companyBalances.filter((b) => b.bank.includes(bankName)) : companyBalances;
   const total = filtered.reduce((sum, b) => sum + b.balance, 0);
   const lines = filtered.map((b) => `  • ${b.bank}: ${b.balance.toLocaleString('en-US')} ⃁`).join('\n');
 
   return {
     success: true,
     message: `رصيد السيولة النقدية في البنوك (${companyId}):\n${lines}\n\n• إجمالي الأرصدة المتاحة: ${total.toLocaleString('en-US')} ⃁`,
-    spokenSummary: `إجمالي السيولة النقدية المتاحة في الحسابات البنكية يبلغ ${total.toLocaleString('ar-SA')} ريال سعودي.`,
+    spokenSummary: `إجمالي السيولة النقدية المسجلة حالياً يبلغ ${total.toLocaleString('ar-SA')} ريال سعودي.`,
     data: { balances: filtered, total },
   };
 }
@@ -1165,7 +1208,7 @@ async function executeCreateRentContract(
   const clientName = String(params.client_name || 'عميل تأجير');
   const workerName = String(params.worker_name || 'كادر تشغيلي معتمد');
   const packageType = String(params.package_type || 'باقة شهرية');
-  const monthlyRate = Number(params.monthly_rate || 3450);
+  const monthlyRate = Number(params.monthly_rate || 0);
   const contractNo = `RNT-2026-${Date.now().toString().slice(-4)}`;
   const today = new Date().toISOString().split('T')[0];
 
@@ -1262,7 +1305,7 @@ async function executeCreateClientRecord(
   companyId: string
 ): Promise<ToolExecutionResult> {
   const clientName = String(params.client_name || 'عميل جديد');
-  const phone = String(params.phone || '0500000000');
+  const phone = String(params.phone || '');
   const city = String(params.city || 'الرياض');
   const clientType = String(params.client_type || 'أفراد VIP');
   const clientId = `CL-${Date.now().toString().slice(-5)}`;
@@ -1451,45 +1494,57 @@ async function executeRegisterInmate(
   };
 }
 
-function executeGetShelterOccupancy(): ToolExecutionResult {
-  const totalBeds = 120;
-  const occupied = 51;
-  const available = totalBeds - occupied;
-  const percentage = Math.round((occupied / totalBeds) * 100);
+async function executeGetShelterOccupancy(companyId: string): Promise<ToolExecutionResult> {
+  const [inmates, rooms] = await Promise.all([
+    realErpDataStore.getRecords<any>('shelter_records', [], companyId),
+    realErpDataStore.getRecords<any>('shelter_rooms', [], companyId),
+  ]);
+  const totalBeds = rooms.reduce((s: number, r: any) => s + (Number(r.totalBeds ?? r.capacity ?? 0) || 0), 0);
+  const occupied = inmates.filter((i: any) => i.status === 'داخل الإيواء' || !i.status).length;
+  const available = Math.max(0, totalBeds - occupied);
+  const percentage = totalBeds > 0 ? Math.round((occupied / totalBeds) * 100) : 0;
 
   return {
     success: true,
-    message: `نسبة إشغال مركز الإيواء (دار الرواد - مرخص HRSD):\n• الطاقة الاستيعابية: ${totalBeds} سريراً\n• المشغول: ${occupied} سريراً (${percentage}%)\n• المتاح للاستقبال الفوري: ${available} سريراً\n• الأجنحة: 4 أجنحة ضيافة\n• حالة الرعاية: متابعة طبية وفحوصات منتظمة`,
-    spokenSummary: `نسبة إشغال مركز الإيواء اثنان وأربعون بالمئة، والمشغول واحد وخمسون سريراً مع توفر تسعة وستين سريراً شاغراً.`,
+    message: `نسبة إشغال مركز الإيواء (السجلات الفعلية):\n• الطاقة الاستيعابية المسجلة: ${totalBeds} سريراً\n• المشغول حالياً: ${occupied} نزيلاً (${percentage}%)\n• المتاح للاستقبال الفوري: ${available} سريراً\n• عدد الغرف المسجلة: ${rooms.length} غرفة`,
+    spokenSummary: `نسبة إشغال مركز الإيواء ${percentage} بالمئة، وعدد النزلاء المسجلين ${occupied} من أصل ${totalBeds} سريراً.`,
     data: { totalBeds, occupied, available, percentage },
   };
 }
 
-function executeGetExpiringIqamas(
-  params: Record<string, unknown>
-): ToolExecutionResult {
+async function executeGetExpiringIqamas(
+  params: Record<string, unknown>,
+  companyId: string
+): Promise<ToolExecutionResult> {
   const daysAhead = Number(params.days_ahead || 30);
-
-  const workers = [
-    { name: 'ماري كروز', nationality: 'فلبينية', expiryDate: '2026-11-02', daysLeft: 16 },
-    { name: 'سري ويجايا', nationality: 'إندونيسية', expiryDate: '2026-11-08', daysLeft: 22 },
-    { name: 'فاطمة حسين', nationality: 'بنغلاديشية', expiryDate: '2026-10-29', daysLeft: 12 },
-  ].filter((w) => w.daysLeft <= daysAhead);
+  const employees = await realErpDataStore.getRecords<any>('employees', [], companyId);
+  const now = Date.now();
+  const workers = employees
+    .map((e: any) => {
+      const exp = e.iqama_expiry_date || e.iqama_expiry || e.iqamaExpiry;
+      if (!exp) return null;
+      const ms = new Date(exp).getTime();
+      if (isNaN(ms)) return null;
+      const daysLeft = Math.ceil((ms - now) / 86_400_000);
+      return { name: String(e.name || e.full_name || 'موظف'), nationality: String(e.nationality || 'غير محدد'), expiryDate: String(exp).slice(0, 10), daysLeft };
+    })
+    .filter((w: any) => w && w.daysLeft <= daysAhead && w.daysLeft >= -30);
 
   if (workers.length === 0) {
     return {
       success: true,
       message: `لا توجد إقامات تنتهي خلال ${daysAhead} يوماً القادمة.`,
       spokenSummary: `لا توجد أي إقامات تنتهي خلال ${daysAhead} يوماً القادمة.`,
+      data: { workers: [], daysAhead },
     };
   }
 
-  const lines = workers.map((w) => `  • ${w.name} (${w.nationality}) — تنتهي: ${w.expiryDate} (${w.daysLeft} يوماً)`).join('\n');
+  const lines = workers.map((w: any) => `  • ${w.name} (${w.nationality}) — تنتهي: ${w.expiryDate} (${w.daysLeft} يوماً)`).join('\n');
 
   return {
     success: true,
     message: `إقامات تنتهي خلال ${daysAhead} يوماً:\n${lines}\n\nيُنصح لموظف الموارد البشرية بالبدء فوراً بإجراءات التجديد عبر منصة مقيم.`,
-    spokenSummary: `يوجد ${workers.length} إقامات قاربت على الانتهاء خلال ${daysAhead} يوماً، ويُنصح بالبدء بإجراءات التجديد عبر منصة مقيم.`,
+    spokenSummary: `يوجد ${workers.length} إقامات قاربت على الانتهاء خلال ${daysAhead} يوماً.`,
     data: { workers, daysAhead },
   };
 }
@@ -1569,20 +1624,20 @@ function executeGetShelterDailyStatus(): ToolExecutionResult {
     success: true,
     message:
       `التقرير الميداني اليومي لمركز الإيواء والرعاية (معتمد من HRSD):\n` +
-      `• إجمالي النزيلات المقيمات: ${metrics.totalInShelter} نزيلة في 4 أجنحة ضيافة\n` +
-      `• الحالات المتاحة لنقل الخدمات: ${metrics.availableForTransfer} عاملة مؤهلة مع ملفات ATS مكتملة\n` +
-      `• الحالات في فترة التجربة لدى عملاء: ${metrics.outWithClientsTrial} حالة متابعة نشطة\n` +
-      `• الطاقة الاستيعابية: 120 سريراً (نسبة الإشغال: 42%، و 69 سريراً شاغراً معقماً)\n` +
-      `• العيادة الطبية: تم إجراء الفحوصات الصباحية للعلامات الحيوية بنجاح\n` +
-      `• جدول الإعاشة: تم تسليم الوجبات الصحية وفق جدول التغذية المعتمد.`,
+      `• إجمالي النزيلات المقيمات المسجلات: ${metrics.totalInShelter} نزيلة\n` +
+      `• الحالات المتاحة لنقل الخدمات: ${metrics.availableForTransfer} عاملة\n` +
+      `• الحالات في فترة التجربة لدى عملاء: ${metrics.outWithClientsTrial} حالة نشطة\n` +
+      `• الطاقة الاستيعابية الفعلية تُدار من بوابة الإيواء والغرف المسجلة بقاعدة البيانات\n` +
+      `• العيادة والإعاشة: راجع سجلات الفحص الطبي والوجبات الفعلية داخل بوابة الإيواء\n` +
+      `• عمليات نقل الخدمات المكتملة هذا الشهر: ${metrics.completedTransfersThisMonth} عملية.`,
     spokenSummary: `التقرير الميداني لمركز الإيواء والرعاية: إجمالي النزيلات ${metrics.totalInShelter} نزيلة، و${metrics.availableForTransfer} حالة مؤهلة لنقل الخدمات.`,
     data: metrics,
   };
 }
 
 function executeCalculateSponsorshipTransfer(params: Record<string, unknown>): ToolExecutionResult {
-  const totalCost = Number(params.total_cost || 18000);
-  const monthsWorked = Number(params.months_worked || 6);
+  const totalCost = Number(params.total_cost || 0);
+  const monthsWorked = Number(params.months_worked || 0);
   const contractMonths = 24;
 
   const consumedRatio = Math.min(monthsWorked / contractMonths, 1);
@@ -1605,18 +1660,29 @@ function executeCalculateSponsorshipTransfer(params: Record<string, unknown>): T
   };
 }
 
-function executeCheckMedicalStatus(params: Record<string, unknown>): ToolExecutionResult {
-  const inmateName = String(params.inmate_name || '');
+async function executeCheckMedicalStatus(params: Record<string, unknown>, companyId: string): Promise<ToolExecutionResult> {
+  const inmateName = String(params.inmate_name || '').trim();
+  const checks = await realErpDataStore.getRecords<any>('shelter_medical_checks', [], companyId);
+  const quarantinedCount = checks.filter((c: any) => c.result === 'عزل صحي مؤقت').length;
+  const totalScreened = checks.length;
+  const matched = inmateName
+    ? checks.find((c: any) => String(c.inmate_name || c.worker_name || '').includes(inmateName))
+    : undefined;
+
   return {
     success: true,
     message:
-      `تقرير العيادة الطبية وجناح العزل المؤقت بمركز الإيواء:\n` +
-      `• الفحوصات المخبرية السريعة: سلبية لكافة الأمراض المعدية لجميع الحالات الوافدة حديثاً\n` +
-      `• جناح العزل الصحي الوقائي: يضم حالتين فقط للملاحظة الروتينية (48 ساعة) مع مؤشرات حيوية مستقرة تماماً\n` +
-      (inmateName ? `• النزيلة المستعلم عنها [${inmateName}]: حالتها الصحية ممتازة ولائقة طبياً للعمل.\n` : '') +
-      `• الامتثال الصحي: متطابق مع اشتراطات وزارة الصحة ووزارة الموارد البشرية HRSD.`,
-    spokenSummary: `تقرير العيادة الطبية وجناح العزل بمركز الإيواء يؤكد سلامة الفحوصات لكافة النزيلات واستقرار جناح الملاحظة الوقائية.`,
-    data: { clinicStatus: 'operational', quarantinedCount: 2, totalScreened: 51 },
+      `تقرير العيادة الطبية وجناح العزل بمركز الإيواء (السجلات الفعلية):\n` +
+      `• إجمالي الفحوصات الطبية المسجلة: ${totalScreened} فحصاً\n` +
+      `• حالات العزل الصحي المؤقت: ${quarantinedCount} حالة\n` +
+      (inmateName
+        ? matched
+          ? `• حالة [${inmateName}]: ${matched.result || 'مسجلة'} (${matched.check_type || 'فحص'}).`
+          : `• لا يوجد سجل فحص طبي مسجل حالياً باسم [${inmateName}].`
+        : '') +
+      `\n• الامتثال الصحي: يتم وفق اشتراطات وزارة الصحة ووزارة الموارد البشرية HRSD.`,
+    spokenSummary: `إجمالي الفحوصات الطبية المسجلة في مركز الإيواء ${totalScreened} فحصاً، وحالات العزل الصحي المؤقت ${quarantinedCount}.`,
+    data: { clinicStatus: totalScreened > 0 ? 'operational' : 'empty', quarantinedCount, totalScreened },
   };
 }
 

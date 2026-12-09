@@ -65,7 +65,7 @@ export interface ErpFailurePatternDefinition {
 export const ERP_DOMAINS_10: ErpDomainDefinition[] = [
   {
     code: 'GL_FIN',
-    nameAr: '1. المحاسبة المركزية والأستاذ العام المزدوج (General Ledger & SMACC)',
+    nameAr: '1. المحاسبة المركزية والأستاذ العام المزدوج (KAS Finance ERP & General Ledger)',
     rangeStart: 1,
     rangeEnd: 300,
     defaultCategory: 'data_validation',

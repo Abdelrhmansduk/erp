@@ -14,10 +14,18 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { NavItem } from '../types';
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 import {
   EXECUTIVE_ANALYTICS_TABS,
+  EXECUTIVE_INTERVIEW_EXCLUSIVE_TABS,
   isExecutiveAnalyticsViewerEmail,
+  canAccessExecutiveInterviews,
 } from '../config/executiveAnalyticsAccess';
 import {
   cryptoRandomAlphanumeric,
@@ -84,11 +92,15 @@ export const ALWAYS_ALLOWED_HREFS = new Set<string>([
 /** Extra route aliases blocked whenever a major hub or department ID is hidden. */
 const EXTRA_BLOCKED_HREFS_BY_ID: Record<string, string[]> = {
   'dept-2-finance': [
+    'finance',
+    'finance-erp',
     'smacc-accounting',
     'journal-accounting',
     'finance-home',
     'ifrs-engine',
     'zatca',
+    'zatca-phase2',
+    'zatca-settings',
     'invoices',
     'chart-accounts',
     'journals',
@@ -100,16 +112,52 @@ const EXTRA_BLOCKED_HREFS_BY_ID: Record<string, string[]> = {
     'suppliers-agents',
     'receipt-vouchers',
     'payment-vouchers',
+    'receipts',
+    'vouchers',
     'banks-boxes',
     'bank-reconciliation',
     'petty-cash',
     'cash-custody',
     'vat-declaration',
+    'tax-returns',
     'financial-requests',
+    'all-fin-requests',
+    'create-fin-request',
     'cost-centers',
     'odoo-accounting',
+    'payment-terms',
+    'fiscal-positions',
+    'reconciliation-models',
     'smacc-inventory',
+    'smacc-inventory-assets',
+    'smacc-gl',
+    'smacc-cash',
+    'smacc-ar',
+    'smacc-ap',
+    'smacc-cost',
+    'smacc-reports',
+    'finance-smacc-gl',
+    'finance-smacc-cash',
+    'finance-smacc-ar',
+    'finance-smacc-ap',
+    'finance-smacc-cost',
+    'finance-smacc-reports',
+    'general-ledger',
+    'cash-flow-statement',
+    'cash-flow',
+    'account-statements',
+    'opening-balances',
+    'ar-aging',
+    'ap-aging',
+    'aging',
+    'budget',
+    'credit-debit-notes',
+    'group-consolidation',
+    'eosb-zakat',
+    'financial-ratios',
     'financial-reports',
+    'shared-bills',
+    'universal-extractor',
     'hr-accruals',
     'hr-expenses',
     'gov-integrations-finance',
@@ -345,7 +393,14 @@ async function upsertRemoteScopeRow(
     `تحديث صلاحيات النطاق (${scopeKey}) — عدد العناصر المخصصة: ${encodedIds.length}`;
   appendPermissionsAuditLog(effectiveActor, scopeKey, effectiveSummary);
 
-  if (!isSupabaseConfigured) {
+  const isTestMode = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test';
+  if (
+    !isSupabaseConfigured ||
+    isDummySupabase ||
+    isSupabaseCircuitOpen() ||
+    !hasActiveSupabaseAuthSession() ||
+    isTestMode
+  ) {
     return { synced: true, error: null };
   }
   try {
@@ -495,7 +550,14 @@ export const useModuleVisibilityStore = create<ModuleVisibilityState>()(
       },
 
       loadRemoteRules: async () => {
-        if (!isSupabaseConfigured) {
+        const isTestMode = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test';
+        if (
+          !isSupabaseConfigured ||
+          isDummySupabase ||
+          isSupabaseCircuitOpen() ||
+          !hasActiveSupabaseAuthSession() ||
+          isTestMode
+        ) {
           set({ remoteLoaded: true });
           return;
         }
@@ -881,6 +943,22 @@ export function resolveUserVisibilityAccess(
       }
       for (const child of children) {
         if (child.href && EXECUTIVE_ANALYTICS_TABS.has(child.href)) {
+          hiddenIds.add(child.id);
+          expandedGrantedIds.delete(child.id);
+        }
+      }
+    }
+  }
+
+  // Strict isolation for Executive Interview System (Khalid, Nasser, Hani ONLY — blocked from HR & all others)
+  const canViewExecInterviews = canAccessExecutiveInterviews(user?.email);
+  if (!canViewExecInterviews) {
+    EXECUTIVE_INTERVIEW_EXCLUSIVE_TABS.forEach((href) => {
+      grantedHrefs.delete(href);
+    });
+    for (const section of fullMenu) {
+      for (const child of section.children || []) {
+        if (child.href && EXECUTIVE_INTERVIEW_EXCLUSIVE_TABS.has(child.href)) {
           hiddenIds.add(child.id);
           expandedGrantedIds.delete(child.id);
         }

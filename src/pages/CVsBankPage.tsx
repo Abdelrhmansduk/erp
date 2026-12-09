@@ -174,20 +174,20 @@ export const CVsBankPage: React.FC = () => {
     }
     return {
       id: r.id || `cv-${idx}`,
-      cv_code: r.cv_code || `#CV-${2026}-${100 + idx}`,
-      maid_name: r.maid_name || r.name || 'WORKER',
-      maid_name_ar: r.maid_name_ar || r.name || r.maid_name || 'عاملة منزلية',
-      nationality: r.nationality || 'الفلبين',
-      job: r.job || r.profession || 'عاملة منزلية شاملة',
+      cv_code: r.cv_code || `#CV-${idx + 1}`,
+      maid_name: r.maid_name || r.name || '',
+      maid_name_ar: r.maid_name_ar || r.name || r.maid_name || '',
+      nationality: r.nationality || 'غير محدد',
+      job: r.job || r.profession || 'غير محدد',
       type: r.type === 'تأجير' ? 'تأجير' : 'استقدام',
-      age: Number(r.age) || 26,
-      religion: r.religion || 'مسلمة',
-      marital_status: r.marital_status || 'عزباء',
-      experience_years: Number(r.experience_years) || 2,
-      experience_country: r.experience_country || r.experience || 'السعودية - سنتان',
-      salary: Number(r.salary) || 1500,
-      passport_number: r.passport_number || r.passport || 'P9982011',
-      external_office: r.external_office || r.office_name || "PLATINUM BROTHERS INT'L",
+      age: Number(r.age) || 0,
+      religion: r.religion || 'غير محدد',
+      marital_status: r.marital_status || 'غير محدد',
+      experience_years: Number(r.experience_years) || 0,
+      experience_country: r.experience_country || r.experience || '',
+      salary: Number(r.salary) || 0,
+      passport_number: r.passport_number || r.passport || '',
+      external_office: r.external_office || r.office_name || '',
       status: effectiveStatus,
       approval_status: r.approval_status,
       revision_note: r.revision_note,
@@ -203,7 +203,7 @@ export const CVsBankPage: React.FC = () => {
       full_image_url: r.full_image_url,
       passport_image_url: r.passport_image_url,
       video_url: r.video_url,
-      skills: Array.isArray(r.skills) && r.skills.length > 0 ? r.skills : ['تنظيف شامل', 'رعاية أطفال', 'إدارة منزلية'],
+      skills: Array.isArray(r.skills) ? r.skills : [],
       created_at: r.created_at || new Date().toISOString().slice(0, 10),
     };
   };
@@ -405,8 +405,8 @@ export const CVsBankPage: React.FC = () => {
       nationality: cv.nationality || 'الفلبين',
       job: cv.job || 'عاملة منزلية',
       type: cv.type || 'استقدام',
-      salary: String(cv.salary || 1500),
-      age: String(cv.age || 26),
+      salary: String(cv.salary || 0),
+      age: String(cv.age || ''),
       external_office: cv.external_office || '',
       religion: cv.religion || 'مسلمة',
       marital_status: cv.marital_status || 'عزباء',
@@ -500,8 +500,8 @@ export const CVsBankPage: React.FC = () => {
       const companyCode = activeCompany?.id && activeCompany.id !== 'all' ? activeCompany.id : 'SAF';
       const contractNumber = `${companyCode}-RC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
       const musanedNumber = `MSN-${Math.floor(100000 + Math.random() * 900000)}`;
-      const amt = 14500;
-      const tax = amt * 0.15;
+      const amt = Number((bookingCV as any).recruitment_fee || (bookingCV as any).contract_amount || 0);
+      const tax = Math.round(amt * 0.15 * 100) / 100;
       const totalWithTax = amt + tax;
 
       await realErpDataStore.addRecord('contracts', {
@@ -511,7 +511,7 @@ export const CVsBankPage: React.FC = () => {
         musaned_number: musanedNumber,
         client_name: clientName,
         client_phone: clientPhone,
-        client_national_id: '10' + Date.now().toString().slice(-8),
+        client_national_id: '',
         client_type: 'شخص',
         delivery_city: 'الرياض',
         maid_name: `${bookingCV.maid_name} (${bookingCV.maid_name_ar})`,
@@ -544,7 +544,7 @@ export const CVsBankPage: React.FC = () => {
         passportNumber: bookingCV.passport_number,
         nationality: bookingCV.nationality,
         externalOfficeName: bookingCV.external_office,
-        monthlySalary: Number(bookingCV.salary) || 1000,
+        monthlySalary: Number(bookingCV.salary) || 0,
         paidAmountSar: totalWithTax,
         branchName: 'فرع الرياض الرئيسي',
         salesCreatorName: 'حجز فوري من بنك السير',
@@ -741,7 +741,7 @@ export const CVsBankPage: React.FC = () => {
           <div className="display-sm">
             {filteredCVs.length > 0
               ? Math.round(filteredCVs.reduce((sum, c) => sum + c.salary, 0) / filteredCVs.length).toLocaleString()
-              : '1,500'}{' '}
+              : '0'}{' '}
             ⃁
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px' }}>بحسب الجنسية والمهنة</span>

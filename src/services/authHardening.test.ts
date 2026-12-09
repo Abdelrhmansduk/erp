@@ -388,7 +388,9 @@ describe('authService — session hardening & hybrid email auth characterization
     );
     expect(showroom.data?.company_id).toBe('KAS');
     expect(showroom.data?.department_id).toBe('crm');
-    expect(showroom.data?.default_tab).toBe('kas-commercial');
+    expect(showroom.data?.default_tab).toBe('kas-car-showroom');
+    expect(authService.isTabAuthorizedForUser(showroom.data, 'kas-car-showroom')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(showroom.data, 'kas-imal')).toBe(false);
 
     const imalMgr = await authService.signIn(
       'm.alsaleh.imal@kas.sa',
@@ -396,7 +398,9 @@ describe('authService — session hardening & hybrid email auth characterization
     );
     expect(imalMgr.data?.company_id).toBe('KAS');
     expect(imalMgr.data?.department_id).toBe('crm');
-    expect(imalMgr.data?.default_tab).toBe('kas-commercial');
+    expect(imalMgr.data?.default_tab).toBe('kas-imal');
+    expect(authService.isTabAuthorizedForUser(imalMgr.data, 'kas-imal')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(imalMgr.data, 'kas-car-showroom')).toBe(false);
 
     const tradeMgr = await authService.signIn(
       'f.alhassan.trade@kas.sa',
@@ -561,10 +565,11 @@ describe('authService — session hardening & hybrid email auth characterization
     expect(secondLoginViaGoogle.data?.authenticated_via).toBe('approved_google');
     expect(secondLoginViaGoogle.data?.company_id).toBe('KAS');
     expect(secondLoginViaGoogle.data?.department_id).toBe('crm');
-    expect(secondLoginViaGoogle.data?.default_tab).toBe('kas-commercial');
+    expect(secondLoginViaGoogle.data?.default_tab).toBe('kas-imal');
 
-    // Preserve 100% KAS Commercial isolation on 2nd-time Google login
-    expect(authService.isTabAuthorizedForUser(secondLoginViaGoogle.data || null, 'kas-commercial')).toBe(true);
+    // Preserve 100% KAS Al-Imal isolation (separated from Car Showroom & Recruitment) on 2nd-time Google login
+    expect(authService.isTabAuthorizedForUser(secondLoginViaGoogle.data || null, 'kas-imal')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(secondLoginViaGoogle.data || null, 'kas-car-showroom')).toBe(false);
     expect(authService.isTabAuthorizedForUser(secondLoginViaGoogle.data || null, 'recruitment-contracts')).toBe(false);
     expect(authService.validateCompanyAccess(secondLoginViaGoogle.data || null, 'SAF').allowed).toBe(false);
   });

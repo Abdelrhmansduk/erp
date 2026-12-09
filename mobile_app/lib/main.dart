@@ -218,12 +218,12 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
         ),
         ErpNotificationItem(
           id: 'NTF-102',
-          title: 'اعتماد فاتورة ZATCA المرحلة الثانية (نظام سماك)',
+          title: 'اعتماد فاتورة ZATCA المرحلة الثانية (النظام المالي الموحد)',
           message: 'تم التوقيع التشفيري ECDSA وترحيل القيد المزدوج للأستاذ العام بنجاح.',
           timestamp: 'منذ 10 دقائق',
           companyCode: co,
           tabKey: 'smacc-accounting',
-          tabTitle: '١. الأستاذ العام وشجرة الحسابات (SMACC GL)',
+          tabTitle: '١. الأستاذ العام وشجرة الحسابات (KAS Finance GL)',
         ),
       ]);
   }
@@ -531,57 +531,67 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 38,
-                          height: 38,
-                          padding: const EdgeInsets.all(2),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: ErpTokens.champagneGold.withValues(alpha: 0.65)),
-                          ),
-                          child: ClipOval(
-                            child: Image.asset(
-                              'assets/logo.png',
-                              fit: BoxFit.contain,
-                              errorBuilder: (_, _, _) => const Icon(Icons.apartment_rounded, size: 20),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            padding: const EdgeInsets.all(2),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: ErpTokens.champagneGold.withValues(alpha: 0.65)),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        const Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'مجموعة خالد السليم',
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w800,
-                                color: ErpTokens.ink,
+                            child: ClipOval(
+                              child: Image.asset(
+                                'assets/logo.png',
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) => const Icon(Icons.apartment_rounded, size: 20),
                               ),
                             ),
-                            Text(
-                              'KHALID AL-SULAIM GROUP • ERP',
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF71717A),
-                                letterSpacing: 0.4,
-                              ),
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'مجموعة خالد السليم',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: ErpTokens.ink,
+                                  ),
+                                ),
+                                Text(
+                                  'KHALID AL-SULAIM GROUP • ERP',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF71717A),
+                                    letterSpacing: 0.3,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ),
+                    const SizedBox(width: 6),
                     Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         InkWell(
                           onTap: () => _navigateToCompanyLogin('admin'),
                           borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
                             decoration: BoxDecoration(
                               color: Colors.white,
                               borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
@@ -589,16 +599,16 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                             ),
                             child: const Text(
                               'الإدارة المركزية',
-                              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: ErpTokens.ink),
+                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: ErpTokens.ink),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 5),
                         InkWell(
                           onTap: () => _navigateToCompanyLogin('saf'),
                           borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                             decoration: BoxDecoration(
                               color: ErpTokens.primary,
                               borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
@@ -610,7 +620,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                                 SizedBox(width: 4),
                                 Text(
                                   'بوابات الشركات',
-                                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Colors.white),
+                                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white),
                                 ),
                               ],
                             ),
@@ -659,7 +669,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                     ),
                     const SizedBox(height: 10),
                     const Text(
-                      'بوابة الحوكمة والتشغيل المؤسسي لمجموعة خالد السليم: تنوع في القطاعات، قوة في التنفيذ، واستدامة في النمو. بوابة نفاذ موحدة توجه كل موظف تلقائياً إلى قسمه المخصص داخل شركته مع نظام سماك المحاسبي (SMACC) بـ 6 تقسيمات قياسية.',
+                      'بوابة الحوكمة والتشغيل المؤسسي لمجموعة خالد السليم: تنوع في القطاعات، قوة في التنفيذ، واستدامة في النمو. بوابة نفاذ موحدة توجه كل موظف تلقائياً إلى قسمه المخصص داخل شركته مع النظام المالي والمحاسبي الموحد (KAS Finance ERP) بـ 6 تقسيمات قياسية.',
                       style: TextStyle(
                         fontSize: 12.5,
                         color: Color(0xFF52525B),
@@ -676,7 +686,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                             onTap: () => _navigateToCompanyLogin('saf'),
                             borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 13),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
                               decoration: BoxDecoration(
                                 color: ErpTokens.primary,
                                 borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
@@ -686,9 +696,13 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                                 children: [
                                   Icon(Icons.login_rounded, size: 16, color: ErpTokens.goldLight),
                                   SizedBox(width: 6),
-                                  Text(
-                                    '🏛️ بوابة النفاذ الموحدة للأقسام والشركات',
-                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Colors.white),
+                                  Flexible(
+                                    child: Text(
+                                      '🏛️ بوابة النفاذ الموحدة للأقسام والشركات',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Colors.white),
+                                    ),
                                   ),
                                 ],
                               ),
@@ -743,7 +757,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                     ),
                     const SizedBox(height: 20),
 
-                    // Institutional Corporate Governance & SMACC 6-Division Panel (Replaces AI Mascot Card)
+                    // Institutional Corporate Governance & KAS Finance 6-Division Panel (Replaces AI Mascot Card)
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: ErpTokens.cardPricingDecoration(
@@ -755,22 +769,29 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Row(
-                                children: [
-                                  Text('🏛️', style: TextStyle(fontSize: 16)),
-                                  SizedBox(width: 6),
-                                  Text(
-                                    'بوابة الحوكمة والتشغيل المؤسسي الموحدة',
-                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: ErpTokens.ink),
-                                  ),
-                                ],
+                              const Expanded(
+                                child: Row(
+                                  children: [
+                                    Text('🏛️', style: TextStyle(fontSize: 16)),
+                                    SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'بوابة الحوكمة والتشغيل المؤسسي الموحدة',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: ErpTokens.ink),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
+                              const SizedBox(width: 6),
                               ErpTokens.pillTagMint('عزل الأقسام 100%', fontSize: 9.5),
                             ],
                           ),
                           const Divider(height: 18, color: ErpTokens.hairlineLight),
                           const Text(
-                            'نظام دخول موحد يوجه كل موظف تلقائياً إلى قسمه المخصص في شركته فقط، مع هيكلة المحاسبة وجميع الأقسام وفق تقسيمات نظام سماك (SMACC) المعتمدة:',
+                            'نظام دخول موحد يوجه كل موظف تلقائياً إلى قسمه المخصص في شركته فقط، مع هيكلة المحاسبة وجميع الأقسام وفق تقسيمات النظام المالي والمحاسبي الموحد (KAS Finance ERP) المعتمدة:',
                             style: TextStyle(fontSize: 11.5, color: Color(0xFF3F3F46), height: 1.45),
                           ),
                           const SizedBox(height: 10),
@@ -1024,23 +1045,30 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                       ),
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFECFDF5),
-                      borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-                      border: Border.all(color: const Color(0xFFA7F3D0)),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text('🇸🇦', style: TextStyle(fontSize: 11)),
-                        SizedBox(width: 5),
-                        Text(
-                          'بوابة موحدة • مساند • ZATCA • سماك',
-                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Color(0xFF065F46)),
-                        ),
-                      ],
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
+                        border: Border.all(color: const Color(0xFFA7F3D0)),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('🇸🇦', style: TextStyle(fontSize: 11)),
+                          SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              'بوابة موحدة • مساند • ZATCA • النظام المالي الموحد',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Color(0xFF065F46)),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -1282,7 +1310,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'تسجيل دخول موحد يكتشف تلقائياً شركة الموظف وقسمه الإداري (سماك المحاسبي، الاستقدام، التأجير، الفرز ATS، الموارد البشرية، المنافسات، أو الإيواء) ويحصر صلاحياته داخل قسمه فقط.',
+                    'تسجيل دخول موحد يكتشف تلقائياً شركة الموظف وقسمه الإداري (النظام المالي والمحاسبي الموحد، الاستقدام، التأجير، الفرز ATS، الموارد البشرية، المنافسات، أو الإيواء) ويحصر صلاحياته داخل قسمه فقط.',
                     style: TextStyle(fontSize: 11.5, color: Color(0xFFCBD5E1), height: 1.45),
                   ),
                   const SizedBox(height: 14),
@@ -1298,7 +1326,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                       children: [
                         Column(
                           children: [
-                            Text('📊 نظام سماك SMACC', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white)),
+                            Text('النظام المالي الموحد', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white)),
                             Text('6 تقسيمات محاسبية', style: TextStyle(fontSize: 9.5, color: Color(0xFF94A3B8))),
                           ],
                         ),
@@ -1504,16 +1532,23 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Text(liveResolved.department.emoji, style: const TextStyle(fontSize: 15)),
-                            const SizedBox(width: 6),
-                            const Text(
-                              'التوجيه التلقائي للقسم والشركة:',
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: ErpTokens.ink),
-                            ),
-                          ],
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Text(liveResolved.department.emoji, style: const TextStyle(fontSize: 15)),
+                              const SizedBox(width: 6),
+                              const Flexible(
+                                child: Text(
+                                  'التوجيه التلقائي للقسم والشركة:',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: ErpTokens.ink),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
+                        const SizedBox(width: 6),
                         ErpTokens.pillTagMint('عزل القسم مفعل', fontSize: 9.5),
                       ],
                     ),
@@ -1855,10 +1890,15 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'معالج تسجيل حساب قسم جديد — خطوة $_regStep من 3',
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
+              Expanded(
+                child: Text(
+                  'معالج تسجيل حساب قسم جديد — خطوة $_regStep من 3',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
+                ),
               ),
+              const SizedBox(width: 8),
               ErpTokens.pillTagMint(portal.companyId == 'all' ? 'GRP' : portal.companyId, fontSize: 10),
             ],
           ),
@@ -2204,7 +2244,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                     child: Row(
                       children: const [
                         MapEntry('all', '🏛️ شاشات القسم المعتمدة'),
-                        MapEntry('finance', '📊 نظام سماك المحاسبي SMACC'),
+                        MapEntry('finance', 'النظام المالي والمحاسبي الموحد (KAS Finance ERP)'),
                         MapEntry('operations', '📑 العمليات والعقود'),
                         MapEntry('crm', '🤝 العملاء والتواصل'),
                         MapEntry('hr', '👥 الموارد البشرية WPS'),
@@ -2331,55 +2371,6 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
       key: _workspaceScaffoldKey,
       backgroundColor: ErpTokens.canvasCream,
       drawer: _buildSidebarDrawerReplica(),
-      floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
-      floatingActionButton: InkWell(
-        onTap: _openFarisNouraAdvisorSheet,
-        borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: const Color(0xFF1D2428),
-            borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-            border: Border.all(color: ErpTokens.champagneGold, width: 1.5),
-            boxShadow: ErpTokens.elevation3Shadow,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: ErpTokens.canvasCream,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: ErpTokens.champagneGold),
-                ),
-                child: Image.asset(
-                  'assets/mascot.png',
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => const Icon(Icons.support_agent_rounded, size: 16, color: ErpTokens.ink),
-                ),
-              ),
-              const SizedBox(width: 7),
-              const Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'فارس ونُورة',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: Colors.white),
-                  ),
-                  Text(
-                    'المستشار المؤسسي',
-                    style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: ErpTokens.champagneGold),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
       body: SafeArea(
         bottom: false,
         child: Column(
@@ -2547,9 +2538,13 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                     children: [
                       const Icon(Icons.location_on_outlined, size: 11, color: ErpTokens.goldDark),
                       const SizedBox(width: 3),
-                      Text(
-                        _selectedBranch.name,
-                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Color(0xFF71717A)),
+                      Flexible(
+                        child: Text(
+                          _selectedBranch.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Color(0xFF71717A)),
+                        ),
                       ),
                       const Icon(Icons.keyboard_arrow_down_rounded, size: 12, color: Color(0xFF71717A)),
                     ],
@@ -2558,61 +2553,47 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
               ],
             ),
           ),
+          const SizedBox(width: 6),
 
-          // Universal Document & 100-Invoice Batch Auto-Extractor Button (`Header.tsx`)
-          InkWell(
-            onTap: _openUniversalDocumentExtractorSheet,
-            borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: ErpTokens.primary,
-                borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.upload_file_rounded, size: 13, color: ErpTokens.goldLight),
-                  SizedBox(width: 3),
-                  Text(
-                    'رفع مستندات',
-                    style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: Colors.white),
-                  ),
-                ],
+          // Universal Document & 100-Invoice Batch Auto-Extractor Compact Icon (`Header.tsx`)
+          Tooltip(
+            message: 'رفع واستخلاص مستندات وفواتير',
+            child: InkWell(
+              onTap: _openUniversalDocumentExtractorSheet,
+              borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
+              child: Container(
+                width: 34,
+                height: 34,
+                decoration: const BoxDecoration(
+                  color: ErpTokens.primary,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.upload_file_rounded, size: 16, color: ErpTokens.goldLight),
               ),
             ),
           ),
           const SizedBox(width: 5),
 
-          // Faris & Noura Header Quick Trigger (`Header.tsx`)
-          InkWell(
-            onTap: _openFarisNouraAdvisorSheet,
-            borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-              decoration: BoxDecoration(
-                color: ErpTokens.goldPale,
-                borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-                border: Border.all(color: ErpTokens.champagneGold),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: Image.asset(
-                      'assets/mascot.png',
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Icon(Icons.support_agent_rounded, size: 13, color: ErpTokens.ink),
-                    ),
-                  ),
-                  const SizedBox(width: 3),
-                  const Text(
-                    'فارس/نُورة',
-                    style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: ErpTokens.ink),
-                  ),
-                ],
+          // Faris & Noura Compact Header Trigger (`Header.tsx`)
+          Tooltip(
+            message: 'المستشار المؤسسي فارس ونُورة',
+            child: InkWell(
+              onTap: _openFarisNouraAdvisorSheet,
+              borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
+              child: Container(
+                width: 34,
+                height: 34,
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: ErpTokens.goldPale,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: ErpTokens.champagneGold),
+                ),
+                child: Image.asset(
+                  'assets/mascot.png',
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => const Icon(Icons.support_agent_rounded, size: 16, color: ErpTokens.ink),
+                ),
               ),
             ),
           ),
@@ -2622,23 +2603,30 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
           InkWell(
             onTap: _openEmployeeProfileModal,
             borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-              decoration: BoxDecoration(
-                color: ErpTokens.goldPale,
-                borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
-                border: Border.all(color: ErpTokens.champagneGold.withValues(alpha: 0.6)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_activeDepartment.emoji, style: const TextStyle(fontSize: 12.5)),
-                  const SizedBox(width: 4),
-                  Text(
-                    _activeDepartment.shortNameAr,
-                    style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
-                  ),
-                ],
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 92),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: ErpTokens.goldPale,
+                  borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
+                  border: Border.all(color: ErpTokens.champagneGold.withValues(alpha: 0.6)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_activeDepartment.emoji, style: const TextStyle(fontSize: 12)),
+                    const SizedBox(width: 3),
+                    Flexible(
+                      child: Text(
+                        _activeDepartment.shortNameAr,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: ErpTokens.ink),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -3571,14 +3559,14 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                 sub: 'قراءة باركود ZATCA QR واستخلاص الضريبة 15% وإرفاق صورة كل فاتورة في الجدول',
                 badge: 'صورة فاتورة + ZATCA QR',
                 deptKey: 'finance',
-                deptName: 'قسم المحاسبة والمالية (نظام سماك SMACC — الفوترة ZATCA)',
+                deptName: 'قسم المحاسبة والمالية (النظام المالي والمحاسبي الموحد — الفوترة ZATCA)',
               ),
               'PDF_DOC': (
                 title: '📄 مستند PDF متعدد الصفحات (.pdf)',
                 sub: 'فصل الفواتير والعقود تلقائياً من ملف PDF وإدراج كل صفحة كسجل مستقل مع المرفق',
                 badge: 'مستند PDF موثق',
                 deptKey: 'finance',
-                deptName: 'قسم المحاسبة والمالية (نظام سماك SMACC)',
+                deptName: 'قسم المحاسبة والمالية (النظام المالي والمحاسبي الموحد)',
               ),
               'WORD_DOCX': (
                 title: '📝 مستندات وعقود Word (.docx / .doc)',
@@ -3592,7 +3580,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                 sub: 'استيراد قيود اليومية والفواتير وميزان المراجعة من نظام محاسبي خارجي لعزلها في دفاتر الشركة',
                 badge: 'نظام محاسبي منفصل Excel/XML',
                 deptKey: 'finance',
-                deptName: 'قسم المحاسبة والمالية (الأستاذ العام SMACC GL)',
+                deptName: 'قسم المحاسبة والمالية (الأستاذ العام KAS Finance GL)',
               ),
             };
 
@@ -4003,7 +3991,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
       return '$header\n'
           '• الكيان النشط: $compName [$compCode]\n'
           '• إجمالي السجلات النشطة في نطاقك: $totalRecordsCount سجل تشغيلي ومحاسبي\n'
-          '• الحالة الضريبية والمحاسبية (SMACC & ZATCA): متوازنة ومشفرة 100%\n'
+          '• الحالة الضريبية والمحاسبية (KAS Finance ERP & ZATCA): متوازنة ومشفرة 100%\n'
           '• مهامك السريعة الجاهزة للتنفيذ اليوم:\n'
           '  1) اضغط على أي شريحة مهمة بالأسفل لتنفيذها فوراً.\n'
           '  2) اطلب إنشاء فاتورة أو عقد أو قيد أو خطاب رسمي وسيتم إدراجه في دفاتر [$compCode].';
@@ -4024,7 +4012,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
         case 'finance':
           return [
             {'label': '🧾 إصدار فاتورة ZATCA فورية', 'query': 'أصدر فاتورة ضريبية جديدة بمبلغ 5000 ريال شاملة الضريبة'},
-            {'label': '📘 تسجيل قيد يومية SMACC', 'query': 'سجل قيد يومية محاسبي بمبلغ 12000 ريال في دفتر الأستاذ'},
+            {'label': 'تسجيل قيد يومية محاسبي', 'query': 'سجل قيد يومية محاسبي بمبلغ 12000 ريال في دفتر الأستاذ'},
             {'label': '💵 إنشاء سند قبض / صرف', 'query': 'أنشئ سند قبض جديد بمبلغ 8500 ريال تحويل بنكي'},
             {'label': '🏦 رصيد الصندوق والبنوك', 'query': 'كم رصيد الصندوق والبنوك والسيولة الحالية؟'},
             {'label': '📄 رفع 100 فاتورة / مستند', 'query': 'أريد رفع 100 فاتورة أو مستند PDF وWord وExcel واستخلاصها'},
@@ -4077,7 +4065,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
         default:
           return [
             {'label': '📄 رفع 100 فاتورة / مستند', 'query': 'أريد رفع 100 فاتورة أو مستند PDF وWord وExcel واستخلاصها'},
-            {'label': '📊 محاسبة سماك (6 أنظمة)', 'query': 'استعرض نظام سماك المحاسبي والدفاتر المعزولة للشركة'},
+            {'label': 'النظام المالي الموحد (6 أنظمة)', 'query': 'استعرض النظام المالي والمحاسبي الموحد والدفاتر المعزولة للشركة'},
             {'label': '🧾 إصدار فاتورة ZATCA', 'query': 'أصدر فاتورة ضريبية جديدة بمبلغ 5000 ريال شاملة الضريبة'},
             {'label': '🧮 حساب نهاية الخدمة', 'query': 'احسب مكافأة نهاية الخدمة لموظف راتبه 8000 ريال وخدمته 6 سنوات'},
             {'label': '✉️ صياغة خطاب رسمي', 'query': 'اكتب خطاب رسمي باسم الشركة'},
@@ -4122,7 +4110,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
               '✅ تم تنفيذ مهمتك فوراً وإدراج السجل الرسمي رقم ($nowId) في دفاتر شركة [$compCode]!\n'
               '• البيان: $query\n'
               '• الحالة: معتمد ومرحّل في قاعدة البيانات الحية.',
-          'actionLabel': isFinance ? 'معاينة في مركز محاسبة سماك' : 'معاينة السجل في القسم',
+          'actionLabel': isFinance ? 'معاينة في النظام المالي والمحاسبي الموحد' : 'معاينة السجل في القسم',
           'actionKey': isFinance ? 'smacc-accounting' : _activeDepartment.defaultTab,
         };
       }
@@ -4181,8 +4169,8 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
           'actionKey': 'open-document-extractor',
         };
       }
-      if (lower.contains('سماك') ||
-          lower.contains('smacc') ||
+      if (lower.contains('النظام المالي') ||
+          lower.contains('kas finance') ||
           lower.contains('محاسب') ||
           lower.contains('قيد') ||
           lower.contains('قبض') ||
@@ -4192,7 +4180,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
           lower.contains('مالي')) {
         return {
           'text': '$intro\n'
-              '• منظومة المحاسبة في ($compName) تعمل بهيكلة نظام سماك (6 أنظمة متكاملة):\n'
+              '• منظومة المحاسبة في ($compName) تعمل بهيكلة النظام المالي والمحاسبي الموحد (6 أنظمة متكاملة):\n'
               '  1) المحاسبة المالية والأستاذ العام\n'
               '  2) المبيعات والعملاء\n'
               '  3) المشتريات والموردون\n'
@@ -4200,7 +4188,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
               '  5) البنوك والصناديق (القبض والصرف)\n'
               '  6) مراكز التكلفة والأصول الثابتة\n'
               '• جميع الدفاتر معزولة كلياً لشركة [$compCode] بإجمالي $totalRecordsCount سجل تشغيلي ومحاسبي نشط.',
-          'actionLabel': 'فتح مركز محاسبة سماك (SMACC)',
+          'actionLabel': 'فتح النظام المالي والمحاسبي الموحد (KAS Finance ERP)',
           'actionKey': 'smacc-accounting',
         };
       }
@@ -4223,7 +4211,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
       if (lower.contains('تأجير') || lower.contains('إيجار') || lower.contains('ياقوت') || lower.contains('باقات')) {
         return {
           'text': '$intro\n'
-              '• قطاع التأجير والتشغيل المرن: 890+ عقد تشغيلي نشط للأفراد وقطاع الأعمال مع ربط آلي بسندات القبض في نظام سماك.',
+              '• قطاع التأجير والتشغيل المرن: 890+ عقد تشغيلي نشط للأفراد وقطاع الأعمال مع ربط آلي بسندات القبض في النظام المالي الموحد.',
           'actionLabel': 'فتح عقود التأجير والتشغيل',
           'actionKey': 'rent-contracts',
         };
@@ -4231,7 +4219,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
       if (lower.contains('إيواء') || lower.contains('سكن') || lower.contains('تسكين') || lower.contains('دار الرواد')) {
         return {
           'text': '$intro\n'
-              '• مركز الإيواء والتسكين والرعاية (دار الرواد - مرخص من HRSD): طاقة استيعابية 120 سريراً، نسبة إشغال 42% (28 سريراً متاحاً)، ورعاية صحية وغذائية متكاملة.',
+              '• بوابة مراكز الإيواء والتسكين (دار الرواد - مرخصة من HRSD): يتم استعراض السجلات الفعلية للغرف والأسرة والنزيلات والإعاشة مباشرة من قاعدة البيانات ($totalRecordsCount سجل في النطاق الحالي).',
           'actionLabel': 'فتح بوابة مركز الإيواء والتسكين',
           'actionKey': 'shelter',
         };
@@ -4397,7 +4385,7 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                                             'sender': 'advisor',
                                             'persona': 'faris',
                                             'text': buildWelcome('faris'),
-                                            'actionLabel': 'فتح منظومة محاسبة سماك (SMACC)',
+                                            'actionLabel': 'فتح النظام المالي والمحاسبي الموحد (KAS Finance ERP)',
                                             'actionKey': 'smacc-accounting',
                                           });
                                         });
@@ -4710,8 +4698,8 @@ class _ErpMasterFlowHostState extends State<ErpMasterFlowHost> with WidgetsBindi
                               style: const TextStyle(fontSize: 12.5, color: ErpTokens.ink),
                               decoration: InputDecoration(
                                 hintText: activePersona == 'noura'
-                                    ? 'اكتبي سؤالكِ لنُورة (الإيواء، سماك، رفع 100 فاتورة...)'
-                                    : 'اكتب سؤالك لفارس (سماك، ZATCA، مساند، رفع 100 فاتورة...)',
+                                    ? 'اكتبي سؤالكِ لنُورة (الإيواء، النظام المالي، رفع 100 فاتورة...)'
+                                    : 'اكتب سؤالك لفارس (النظام المالي، ZATCA، مساند، رفع 100 فاتورة...)',
                                 hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF71717A)),
                                 filled: true,
                                 fillColor: ErpTokens.canvasCream,

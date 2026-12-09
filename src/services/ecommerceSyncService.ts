@@ -1,4 +1,10 @@
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 import { domainEventBus } from './domainEventBus';
 
 export type EcommercePlatform = 'SALLA' | 'ZID' | 'SHOPIFY' | 'WOOCOMMERCE';
@@ -28,7 +34,13 @@ export interface EcommerceSyncLog {
 const syncLogsMemory: EcommerceSyncLog[] = [];
 
 function canUseRemoteDatabase(): boolean {
-  return isSupabaseConfigured && import.meta.env.MODE !== 'test';
+  return (
+    isSupabaseConfigured &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    import.meta.env.MODE !== 'test' &&
+    hasActiveSupabaseAuthSession()
+  );
 }
 
 export const ecommerceSyncService = {
@@ -69,7 +81,20 @@ export const ecommerceSyncService = {
 
     if (canUseRemoteDatabase()) {
       try {
-        await supabase.from('ecommerce_store_sync_logs').insert([log]);
+        await supabase.from('ecommerce_store_sync_logs').insert([
+          {
+            id: log.id,
+            company_id: log.company_id,
+            platform: log.store_platform,
+            sync_direction: log.sync_direction,
+            synced_orders_count: 1,
+            synced_packages_count: 0,
+            status: log.sync_status,
+            details: `${log.external_order_id} (${log.internal_reference_id || ''})`,
+            synced_at: log.synced_at,
+            payload: log,
+          },
+        ]);
       } catch (err) {
         console.warn('[EcommerceSyncService] Supabase log insert warning:', err);
       }
@@ -120,7 +145,20 @@ export const ecommerceSyncService = {
 
     if (canUseRemoteDatabase()) {
       try {
-        await supabase.from('ecommerce_store_sync_logs').insert([log]);
+        await supabase.from('ecommerce_store_sync_logs').insert([
+          {
+            id: log.id,
+            company_id: log.company_id,
+            platform: log.store_platform,
+            sync_direction: log.sync_direction,
+            synced_orders_count: 0,
+            synced_packages_count: params.packagesCount,
+            status: log.sync_status,
+            details: `${log.external_order_id} (${params.packagesCount} packages)`,
+            synced_at: log.synced_at,
+            payload: log,
+          },
+        ]);
       } catch (err) {
         console.warn('[EcommerceSyncService] Supabase outbound log warning:', err);
       }

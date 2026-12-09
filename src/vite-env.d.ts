@@ -13,3 +13,37 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+declare module '*recruitmentVoiceGateway.mjs' {
+  export function voiceNormalizeAr(input: string | null | undefined): string;
+  export function voiceNormalizeSaudiMobile(raw: string | null | undefined): string | null;
+  export function voiceMaskPhone(raw: string | null | undefined): string;
+  export function voiceHashPhone(raw: string | null | undefined): Promise<string>;
+  export function voiceSanitizeTextForPdpl(text: string | null | undefined): string;
+  export function evaluateCstOutboundWindowServer(nowMs?: number): {
+    allowed: boolean;
+    riyadhDayOfWeek: number;
+    riyadhHour: number;
+    reasonAr: string;
+  };
+  export function verifyVoiceWebhookHmac(
+    rawBody: string,
+    secret: string,
+    providedSignature: string
+  ): Promise<boolean>;
+  export function resolveVoiceCompanyFromDid(
+    didOrHint: string | null | undefined,
+    callerIdsByCompany?: Record<string, string>
+  ): string;
+  export function formatPdplSafeWhatsAppText(
+    matches: Array<{ cv: Record<string, unknown>; score: number }>,
+    companyId?: string
+  ): string;
+  export function handleRecruitmentVoiceGateway(ctx: Record<string, unknown>): Promise<{
+    status: number;
+    rawBody?: string;
+    headers?: Record<string, string>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    jsonBody?: any;
+  }>;
+}

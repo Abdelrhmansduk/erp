@@ -3,7 +3,7 @@
  * Connected directly to PostgreSQL via Supabase with Realtime & Offline Resilience.
  */
 
-import { supabase, isDummySupabase } from './supabaseClient';
+import { supabase, isDummySupabase, isSupabaseCircuitOpen, hasActiveSupabaseAuthSession } from './supabaseClient';
 import { RealZatcaEngine } from './realZatcaEngine';
 import { tafqeet } from './tafqeetService';
 import { BOQItem, TenderRecord, SupplierRecord } from '../types/tenders';
@@ -16,12 +16,16 @@ import {
 } from '../types/kasEtmadSuite';
 
 class KasEtmadRealService {
+  private canUseCloud(): boolean {
+    return !isDummySupabase && !isSupabaseCircuitOpen() && hasActiveSupabaseAuthSession();
+  }
+
   // ============================================================================
   // 1. TENDERS & BOQ ITEMS (المنافسات وجداول الكميات)
   // ============================================================================
 
   public async getTenders(): Promise<TenderRecord[]> {
-    if (isDummySupabase) {
+    if (!this.canUseCloud()) {
       const local = localStorage.getItem('kas_real_tenders_backup');
       return local ? JSON.parse(local) : [];
     }
@@ -170,6 +174,9 @@ class KasEtmadRealService {
     page: number = 1,
     pageSize: number = 50
   ): Promise<{ data: any[]; totalCount: number }> {
+    if (!this.canUseCloud()) {
+      return { data: [], totalCount: 0 };
+    }
     try {
       let req = supabase
         .from('kas_monafasat_master')
@@ -207,7 +214,7 @@ class KasEtmadRealService {
   // ============================================================================
 
   public async getInvoices(): Promise<KasEtmadInvoice[]> {
-    if (isDummySupabase) return [];
+    if (!this.canUseCloud()) return [];
     try {
       const { data, error } = await supabase
         .from('kas_invoices')
@@ -327,7 +334,7 @@ class KasEtmadRealService {
   // ============================================================================
 
   public async getSuppliers(): Promise<SupplierRecord[]> {
-    if (isDummySupabase) return [];
+    if (!this.canUseCloud()) return [];
     try {
       const { data, error } = await supabase
         .from('kas_suppliers')
@@ -395,7 +402,7 @@ class KasEtmadRealService {
   // ============================================================================
 
   public async getProposals(): Promise<KasEtmadProposal[]> {
-    if (isDummySupabase) return [];
+    if (!this.canUseCloud()) return [];
     try {
       const { data, error } = await supabase
         .from('kas_proposals')
@@ -477,7 +484,7 @@ class KasEtmadRealService {
   // ============================================================================
 
   public async getContracts(): Promise<KasEtmadContract[]> {
-    if (isDummySupabase) return [];
+    if (!this.canUseCloud()) return [];
     try {
       const { data, error } = await supabase.from('kas_contracts').select('*').order('created_at', { ascending: false });
       if (error) throw error;
@@ -498,7 +505,7 @@ class KasEtmadRealService {
   }
 
   public async getExpenses(): Promise<KasEtmadExpense[]> {
-    if (isDummySupabase) return [];
+    if (!this.canUseCloud()) return [];
     try {
       const { data, error } = await supabase.from('kas_expenses').select('*').order('expense_date', { ascending: false });
       if (error) throw error;
@@ -518,7 +525,7 @@ class KasEtmadRealService {
   }
 
   public async getStaff(): Promise<KasEtmadStaff[]> {
-    if (isDummySupabase) return [];
+    if (!this.canUseCloud()) return [];
     try {
       const { data, error } = await supabase.from('kas_staff').select('*').order('created_at', { ascending: true });
       if (error) throw error;

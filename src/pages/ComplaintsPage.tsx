@@ -125,6 +125,7 @@ export const ComplaintsPage: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState(() => storeActiveTab === 'create-complaint');
   const [showAddDisputeModal, setShowAddDisputeModal] = useState(false);
   const [selectedTicket, setSelectedTicket] = useState<ComplaintTicket | null>(null);
+  const [settlementAmount, setSettlementAmount] = useState<string>('');
 
   // Form State
   const [addForm, setAddForm] = useState({
@@ -235,12 +236,21 @@ export const ComplaintsPage: React.FC = () => {
   };
 
   const handleGeneratePaymentVoucher = async (ticket: ComplaintTicket) => {
-    const voucherNo = `PV-2026-0${Math.floor(Math.random() * 800 + 100)}`;
+    const amountVal = parseFloat(settlementAmount) || 0;
+    if (amountVal <= 0) {
+      addNotification({
+        title: 'تنبيه إدخال',
+        message: 'يرجى إدخال مبلغ التسوية المالي الفعلي (أكبر من صفر) قبل إصدار سند الصرف.',
+        type: 'warning',
+      });
+      return;
+    }
+    const voucherNo = `PV-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
     const newVoucher = {
       id: `PV-${Date.now().toString().slice(-6)}`,
       voucher_no: voucherNo,
       beneficiary_name: ticket.client_name,
-      amount: 1500,
+      amount: amountVal,
       payment_type: 'تحويل بنكي تسوية شكوى',
       account_name: 'مصروفات تسويات ورد مبالغ عقود (5204)',
       cost_center: 'مركز العمليات والاستقدام',
@@ -253,9 +263,10 @@ export const ComplaintsPage: React.FC = () => {
     await realErpDataStore.addRecord('payment_vouchers', newVoucher);
     addNotification({
       title: 'توليد سند صرف تسوية مالية',
-      message: `تم توليد سند الصرف رقم #${newVoucher.voucher_no} بمبلغ (1,500 ⃁) للعميل (${ticket.client_name}) وترحيله لدفتر الأستاذ العام.`,
+      message: `تم توليد سند الصرف رقم #${newVoucher.voucher_no} بمبلغ (${amountVal.toLocaleString()} ⃁) للعميل (${ticket.client_name}) وترحيله لدفتر الأستاذ العام.`,
       type: 'success',
     });
+    setSettlementAmount('');
     setSelectedTicket(null);
   };
 
@@ -350,7 +361,11 @@ export const ComplaintsPage: React.FC = () => {
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>إجمالي التذاكر والشكاوى</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>{complaints.length} تذكرة</div>
-          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>معالجة 88% هذا الشهر</span>
+          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>
+            {complaints.length > 0
+              ? `معالجة ${Math.round((complaints.filter(c => c.status === 'تم الحل وإغلاق الشكوى').length / complaints.length) * 100)}% من السجل`
+              : 'لا توجد تذاكر مسجلة'}
+          </span>
         </div>
 
         <div className="card-pricing-featured" style={{ padding: '24px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
@@ -361,14 +376,22 @@ export const ComplaintsPage: React.FC = () => {
 
         <div className="card-pistachio-band" style={{ padding: '24px', borderRadius: '16px' }}>
           <span style={{ fontSize: '13px', color: '#141414', fontWeight: 550 }}>نسبة الالتزام بالـ SLA</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>96.8%</div>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {complaints.length > 0
+              ? `${Math.round((complaints.filter(c => Number(c.sla_hours_left ?? 1) > 0 || c.status === 'تم الحل وإغلاق الشكوى').length / complaints.length) * 100)}%`
+              : '—'}
+          </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>إغلاق التذاكر ضمن الموعد</span>
         </div>
 
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>معدل رضا العملاء (CSAT)</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>4.8 / 5.0</div>
-          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>بناءً على 142 تقييم</span>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {csatSurveys.length > 0
+              ? `${(csatSurveys.reduce((s, x) => s + (Number(x.csat_score) || 0), 0) / csatSurveys.length).toFixed(1)} / 5.0`
+              : '—'}
+          </div>
+          <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>بناءً على {csatSurveys.length} تقييم</span>
         </div>
       </div>
 
@@ -376,7 +399,7 @@ export const ComplaintsPage: React.FC = () => {
       <div className="flex flex-wrap gap-2 border-b border-[#e0e0e0] pb-3">
         {[
           { id: 'tickets', label: 'تذاكر العملاء والدعم' },
-          { id: 'claims', label: 'مطالبات التعويض المالي للعملاء (3)' },
+          { id: 'claims', label: `مطالبات التعويض المالي للعملاء (${refundClaims.length})` },
           { id: 'types', label: 'تصنيفات ومستويات الشكاوى SLA' },
           { id: 'inter-company', label: 'شكاوى ونزاعات الشركات للإدارة العليا' },
           { id: 'escalated', label: 'الشكاوى المصعدة للمشرفين' },
@@ -1276,6 +1299,19 @@ export const ComplaintsPage: React.FC = () => {
                 <div><strong className="text-[#707070]">العميل:</strong> <span className="font-bold text-[#141414]">{selectedTicket.client_name} ({selectedTicket.client_phone})</span></div>
                 <div><strong className="text-[#707070]">الشرح:</strong> <span className="text-[#141414]">{selectedTicket.description}</span></div>
                 <div><strong className="text-[#707070]">المسؤول الحالي:</strong> <span className="font-bold text-[#141414]">{selectedTicket.assigned_agent}</span></div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#141414] mb-1">مبلغ تسوية الشكوى الفعلي عند إصدار سند الصرف (⃁)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={settlementAmount}
+                  onChange={(e) => setSettlementAmount(e.target.value)}
+                  placeholder="أدخل مبلغ التسوية بالريال"
+                  className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none"
+                />
               </div>
 
               <div className="flex gap-2 justify-end pt-3 border-t border-[#e0e0e0] flex-wrap">

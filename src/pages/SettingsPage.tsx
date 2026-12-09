@@ -224,7 +224,7 @@ export const SettingsPage: React.FC = () => {
 
   // Section 4: Contacts & Social Media State
   const [whatsappNumber, setWhatsappNumber] = useState('+966594249640');
-  const [supportHotline, setSupportHotline] = useState('920000000');
+  const [supportHotline, setSupportHotline] = useState('');
   const [twitterUrl, setTwitterUrl] = useState('https://x.com/alsalim_group');
   const [instagramUrl, setInstagramUrl] = useState('https://instagram.com/alsalim_group');
   const [linkedinUrl, setLinkedinUrl] = useState('https://linkedin.com/company/alsalim-group');

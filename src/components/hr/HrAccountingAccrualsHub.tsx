@@ -40,14 +40,71 @@ export interface PersistedAccrualRun {
   accrual_month: string;
   employees_count: number;
   eosb_provision: number;
+  eosb_provision_amount: number;
   leave_provision: number;
+  leave_provision_amount: number;
   ticket_provision: number;
+  ticket_provision_amount: number;
   medical_amortization: number;
+  medical_amortization_amount: number;
   total_accrual: number;
+  total_accrual_amount: number;
   gl_journal_ref: string;
   status: string;
   created_at: string;
 }
+
+const normalizePersistedAccrualRun = (raw: any, fallbackCompany: string): PersistedAccrualRun => {
+  const eosb = Number(raw?.eosb_provision_amount ?? raw?.eosb_provision ?? raw?.total_eos_accrual ?? 0) || 0;
+  const leave = Number(raw?.leave_provision_amount ?? raw?.leave_provision ?? raw?.total_leave_accrual ?? 0) || 0;
+  const ticket = Number(raw?.ticket_provision_amount ?? raw?.ticket_provision ?? raw?.total_ticket_accrual ?? 0) || 0;
+  const medical = Number(raw?.medical_amortization_amount ?? raw?.medical_amortization ?? 0) || 0;
+  const total =
+    Number(
+      raw?.total_accrual_amount ??
+        raw?.total_accrual ??
+        Math.round((eosb + leave + ticket + medical) * 100) / 100
+    ) || 0;
+  return {
+    ...raw,
+    id: String(raw?.id || `ACC-${Date.now()}`),
+    company_id: String(raw?.company_id || fallbackCompany).toUpperCase(),
+    accrual_month: String(raw?.accrual_month || new Date().toISOString().slice(0, 7)),
+    employees_count: Number(raw?.employees_count ?? 0) || 0,
+    eosb_provision: eosb,
+    eosb_provision_amount: eosb,
+    leave_provision: leave,
+    leave_provision_amount: leave,
+    ticket_provision: ticket,
+    ticket_provision_amount: ticket,
+    medical_amortization: medical,
+    medical_amortization_amount: medical,
+    total_accrual: total,
+    total_accrual_amount: total,
+    gl_journal_ref: String(raw?.gl_journal_ref || ''),
+    status: String(raw?.status || 'مرحل للأستاذ العام'),
+    created_at: String(raw?.created_at || new Date().toISOString().slice(0, 10)).slice(0, 10),
+  };
+};
+
+const normalizeEmployeeAllocations = (rawAllocs: any): CostCenterAllocation[] => {
+  if (!Array.isArray(rawAllocs) || rawAllocs.length === 0) return [];
+  return rawAllocs
+    .map((a: any) => {
+      const code = String(a?.code || a?.costCenterCode || '').trim();
+      const name = String(a?.name || a?.costCenterName || code).trim();
+      const percent = Number(a?.percent ?? a?.percentage ?? 0) || 0;
+      return {
+        code,
+        name,
+        percent,
+        costCenterCode: code,
+        costCenterName: name,
+        percentage: percent,
+      };
+    })
+    .filter((a) => Boolean(a.code) && a.percent > 0);
+};
 
 interface HrAccountingAccrualsHubProps {
   employees: AccrualEmployeeSummary[];
@@ -84,6 +141,9 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
   onUpdateEmployeeAllocation,
 }) => {
   const { addNotification } = useAppStore();
+  const isAllCompanies = !companyCode || companyCode.toUpperCase() === 'ALL';
+  const safeCompany = (isAllCompanies ? 'SAF' : companyCode.toUpperCase()) as any;
+
   const [activeSubTab, setActiveSubTab] = useState<'ACCRUALS' | 'COST_CENTERS' | 'LEAVE_PAYOUT'>(
     'ACCRUALS'
   );
@@ -91,13 +151,28 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
     payrollMonth || new Date().toISOString().slice(0, 7)
   );
   const [accrualRuns, setAccrualRuns] = useState<PersistedAccrualRun[]>([]);
+  const [liveCostCenters, setLiveCostCenters] = useState<Array<{ code: string; name: string }>>([]);
 
   // Cost Center Split Editor State
   const [selectedEmpId, setSelectedEmpId] = useState<string>(employees[0]?.id || '');
   const [selectedPayGroup, setSelectedPayGroup] = useState<PayGroupType>('الإدارة العامة');
   const [allocRows, setAllocRows] = useState<CostCenterAllocation[]>([
-    { code: 'CC-HQ-ADM', name: 'الإدارة العامة والمركز الرئيسي', percent: 60 },
-    { code: 'CC-OPS-RYD', name: 'عمليات واستقدام فرع الرياض', percent: 40 },
+    {
+      code: 'CC-HQ-ADM',
+      name: 'الإدارة العامة والمركز الرئيسي',
+      percent: 60,
+      costCenterCode: 'CC-HQ-ADM',
+      costCenterName: 'الإدارة العامة والمركز الرئيسي',
+      percentage: 60,
+    },
+    {
+      code: 'CC-OPS-RYD',
+      name: 'عمليات واستقدام فرع الرياض',
+      percent: 40,
+      costCenterCode: 'CC-OPS-RYD',
+      costCenterName: 'عمليات واستقدام فرع الرياض',
+      percentage: 40,
+    },
   ]);
 
   // Advance Leave Salary Payout State
@@ -106,24 +181,117 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
   const [ticketPayout, setTicketPayout] = useState<number>(2400);
 
   useEffect(() => {
+    if (payrollMonth) {
+      setSelectedMonth(payrollMonth);
+    }
+  }, [payrollMonth]);
+
+  // Sync selected employee IDs when employees list changes (e.g. company switch)
+  useEffect(() => {
+    if (employees.length === 0) {
+      setSelectedEmpId('');
+      setLeaveEmpId('');
+      return;
+    }
+    if (!selectedEmpId || !employees.some((e) => e.id === selectedEmpId)) {
+      setSelectedEmpId(employees[0].id);
+    }
+    if (!leaveEmpId || !employees.some((e) => e.id === leaveEmpId)) {
+      setLeaveEmpId(employees[0].id);
+    }
+  }, [employees, selectedEmpId, leaveEmpId]);
+
+  // Sync PayGroup & saved cost_center_allocations whenever the selected employee changes
+  useEffect(() => {
+    const emp = employees.find((e) => e.id === selectedEmpId);
+    if (!emp) return;
+    if (emp.pay_group && PAY_GROUPS.includes(emp.pay_group as PayGroupType)) {
+      setSelectedPayGroup(emp.pay_group as PayGroupType);
+    } else {
+      setSelectedPayGroup('الإدارة العامة');
+    }
+    const savedAllocs = normalizeEmployeeAllocations(emp.cost_center_allocations);
+    if (savedAllocs.length > 0) {
+      setAllocRows(savedAllocs);
+    } else {
+      setAllocRows([
+        {
+          code: 'CC-HQ-ADM',
+          name: 'الإدارة العامة والمركز الرئيسي',
+          percent: 60,
+          costCenterCode: 'CC-HQ-ADM',
+          costCenterName: 'الإدارة العامة والمركز الرئيسي',
+          percentage: 60,
+        },
+        {
+          code: 'CC-OPS-RYD',
+          name: 'عمليات واستقدام فرع الرياض',
+          percent: 40,
+          costCenterCode: 'CC-OPS-RYD',
+          costCenterName: 'عمليات واستقدام فرع الرياض',
+          percentage: 40,
+        },
+      ]);
+    }
+  }, [selectedEmpId, employees]);
+
+  useEffect(() => {
     let mounted = true;
-    realErpDataStore.getRecords<PersistedAccrualRun>('hr_accrual_runs', []).then((rows) => {
+    const targetFilter = isAllCompanies ? 'all' : safeCompany;
+    Promise.all([
+      realErpDataStore.getRecords<any>('hr_accrual_runs', [], targetFilter),
+      realErpDataStore.getRecords<any>('cost_centers', [], targetFilter),
+    ]).then(([rows, ccs]) => {
       if (!mounted) return;
-      setAccrualRuns(Array.isArray(rows) ? rows : []);
+      const normalizedRuns = (Array.isArray(rows) ? rows : [])
+        .map((r) => normalizePersistedAccrualRun(r, safeCompany))
+        .filter((r) =>
+          isAllCompanies
+            ? r.company_id.toUpperCase() !== 'KAS'
+            : r.company_id.toUpperCase() === String(safeCompany).toUpperCase()
+        );
+      setAccrualRuns(normalizedRuns);
+
+      const scopedCcs = (Array.isArray(ccs) ? ccs : [])
+        .filter((c) => {
+          const cid = String(c?.company_id || 'SAF').toUpperCase();
+          return isAllCompanies ? cid !== 'KAS' : cid === String(safeCompany).toUpperCase();
+        })
+        .map((c) => ({
+          code: String(c?.code || c?.id || '').trim(),
+          name: String(c?.name || c?.name_ar || 'مركز تكلفة').trim(),
+        }))
+        .filter((c) => Boolean(c.code));
+      setLiveCostCenters(scopedCcs);
     });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [companyCode, isAllCompanies, safeCompany]);
+
+  const availableCostCenters = useMemo(() => {
+    const map = new Map<string, { code: string; name: string }>();
+    STANDARD_COST_CENTERS.forEach((cc) => map.set(cc.code, cc));
+    liveCostCenters.forEach((cc) => map.set(cc.code, cc));
+    allocRows.forEach((row) => {
+      if (row.code && !map.has(row.code)) {
+        map.set(row.code, { code: row.code, name: row.name || row.code });
+      }
+    });
+    return Array.from(map.values());
+  }, [liveCostCenters, allocRows]);
 
   const liveAccrualPreview = useMemo(
     () =>
-      WpsPayrollEngine.buildMonthlyHrAccrualsJournal(selectedMonth, companyCode, employees),
-    [selectedMonth, companyCode, employees]
+      WpsPayrollEngine.buildMonthlyHrAccrualsJournal(selectedMonth, safeCompany, employees),
+    [selectedMonth, safeCompany, employees]
   );
 
   const allocTotalPercent = useMemo(
-    () => allocRows.reduce((s, r) => s + (Number(r.percent) || 0), 0),
+    () =>
+      Math.round(
+        allocRows.reduce((s, r) => s + (Number(r.percent ?? r.percentage) || 0), 0) * 100
+      ) / 100,
     [allocRows]
   );
 
@@ -143,8 +311,29 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
   );
 
   const handlePostMonthlyAccruals = async () => {
+    if (employees.length === 0 || liveAccrualPreview.employeesCount <= 0) {
+      addNotification({
+        type: 'warning',
+        title: 'لا يوجد موظفون نشطون لاحتساب المخصصات',
+        message: 'لا يمكن ترحيل قيد مخصصات IAS 19 بدون كوادر نشطة في هذه المنشأة.',
+      });
+      return;
+    }
+
+    const jp = liveAccrualPreview.journalPayload;
+    if (!jp.lines || jp.lines.length < 2 || jp.totalDebit <= 0 || !jp.isBalanced) {
+      addNotification({
+        type: 'warning',
+        title: 'قيمة قيد المخصصات غير صالحة',
+        message: 'لا توجد مبالغ مخصصات مستحقة قابلة للترحيل لهذا الشهر.',
+      });
+      return;
+    }
+
     const existing = accrualRuns.find(
-      (r) => r.accrual_month === selectedMonth && r.company_id === companyCode
+      (r) =>
+        r.accrual_month === selectedMonth &&
+        String(r.company_id || '').toUpperCase() === String(safeCompany).toUpperCase()
     );
     if (existing) {
       addNotification({
@@ -155,57 +344,70 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
       return;
     }
 
-    const safeCompany = (companyCode === 'ALL' ? 'SAF' : companyCode) as any;
     const jvRef = `JV-ACC-${safeCompany}-${selectedMonth}`;
-    const jp = liveAccrualPreview.journalPayload;
+    const jvRes = journalEngine.createJournalEntry(safeCompany, {
+      entryDate: jp.entryDate,
+      entryType: 'AUTOMATIC',
+      sourceModule: 'HR_PAYROLL',
+      sourceReference: jvRef,
+      description: jp.description,
+      createdBy: 'محرك المخصصات المالي للموارد البشرية (IAS 19)',
+      autoPost: true,
+      lines: jp.lines.map((l) => ({
+        accountCode: l.accountCode,
+        accountName: l.accountName,
+        debit: l.debit,
+        credit: l.credit,
+        costCenterCode: l.costCenterCode || 'CC-HR-ACC',
+        description: l.memo,
+      })),
+    });
 
-    try {
-      journalEngine.createJournalEntry(safeCompany, {
-        entryDate: jp.entryDate,
-        entryType: 'AUTOMATIC',
-        sourceModule: 'HR_PAYROLL',
-        sourceReference: jvRef,
-        description: jp.description,
-        createdBy: 'محرك المخصصات المالي للموارد البشرية (IAS 19)',
-        autoPost: true,
-        lines: jp.lines.map((l) => ({
-          accountCode: l.accountCode,
-          accountName: l.accountName,
-          debit: l.debit,
-          credit: l.credit,
-          costCenterCode: l.costCenterCode || 'CC-HR-ACC',
-          description: l.memo,
-        })),
+    if (jvRes.error || !jvRes.entry) {
+      addNotification({
+        type: 'error',
+        title: 'تعذر ترحيل قيد المخصصات الشهرية',
+        message: jvRes.error || `الفترة المحاسبية لشهر ${selectedMonth} مقفلة مالياً — لم يتم تسجيل الدورة كمرحلة.`,
       });
-    } catch {
-      // Continues to store record below
+      return;
     }
 
+    const postedRef = jvRes.entry.entryNumber || jvRef;
     await realErpDataStore.addRecord('company_journal_entries', {
-      id: `jv-hracc-${Date.now()}`,
+      id: jvRes.entry.id,
       company_id: safeCompany,
-      ref_no: jvRef,
+      entry_number: postedRef,
+      ref_no: postedRef,
+      entry_date: jp.entryDate,
       date: jp.entryDate,
       branch: 'المركز المالي الرئيسي',
       description: jp.description,
       total_debit: jp.totalDebit,
       total_credit: jp.totalCredit,
-      status: 'معتمد',
-      lines: jp.lines,
+      status: 'POSTED',
+      source_module: 'HR_PAYROLL',
+      source_reference: jvRef,
+      lines: jvRes.entry.lines,
+      _autoJournalPosted: true,
       created_at: new Date().toISOString(),
     });
 
     const newRun: PersistedAccrualRun = {
-      id: `ACC-${selectedMonth}-${Date.now().toString().slice(-4)}`,
-      company_id: companyCode,
+      id: `ACC-${safeCompany}-${selectedMonth}-${Date.now().toString().slice(-4)}`,
+      company_id: String(safeCompany),
       accrual_month: selectedMonth,
       employees_count: liveAccrualPreview.employeesCount,
       eosb_provision: liveAccrualPreview.eosbProvisionAmount,
+      eosb_provision_amount: liveAccrualPreview.eosbProvisionAmount,
       leave_provision: liveAccrualPreview.leaveProvisionAmount,
+      leave_provision_amount: liveAccrualPreview.leaveProvisionAmount,
       ticket_provision: liveAccrualPreview.ticketProvisionAmount,
+      ticket_provision_amount: liveAccrualPreview.ticketProvisionAmount,
       medical_amortization: liveAccrualPreview.medicalAmortizationAmount,
+      medical_amortization_amount: liveAccrualPreview.medicalAmortizationAmount,
       total_accrual: liveAccrualPreview.totalAccrualAmount,
-      gl_journal_ref: jvRef,
+      total_accrual_amount: liveAccrualPreview.totalAccrualAmount,
+      gl_journal_ref: postedRef,
       status: 'مرحل للأستاذ العام',
       created_at: new Date().toISOString().slice(0, 10),
     };
@@ -216,16 +418,60 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
     addNotification({
       type: 'success',
       title: 'تم ترحيل قيد المخصصات الشهرية المتوازن (IAS 19)',
-      message: `إجمالي المخصصات المرحلة للأستاذ العام: ⃁ ${newRun.total_accrual.toLocaleString()} بمرجع (${jvRef}).`,
+      message: `إجمالي المخصصات المرحلة للأستاذ العام بتاريخ (${jp.entryDate}): ⃁ ${newRun.total_accrual_amount.toLocaleString()} بمرجع (${postedRef}).`,
     });
   };
 
   const handleSaveCostCenterSplit = async () => {
+    if (allocRows.length === 0) {
+      addNotification({
+        type: 'error',
+        title: 'لا توجد مراكز تكلفة محددة',
+        message: 'يرجى إضافة مركز تكلفة واحد على الأقل قبل الحفظ.',
+      });
+      return;
+    }
+
+    const hasInvalidPct = allocRows.some((r) => {
+      const pct = Number(r.percent ?? r.percentage);
+      return !Number.isFinite(pct) || pct <= 0 || pct > 100;
+    });
+    if (hasInvalidPct) {
+      addNotification({
+        type: 'error',
+        title: 'نسبة توزيع غير صالحة',
+        message: 'يجب أن تكون نسبة كل مركز تكلفة أكبر من 0% وألا تتجاوز 100%.',
+      });
+      return;
+    }
+
+    const seenCodes = new Set<string>();
+    for (const row of allocRows) {
+      const normCode = String(row.code || row.costCenterCode || '').trim().toUpperCase();
+      if (!normCode) {
+        addNotification({
+          type: 'error',
+          title: 'مركز تكلفة غير محدد',
+          message: 'يرجى اختيار رمز مركز التكلفة لكل سطر.',
+        });
+        return;
+      }
+      if (seenCodes.has(normCode)) {
+        addNotification({
+          type: 'error',
+          title: 'تكرار مركز التكلفة',
+          message: `لا يمكن تكرار نفس مركز التكلفة (${normCode}) لنفس الموظف — ادمج النسبة في سطر واحد.`,
+        });
+        return;
+      }
+      seenCodes.add(normCode);
+    }
+
     if (Math.abs(allocTotalPercent - 100) > 0.01) {
       addNotification({
         type: 'error',
         title: 'عدم اتزان نسب مراكز التكلفة',
-        message: `يجب أن يساوي مجموع نسب التوزيع 100% تماماً (المجموع الحالي: ${allocTotalPercent}%).`,
+        message: `يجب أن يساوي مجموع نسب التوزيع 100% تماماً دون زيادة أو نقصان (المجموع الحالي: ${allocTotalPercent}%).`,
       });
       return;
     }
@@ -233,78 +479,114 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
     const emp = employees.find((e) => e.id === selectedEmpId);
     if (!emp) return;
 
-    await realErpDataStore.updateRecord('hr_employees', emp.id, {
-      pay_group: selectedPayGroup,
-      cost_center_allocations: allocRows,
-    } as any);
+    const dualSchemaAllocs: CostCenterAllocation[] = allocRows.map((r) => {
+      const code = String(r.code || r.costCenterCode || '').trim();
+      const name = String(r.name || r.costCenterName || code).trim();
+      const pct = Math.round((Number(r.percent ?? r.percentage) || 0) * 100) / 100;
+      return {
+        code,
+        name,
+        percent: pct,
+        costCenterCode: code,
+        costCenterName: name,
+        percentage: pct,
+      };
+    });
 
+    const primaryAlloc = dualSchemaAllocs[0];
+    const updatedEmpPayload = {
+      pay_group: selectedPayGroup,
+      cost_center_code: primaryAlloc?.code || '',
+      cost_center: primaryAlloc?.name || '',
+      allocation_percent: 100,
+      cost_center_allocations: dualSchemaAllocs,
+    };
+
+    await Promise.all([
+      realErpDataStore.updateRecord('hr_employees', emp.id, updatedEmpPayload as any),
+      realErpDataStore.updateRecord('employees', emp.id, updatedEmpPayload as any),
+    ]);
+
+    setAllocRows(dualSchemaAllocs);
     if (onUpdateEmployeeAllocation) {
-      onUpdateEmployeeAllocation(emp.id, selectedPayGroup, allocRows);
+      onUpdateEmployeeAllocation(emp.id, selectedPayGroup, dualSchemaAllocs);
     }
 
     addNotification({
       type: 'success',
       title: 'حفظ توزيع مراكز التكلفة ومجموعة الرواتب',
-      message: `تم ربط الموظف (${emp.name}) بمجموعة (${selectedPayGroup}) وتوزيع راتبه على (${allocRows.length}) مراكز تكلفة.`,
+      message: `تم ربط الموظف (${emp.name}) بمجموعة (${selectedPayGroup}) وتوزيع راتبه بنسبة 100% على (${dualSchemaAllocs.length}) مراكز تكلفة.`,
     });
   };
 
   const handlePostAdvanceLeaveSalary = async () => {
     if (!selectedLeaveEmp || advanceLeavePreview.totalUpfrontPayout <= 0) return;
-    const safeCompany = (companyCode === 'ALL' ? 'SAF' : companyCode) as any;
     const todayIso = new Date().toISOString().slice(0, 10);
-    const jvRef = `JV-LVPAY-${selectedLeaveEmp.employee_code}-${Date.now().toString().slice(-4)}`;
+    const jvRef = `JV-LVPAY-${selectedLeaveEmp.employee_code || selectedLeaveEmp.id}-${Date.now().toString().slice(-4)}`;
     const amt = advanceLeavePreview.totalUpfrontPayout;
+    const desc = `صرف مستحقات الإجازة السنوية مقدماً (${approvedLeaveDays} يوماً) وتذكرة السفر للموظف ${selectedLeaveEmp.name}`;
 
-    try {
-      journalEngine.createJournalEntry(safeCompany, {
-        entryDate: todayIso,
-        entryType: 'AUTOMATIC',
-        sourceModule: 'HR_PAYROLL',
-        sourceReference: jvRef,
-        description: `صرف مستحقات الإجازة السنوية مقدماً (${approvedLeaveDays} يوماً) وتذكرة السفر للموظف ${selectedLeaveEmp.name}`,
-        createdBy: 'إدارة الموارد البشرية والمالية',
-        autoPost: true,
-        lines: [
-          {
-            accountCode: '210201',
-            accountName: 'الرواتب والأجور المستحقة ومخصصات الإجازات والتذاكر',
-            debit: amt,
-            credit: 0,
-            costCenterCode: 'CC-HR-ACC',
-            description: `تسوية مخصص راتب إجازة (${approvedLeaveDays} يوماً) + تذكرة سفر`,
-          },
-          {
-            accountCode: '110201',
-            accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
-            debit: 0,
-            credit: amt,
-            costCenterCode: 'CC-HR-ACC',
-            description: `تحويل بنكي مقدم لمستحقات إجازة الموظف ${selectedLeaveEmp.name}`,
-          },
-        ],
+    const jvRes = journalEngine.createJournalEntry(safeCompany, {
+      entryDate: todayIso,
+      entryType: 'AUTOMATIC',
+      sourceModule: 'HR_PAYROLL',
+      sourceReference: jvRef,
+      description: desc,
+      createdBy: 'إدارة الموارد البشرية والمالية',
+      autoPost: true,
+      lines: [
+        {
+          accountCode: '210201',
+          accountName: 'الرواتب والأجور المستحقة ومخصصات الإجازات والتذاكر',
+          debit: amt,
+          credit: 0,
+          costCenterCode: 'CC-HR-ACC',
+          description: `تسوية مخصص راتب إجازة (${approvedLeaveDays} يوماً) + تذكرة سفر`,
+        },
+        {
+          accountCode: '110201',
+          accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
+          debit: 0,
+          credit: amt,
+          costCenterCode: 'CC-HR-ACC',
+          description: `تحويل بنكي مقدم لمستحقات إجازة الموظف ${selectedLeaveEmp.name}`,
+        },
+      ],
+    });
+
+    if (jvRes.error || !jvRes.entry) {
+      addNotification({
+        type: 'error',
+        title: 'تعذر صرف راتب الإجازة مقدماً',
+        message: jvRes.error || 'الفترة المحاسبية مقفلة مالياً — لا يمكن ترحيل قيد الصرف.',
       });
-    } catch {
-      // Continues below
+      return;
     }
 
+    const postedRef = jvRes.entry.entryNumber || jvRef;
     await realErpDataStore.addRecord('company_journal_entries', {
-      id: `jv-lvpay-${Date.now()}`,
+      id: jvRes.entry.id,
       company_id: safeCompany,
-      ref_no: jvRef,
+      entry_number: postedRef,
+      ref_no: postedRef,
+      entry_date: todayIso,
       date: todayIso,
       branch: 'المركز المالي الرئيسي',
-      description: `صرف راتب الإجازة السنوية مقدماً للموظف ${selectedLeaveEmp.name}`,
+      description: desc,
       total_debit: amt,
       total_credit: amt,
-      status: 'معتمد',
+      status: 'POSTED',
+      source_module: 'HR_PAYROLL',
+      source_reference: jvRef,
+      lines: jvRes.entry.lines,
+      _autoJournalPosted: true,
       created_at: new Date().toISOString(),
     });
 
     addNotification({
       type: 'success',
       title: 'تم صرف راتب الإجازة مقدماً وترحيل القيد',
-      message: `صُرف مبلغ ⃁ ${amt.toLocaleString()} للموظف ${selectedLeaveEmp.name} وقُيد على حساب المخصصات (210201) بالمرجع ${jvRef}.`,
+      message: `صُرف مبلغ ⃁ ${amt.toLocaleString()} للموظف ${selectedLeaveEmp.name} وقُيد على حساب المخصصات (210201) بالمرجع (${postedRef}).`,
     });
   };
 
@@ -518,17 +800,25 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
                   <select
                     value={row.code}
                     onChange={(e) => {
-                      const found = STANDARD_COST_CENTERS.find((c) => c.code === e.target.value);
+                      const found = availableCostCenters.find((c) => c.code === e.target.value);
                       if (!found) return;
                       setAllocRows((prev) =>
                         prev.map((r, i) =>
-                          i === idx ? { ...r, code: found.code, name: found.name } : r
+                          i === idx
+                            ? {
+                                ...r,
+                                code: found.code,
+                                name: found.name,
+                                costCenterCode: found.code,
+                                costCenterName: found.name,
+                              }
+                            : r
                         )
                       );
                     }}
                     className="flex-1 px-3 py-2 rounded-[12px] bg-[#ffffff] border border-[#e0e0e0] text-xs font-bold text-[#141414]"
                   >
-                    {STANDARD_COST_CENTERS.map((cc) => (
+                    {availableCostCenters.map((cc) => (
                       <option key={cc.code} value={cc.code}>
                         {cc.code} — {cc.name}
                       </option>
@@ -544,7 +834,9 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
                       onChange={(e) => {
                         const val = Number(e.target.value) || 0;
                         setAllocRows((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, percent: val } : r))
+                          prev.map((r, i) =>
+                            i === idx ? { ...r, percent: val, percentage: val } : r
+                          )
                         );
                       }}
                       className="w-20 px-3 py-2 rounded-[12px] bg-[#ffffff] border border-[#e0e0e0] text-xs font-mono font-bold text-center text-[#141414]"
@@ -568,16 +860,27 @@ export const HrAccountingAccrualsHub: React.FC<HrAccountingAccrualsHubProps> = (
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const usedCodes = new Set(allocRows.map((r) => r.code));
+                  const nextCenter =
+                    availableCostCenters.find((c) => !usedCodes.has(c.code)) ||
+                    availableCostCenters[0] || {
+                      code: 'CC-SHL-01',
+                      name: 'مركز الإيواء النموذجي والضيافة',
+                    };
+                  const remPct = Math.max(1, Math.round((100 - allocTotalPercent) * 100) / 100);
                   setAllocRows((prev) => [
                     ...prev,
                     {
-                      code: 'CC-SHL-01',
-                      name: 'مركز الإيواء النموذجي والضيافة',
-                      percent: Math.max(0, 100 - allocTotalPercent),
+                      code: nextCenter.code,
+                      name: nextCenter.name,
+                      percent: remPct,
+                      costCenterCode: nextCenter.code,
+                      costCenterName: nextCenter.name,
+                      percentage: remPct,
                     },
-                  ])
-                }
+                  ]);
+                }}
                 className="px-4 py-2 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-xs font-bold text-[#141414] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />

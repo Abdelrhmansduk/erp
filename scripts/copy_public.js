@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -35,4 +36,38 @@ if (fs.existsSync(publicDir)) {
       }
     }
   }
+}
+
+// Stamp synchronized content-hashed ServiceWorker cache version across dist/sw.js and dist/index.html
+const distSwPath = path.join(distDir, 'sw.js');
+const distHtmlPath = path.join(distDir, 'index.html');
+if (fs.existsSync(distSwPath) && fs.existsSync(distHtmlPath)) {
+  const swText = fs.readFileSync(distSwPath, 'utf8');
+  const htmlText = fs.readFileSync(distHtmlPath, 'utf8');
+  const buildHash = crypto
+    .createHash('sha256')
+    .update(htmlText)
+    .update(swText)
+    .digest('hex')
+    .slice(0, 10);
+  const buildDate = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const autoCacheVersion = `khalid-erp-pwa-build-${buildDate}-${buildHash}`;
+
+  const nextSw = swText.replace(
+    /const CACHE_NAME\s*=\s*['"][^'"]+['"];/,
+    `const CACHE_NAME = '${autoCacheVersion}';`
+  );
+  const nextHtml = htmlText
+    .replace(
+      /var CURRENT_SW_CACHE\s*=\s*['"][^'"]+['"];/,
+      `var CURRENT_SW_CACHE = '${autoCacheVersion}';`
+    )
+    .replace(
+      /\[PWA\] ServiceWorker [^\s]+ registered successfully:/,
+      `[PWA] ServiceWorker ${buildDate}-${buildHash} registered successfully:`
+    );
+
+  fs.writeFileSync(distSwPath, nextSw, 'utf8');
+  fs.writeFileSync(distHtmlPath, nextHtml, 'utf8');
+  console.log(`[BuildCache] Synchronized SW cache version: ${autoCacheVersion}`);
 }

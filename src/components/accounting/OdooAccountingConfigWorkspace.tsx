@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   CheckCircle2,
   CalendarClock,
@@ -9,6 +9,8 @@ import {
   FileCheck,
   Receipt,
   ShieldCheck,
+  Upload,
+  FileText,
 } from 'lucide-react';
 import {
   odooAccountingConfigService,
@@ -20,43 +22,60 @@ import { CompanyId } from '../../types';
 import { formatSarCurrency } from '../../utils/currencyFormat';
 import { useAppStore } from '../../stores/appStore';
 
+export type OdooConfigSubTab = 'payment-terms' | 'fiscal-positions' | 'recon-models';
+
 interface OdooAccountingConfigWorkspaceProps {
   companyId: CompanyId;
   companyName: string;
+  initialSubTab?: OdooConfigSubTab;
   onJournalPosted?: () => void;
 }
+
+const SAMPLE_SAUDI_BANK_STATEMENT_MT940 = [
+  ':61:2608120812D28,75NTRFSARIE-9901',
+  ':86:SARIE TRANSFER FEE رسوم تحويل سريع مصرف الراجحي',
+  ':61:2608140814D172,50NTRFMADA-4412',
+  ':86:MADA POS FEE عمولة نقاط بيع مدى وبوابة سداد',
+  ':61:2608150815D18,40NTRFFX-7730',
+  ':86:FX DIFF فروق عملة وتقريب حوالة وكيل خارجي',
+].join('\n');
 
 export const OdooAccountingConfigWorkspace: React.FC<OdooAccountingConfigWorkspaceProps> = ({
   companyId,
   companyName,
+  initialSubTab = 'payment-terms',
   onJournalPosted,
 }) => {
   const { addNotification } = useAppStore();
-  const [activeSubTab, setActiveSubTab] = useState<
-    'payment-terms' | 'fiscal-positions' | 'recon-models'
-  >('payment-terms');
+  const [activeSubTab, setActiveSubTab] = useState<OdooConfigSubTab>(initialSubTab);
 
-  // 1. Payment Terms & Early Pay Discount state
-  const [paymentTerms] = useState<OdooPaymentTerm[]>(() =>
-    odooAccountingConfigService.getPaymentTerms()
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
+
+  // 1. Payment Terms & Early Pay Discount state (company-scoped)
+  const [paymentTerms, setPaymentTerms] = useState<OdooPaymentTerm[]>(() =>
+    odooAccountingConfigService.getPaymentTerms(companyId)
   );
   const [selectedTermId, setSelectedTermId] = useState<string>('PT-NET30-2PCT');
   const [simInvoiceAmount, setSimInvoiceAmount] = useState<number>(25000);
   const [simCustomerName, setSimCustomerName] = useState<string>('شركة المدار للتشغيل والصيانة');
   const [simInvoiceRef, setSimInvoiceRef] = useState<string>('INV-B2B-2026-409');
 
-  // 2. Fiscal Positions state
-  const [fiscalPositions] = useState<OdooFiscalPosition[]>(() =>
-    odooAccountingConfigService.getFiscalPositions()
+  // 2. Fiscal Positions state (company-scoped)
+  const [fiscalPositions, setFiscalPositions] = useState<OdooFiscalPosition[]>(() =>
+    odooAccountingConfigService.getFiscalPositions(companyId)
   );
   const [selectedFpId, setSelectedFpId] = useState<string>('FP-CORPORATE-B2B-15');
   const [fpSimBaseAmount, setFpSimBaseAmount] = useState<number>(40000);
   const [fpPartnerName, setFpPartnerName] = useState<string>('مجموعة الخليج للمقاولات والتوريد');
   const [fpRefNumber, setFpRefNumber] = useState<string>('FP-TRX-2026-812');
 
-  // 3. Bank Reconciliation Models state
-  const [reconModels] = useState<OdooReconciliationModel[]>(() =>
-    odooAccountingConfigService.getReconciliationModels()
+  // 3. Bank Reconciliation Models state (company-scoped)
+  const [reconModels, setReconModels] = useState<OdooReconciliationModel[]>(() =>
+    odooAccountingConfigService.getReconciliationModels(companyId)
   );
   const [bankFeedLines, setBankFeedLines] = useState<
     Array<{
@@ -69,16 +88,65 @@ export const OdooAccountingConfigWorkspace: React.FC<OdooAccountingConfigWorkspa
       postedEntryNo: string;
     }>
   >([]);
+  const [showPasteStatementBox, setShowPasteStatementBox] = useState<boolean>(false);
+  const [rawStatementInput, setRawStatementInput] = useState<string>('');
+
+  useEffect(() => {
+    const nextTerms = odooAccountingConfigService.getPaymentTerms(companyId);
+    const nextFps = odooAccountingConfigService.getFiscalPositions(companyId);
+    const nextModels = odooAccountingConfigService.getReconciliationModels(companyId);
+    setPaymentTerms(nextTerms);
+    setFiscalPositions(nextFps);
+    setReconModels(nextModels);
+    if (nextTerms.length > 0 && !nextTerms.some((t) => t.id === selectedTermId)) {
+      setSelectedTermId(nextTerms[0].id);
+    }
+    if (nextFps.length > 0 && !nextFps.some((f) => f.id === selectedFpId)) {
+      setSelectedFpId(nextFps[0].id);
+    }
+    setBankFeedLines([]);
+  }, [companyId]);
 
   const schedulePreview = odooAccountingConfigService.computeInstallmentSchedule(
     selectedTermId,
-    simInvoiceAmount
+    simInvoiceAmount,
+    undefined,
+    companyId
   );
 
   const fpMappingPreview = odooAccountingConfigService.applyFiscalPositionMapping(
     selectedFpId,
-    fpSimBaseAmount
+    fpSimBaseAmount,
+    companyId
   );
+
+  const handleLoadParsedBankStatement = (rawText: string, sourceTitle: string) => {
+    const parsed = odooAccountingConfigService.parseSaudiBankStatement(rawText, companyId);
+    if (parsed.length === 0) {
+      addNotification({
+        title: 'لم يتم العثور على سطور بنكية صالحة',
+        message: 'يرجى التأكد من صيغة كشف MT940 (:61: / :86:) أو CSV (date,reference,description,amount).',
+        type: 'warning',
+      });
+      return;
+    }
+    const nextLines = parsed.map((p, idx) => ({
+      id: `stmt-${companyId}-${Date.now()}-${idx}`,
+      ref: p.reference,
+      date: p.date,
+      label: p.description,
+      amountSar: p.amountSar,
+      reconciled: false,
+      postedEntryNo: '',
+    }));
+    setBankFeedLines(nextLines);
+    setShowPasteStatementBox(false);
+    addNotification({
+      title: sourceTitle,
+      message: `تم تحليل واستيراد (${nextLines.length}) سطور من الكشف البنكي ومطابقتها مبدئياً مع نماذج التسوية لشركة (${companyName}).`,
+      type: 'success',
+    });
+  };
 
   const handlePostEarlyDiscount = () => {
     try {
@@ -130,7 +198,7 @@ export const OdooAccountingConfigWorkspace: React.FC<OdooAccountingConfigWorkspa
     const line = bankFeedLines.find((l) => l.id === lineId);
     if (!line || line.reconciled) return;
     const matchedModel =
-      odooAccountingConfigService.matchBankStatementLine(line.label, line.amountSar) ||
+      odooAccountingConfigService.matchBankStatementLine(line.label, line.amountSar, companyId) ||
       reconModels[0];
 
     try {
@@ -139,6 +207,7 @@ export const OdooAccountingConfigWorkspace: React.FC<OdooAccountingConfigWorkspa
         statementRef: line.ref,
         statementLabel: line.label,
         totalWriteOffSar: line.amountSar,
+        entryDate: line.date,
       });
       setBankFeedLines((prev) =>
         prev.map((item) =>
@@ -587,8 +656,8 @@ export const OdooAccountingConfigWorkspace: React.FC<OdooAccountingConfigWorkspa
           </div>
 
           {/* Bank Statement Feed Lines Waiting for Reconciliation Model Execution */}
-          <div className="card-pricing p-6 bg-white rounded-3xl border border-[#e0e0e0] space-y-4">
-            <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#e0e0e0] pb-3">
+          <div className="card-pricing p-6 bg-white rounded-[24px] border border-[#e0e0e0] space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-3 border-b border-[#e0e0e0] pb-3">
               <div>
                 <h4 className="text-sm font-bold text-[#141414] m-0 flex items-center gap-2">
                   <Receipt className="w-4 h-4 text-[#141414]" />
@@ -598,7 +667,80 @@ export const OdooAccountingConfigWorkspace: React.FC<OdooAccountingConfigWorkspa
                   بدلاً من إنشاء قيد يدوي، يطابق النظام الكلمات المفتاحية والمبلغ ويرحل قيد الشطب والضريبة بضغطة واحدة
                 </p>
               </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleLoadParsedBankStatement(
+                      SAMPLE_SAUDI_BANK_STATEMENT_MT940,
+                      'تم تحميل كشف الحساب البنكي التجريبي (MT940)'
+                    )
+                  }
+                  className="px-3.5 py-1.5 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>تحميل كشف حساب بنكي تجريبي</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPasteStatementBox((prev) => !prev)}
+                  className="px-3.5 py-1.5 rounded-full bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] hover:bg-[#e0e0e0] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>لصق كشف MT940 أو CSV</span>
+                </button>
+              </div>
             </div>
+
+            {showPasteStatementBox && (
+              <div className="p-4 rounded-[24px] bg-[#f3f3f3] border border-[#e0e0e0] space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-xs font-bold text-[#141414]">
+                    الصق محتوى كشف البنك بصيغة SWIFT MT940 (:61: / :86:) أو CSV (التاريخ,المرجع,البيان,المبلغ):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRawStatementInput(
+                        'date,reference,description,amount\n2026-08-18,SARIE-104,SARIE رسوم تحويل بنكي,-34.50\n2026-08-19,MADA-208,MADA POS عمولة نقاط بيع مدى,-149.50\n2026-08-20,FX-309,FX DIFF فرق صرف عملة وكيل,-12.00'
+                      )
+                    }
+                    className="px-3 py-1 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[11px] font-bold text-[#141414] cursor-pointer"
+                  >
+                    تعبئة مثال CSV جاهز
+                  </button>
+                </div>
+                <textarea
+                  rows={4}
+                  value={rawStatementInput}
+                  onChange={(e) => setRawStatementInput(e.target.value)}
+                  placeholder=":61:2608120812D28,75NTRFSARIE-99&#10;:86:SARIE BANK FEE رسوم تحويل سريع"
+                  className="w-full bg-[#ffffff] border border-[#e0e0e0] rounded-2xl p-3 text-xs font-mono text-[#141414] focus:outline-none focus:border-[#141414]"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasteStatementBox(false)}
+                    className="px-3.5 py-1.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-xs font-bold text-[#141414] cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleLoadParsedBankStatement(
+                        rawStatementInput,
+                        'تم تحليل واستيراد كشف الحساب البنكي بنجاح'
+                      )
+                    }
+                    className="px-4 py-1.5 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold cursor-pointer"
+                  >
+                    تحليل الكشف وإدراج السطور للمطابقة
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-right text-xs text-[#141414]">
@@ -613,45 +755,68 @@ export const OdooAccountingConfigWorkspace: React.FC<OdooAccountingConfigWorkspa
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e0e0e0]">
-                  {bankFeedLines.map((line) => {
-                    const matched =
-                      odooAccountingConfigService.matchBankStatementLine(
-                        line.label,
-                        line.amountSar
-                      ) || reconModels[0];
-                    return (
-                      <tr key={line.id} className="hover:bg-[#f3f3f3]">
-                        <td className="p-3 font-mono font-bold text-[#141414]">{line.ref}</td>
-                        <td className="p-3 font-mono text-[#707070]">{line.date}</td>
-                        <td className="p-3 font-bold text-[#141414]">{line.label}</td>
-                        <td className="p-3">
-                          <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
-                            {matched.code} → {matched.writeOffAccountCode}
-                          </span>
-                        </td>
-                        <td className="p-3 font-mono font-bold text-[#141414]">
-                          {formatSarCurrency(line.amountSar)}
-                        </td>
-                        <td className="p-3 text-center">
-                          {line.reconciled ? (
-                            <span className="pill-tag-mint text-[11px] font-mono">
-                              تمت التسوية ({line.postedEntryNo})
+                  {bankFeedLines.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-[#707070]">
+                        لا توجد سطور بنكية محملة حالياً. اضغط على (تحميل كشف حساب بنكي تجريبي) أو (لصق كشف MT940 أو CSV) أعلاه لتشغيل المطابقة الذكية.
+                      </td>
+                    </tr>
+                  ) : (
+                    bankFeedLines.map((line) => {
+                      const matched =
+                        odooAccountingConfigService.matchBankStatementLine(
+                          line.label,
+                          line.amountSar,
+                          companyId
+                        ) || reconModels[0];
+                      return (
+                        <tr key={line.id} className="hover:bg-[#f3f3f3]">
+                          <td className="p-3 font-mono font-bold text-[#141414]">{line.ref}</td>
+                          <td className="p-3 font-mono text-[#707070]">
+                            <input
+                              type="date"
+                              value={line.date}
+                              disabled={line.reconciled}
+                              onChange={(e) =>
+                                setBankFeedLines((prev) =>
+                                  prev.map((item) =>
+                                    item.id === line.id ? { ...item, date: e.target.value } : item
+                                  )
+                                )
+                              }
+                              className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-full px-2.5 py-1 text-[11px] font-mono text-[#141414]"
+                            />
+                          </td>
+                          <td className="p-3 font-bold text-[#141414]">{line.label}</td>
+                          <td className="p-3">
+                            <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
+                              {matched.code} → {matched.writeOffAccountCode}
                             </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleAutoReconcileLine(line.id)}
-                              className="button-primary-pill motion-spring-press"
-                              style={{ padding: '4px 14px', fontSize: '11px', minHeight: '28px' }}
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5 ml-1" />
-                              <span>تطبيق النموذج وترحيل القيد</span>
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                          </td>
+                          <td className="p-3 font-mono font-bold text-[#141414]">
+                            {formatSarCurrency(line.amountSar)}
+                          </td>
+                          <td className="p-3 text-center">
+                            {line.reconciled ? (
+                              <span className="pill-tag-mint text-[11px] font-mono">
+                                تمت التسوية ({line.postedEntryNo})
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAutoReconcileLine(line.id)}
+                                className="button-primary-pill motion-spring-press"
+                                style={{ padding: '4px 14px', fontSize: '11px', minHeight: '28px' }}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 ml-1" />
+                                <span>تطبيق النموذج وترحيل القيد</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>

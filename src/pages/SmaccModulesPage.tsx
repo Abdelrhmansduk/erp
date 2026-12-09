@@ -1,9 +1,12 @@
 import i18n from '../i18n/config';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useModalEscape } from '../hooks/useModalEscape';
 import { useAppStore } from '../stores/appStore';
+import { useCompany } from '../contexts/CompanyContext';
 import { exportData } from '../services/exportService';
 import { realErpDataStore } from '../services/realErpDataStore';
+import { journalEngine } from '../services/accounting/journalEngine';
+import { scopeRecordsForCompany } from '../services/kasTradeScope';
 import {
   Building2,
   Search,
@@ -32,28 +35,46 @@ import { EcommerceStore, EcommerceStoreOrder } from '../types';
 
 export interface SmaccFixedAsset {
   id: string;
+  company_id?: string;
+  code?: string;
   name: string;
   category: string;
   purchaseDate: string;
   cost: number;
+  depRate: number;
+  depreciationRate: number;
   accumulatedDep: number;
+  accumulatedDepreciation: number;
   netBookValue: number;
+  bookValue: number;
+  location?: string;
   status: string;
 }
 
 export interface SmaccInventoryItem {
   id: string;
+  company_id?: string;
   code: string;
+  sku: string;
   name: string;
   category: string;
+  warehouse?: string;
   qty: number;
+  currentStock: number;
+  quantity: number;
   unitPrice: number;
+  unit_price: number;
+  costPrice: number;
+  salePrice: number;
+  total_value: number;
   reorderLevel: number;
+  unit?: string;
   status: string;
 }
 
 export interface SmaccSalesRep {
   id: string;
+  company_id?: string;
   name: string;
   role: string;
   phone: string;
@@ -62,6 +83,84 @@ export interface SmaccSalesRep {
   pending: number;
   targetAchieved: string;
 }
+
+const normalizeFixedAssetRecord = (raw: any, fallbackCompanyId: string): SmaccFixedAsset => {
+  const cost = Number(raw?.cost ?? raw?.purchase_cost ?? 0) || 0;
+  const accDep = Number(raw?.accumulatedDepreciation ?? raw?.accumulatedDep ?? raw?.accumulated_dep ?? 0) || 0;
+  const rawBook = raw?.bookValue ?? raw?.netBookValue ?? raw?.net_book_value;
+  const bookVal = rawBook !== undefined && rawBook !== null ? (Number(rawBook) || 0) : Math.max(0, cost - accDep);
+  const rate = Number(raw?.depreciationRate ?? raw?.depRate ?? raw?.dep_rate ?? 20) || 20;
+  const id = String(raw?.id || raw?.code || `AST-${Date.now().toString().slice(-5)}`);
+  return {
+    ...raw,
+    id,
+    code: String(raw?.code || id),
+    company_id: String(raw?.company_id || fallbackCompanyId),
+    name: String(raw?.name || 'أصل ثابت'),
+    category: String(raw?.category || 'وسائل النقل'),
+    purchaseDate: String(raw?.purchaseDate || raw?.purchase_date || new Date().toISOString().slice(0, 10)),
+    cost,
+    depRate: rate,
+    depreciationRate: rate,
+    accumulatedDep: accDep,
+    accumulatedDepreciation: accDep,
+    netBookValue: bookVal,
+    bookValue: bookVal,
+    location: String(raw?.location || 'المركز الرئيسي'),
+    status: String(raw?.status || (bookVal <= 0 && cost > 0 ? 'مهلك بالكامل' : 'نشط')),
+  };
+};
+
+const normalizeInventoryItemRecord = (raw: any, fallbackCompanyId: string): SmaccInventoryItem => {
+  const code = String(raw?.sku || raw?.code || raw?.id || `INV-${Date.now().toString().slice(-5)}`);
+  const qty = Number(raw?.currentStock ?? raw?.qty ?? raw?.quantity ?? 0) || 0;
+  const costPrice = Number(raw?.costPrice ?? raw?.unitPrice ?? raw?.unit_price ?? raw?.salePrice ?? 0) || 0;
+  const salePrice = Number(raw?.salePrice ?? raw?.unitPrice ?? raw?.unit_price ?? costPrice) || 0;
+  const unitPrice = Number(raw?.unitPrice ?? raw?.unit_price ?? costPrice ?? salePrice) || 0;
+  const reorderLevel = Number(raw?.reorderLevel ?? raw?.reorder_level ?? 5) || 5;
+  const computedStatus =
+    raw?.status && String(raw.status).trim()
+      ? String(raw.status)
+      : qty <= 0
+      ? 'منتهي'
+      : qty <= reorderLevel
+      ? 'تحت الحد الأدنى'
+      : 'متوفر';
+  return {
+    ...raw,
+    id: String(raw?.id || code),
+    company_id: String(raw?.company_id || fallbackCompanyId),
+    code,
+    sku: code,
+    name: String(raw?.name || 'صنف مخزني'),
+    category: String(raw?.category || 'خدمات استقدام'),
+    warehouse: String(raw?.warehouse || 'المستودع الرئيسي'),
+    qty,
+    currentStock: qty,
+    quantity: qty,
+    unitPrice,
+    unit_price: unitPrice,
+    costPrice,
+    salePrice,
+    total_value: Math.round(qty * unitPrice * 100) / 100,
+    reorderLevel,
+    unit: String(raw?.unit || 'وحدة'),
+    status: computedStatus,
+  };
+};
+
+const normalizeSalesRepRecord = (raw: any, fallbackCompanyId: string): SmaccSalesRep => ({
+  ...raw,
+  id: String(raw?.id || `REP-${Date.now().toString().slice(-4)}`),
+  company_id: String(raw?.company_id || fallbackCompanyId),
+  name: String(raw?.name || 'ممثل مبيعات'),
+  role: String(raw?.role || 'بائع رئيسي'),
+  phone: String(raw?.phone || ''),
+  totalSales: Number(raw?.totalSales ?? raw?.total_sales ?? 0) || 0,
+  collected: Number(raw?.collected ?? raw?.collected_amount ?? 0) || 0,
+  pending: Number(raw?.pending ?? raw?.pending_amount ?? 0) || 0,
+  targetAchieved: String(raw?.targetAchieved || '0%'),
+});
 
 const INITIAL_STORES: EcommerceStore[] = [];
 
@@ -76,6 +175,8 @@ const INITIAL_SALES_REPS: SmaccSalesRep[] = [];
 export const SmaccModulesPage: React.FC = () => {
   useModalEscape();
   const { activeTab: storeActiveTab, addNotification } = useAppStore();
+  const { activeCompanyId, activeCompany } = useCompany();
+  const writeCompanyId = activeCompanyId === 'all' ? 'SAF' : activeCompanyId;
   const [activeModuleTab, setActiveModuleTab] = useState<'fixed-assets' | 'inventory' | 'sales-collectors' | 'external-links' | 'ecommerce-stores'>(() =>
     storeActiveTab === 'sales-collectors' ? 'sales-collectors' : 'ecommerce-stores'
   );
@@ -139,29 +240,73 @@ export const SmaccModulesPage: React.FC = () => {
   const [isCheckingZatca, setIsCheckingZatca] = useState(false);
   const [isSyncingMusaned, setIsSyncingMusaned] = useState(false);
 
-  // Load Data
+  const filterByActiveCompany = useCallback(
+    <T extends Record<string, any>>(rows: T[]): T[] => {
+      const scoped = scopeRecordsForCompany(Array.isArray(rows) ? rows : [], activeCompanyId, []);
+      if (activeCompanyId === 'all') {
+        return scoped.filter((r) => String(r?.company_id || 'SAF').toUpperCase() !== 'KAS');
+      }
+      return scoped.filter((r) => {
+        const cid = String(r?.company_id || 'SAF').toUpperCase();
+        return cid === activeCompanyId.toUpperCase();
+      });
+    },
+    [activeCompanyId]
+  );
+
+  const loadModuleData = useCallback(async () => {
+    const [rawStores, rawOrders, rawAssets, rawItems, rawReps, rawLogs] = await Promise.all([
+      realErpDataStore.getRecords<EcommerceStore>('ecommerce_stores', INITIAL_STORES, activeCompanyId),
+      realErpDataStore.getRecords<EcommerceStoreOrder>('ecommerce_orders', INITIAL_STORE_ORDERS, activeCompanyId),
+      realErpDataStore.getRecords<any>('fixed_assets', INITIAL_FIXED_ASSETS, activeCompanyId),
+      realErpDataStore.getRecords<any>('inventory_items', INITIAL_INVENTORY, activeCompanyId),
+      realErpDataStore.getRecords<any>('sales_reps', INITIAL_SALES_REPS, activeCompanyId),
+      realErpDataStore.getRecords<any>('compliance_logs', [], activeCompanyId),
+    ]);
+
+    setStores(filterByActiveCompany(rawStores as any[]) as EcommerceStore[]);
+    setStoreOrders(filterByActiveCompany(rawOrders as any[]) as EcommerceStoreOrder[]);
+    setFixedAssets(
+      filterByActiveCompany(rawAssets).map((a) => normalizeFixedAssetRecord(a, writeCompanyId))
+    );
+    setInventoryItems(
+      filterByActiveCompany(rawItems).map((i) => normalizeInventoryItemRecord(i, writeCompanyId))
+    );
+    setSalesReps(
+      filterByActiveCompany(rawReps).map((r) => normalizeSalesRepRecord(r, writeCompanyId))
+    );
+    setComplianceLogs(filterByActiveCompany(rawLogs));
+  }, [activeCompanyId, filterByActiveCompany, writeCompanyId]);
+
+  // Load Data scoped strictly by activeCompanyId
   useEffect(() => {
-    realErpDataStore.getRecords<EcommerceStore>('ecommerce_stores', INITIAL_STORES).then(setStores);
-    realErpDataStore.getRecords<EcommerceStoreOrder>('ecommerce_orders', INITIAL_STORE_ORDERS).then(setStoreOrders);
-    realErpDataStore.getRecords<SmaccFixedAsset>('fixed_assets', INITIAL_FIXED_ASSETS).then(setFixedAssets);
-    realErpDataStore.getRecords<SmaccInventoryItem>('inventory_items', INITIAL_INVENTORY).then(setInventoryItems);
-    realErpDataStore.getRecords<SmaccSalesRep>('sales_reps', INITIAL_SALES_REPS).then(setSalesReps);
-    realErpDataStore.getRecords<any>('compliance_logs', []).then(setComplianceLogs);
-  }, []);
+    void loadModuleData();
+    const onUpdate = () => {
+      void loadModuleData();
+    };
+    window.addEventListener('erp-data-updated', onUpdate);
+    return () => window.removeEventListener('erp-data-updated', onUpdate);
+  }, [loadModuleData]);
 
   // Sync Single Store
   const handleSyncStore = async (store: EcommerceStore) => {
     setSyncingStoreId(store.id);
-    const updatedStores = stores.map(s => s.id === store.id ? { ...s, lastSyncTime: 'الآن', syncedOrdersCount: s.syncedOrdersCount + 1 } : s);
+    const nextCount = (Number(store.syncedOrdersCount) || 0) + 1;
+    const updatedStores = stores.map((s) =>
+      s.id === store.id ? { ...s, lastSyncTime: 'الآن', syncedOrdersCount: nextCount } : s
+    );
     setStores(updatedStores);
-    await realErpDataStore.importRealRecordsBatch('ecommerce_stores', updatedStores);
+    await realErpDataStore.updateRecord<any>('ecommerce_stores', store.id, {
+      lastSyncTime: 'الآن',
+      syncedOrdersCount: nextCount,
+    });
 
     setTimeout(() => {
       setSyncingStoreId(null);
       addNotification({
         title: `مزامنة ${store.platform}`,
         message: `تم التحقق من ربط متجر (${store.name}) وتحديث المنتجات وسحب الطلبات الجديدة بنجاح.`,
-        type: 'success'
+        type: 'success',
       });
     }, 600);
   };
@@ -169,46 +314,61 @@ export const SmaccModulesPage: React.FC = () => {
   // Sync All Stores
   const handleSyncAllStores = async () => {
     setSyncingStoreId('ALL');
-    const updatedStores: EcommerceStore[] = stores.map(s => ({ ...s, lastSyncTime: 'الآن', status: 'متصل' as const }));
+    const updatedStores: EcommerceStore[] = stores.map((s) => ({
+      ...s,
+      lastSyncTime: 'الآن',
+      status: 'متصل' as const,
+    }));
     setStores(updatedStores);
-    await realErpDataStore.importRealRecordsBatch('ecommerce_stores', updatedStores);
+    await Promise.all(
+      updatedStores.map((s) =>
+        realErpDataStore.updateRecord<any>('ecommerce_stores', s.id, {
+          lastSyncTime: 'الآن',
+          status: 'متصل',
+        })
+      )
+    );
 
     setTimeout(() => {
       setSyncingStoreId(null);
       addNotification({
         title: 'مزامنة كافة المتاجر الإلكترونية',
         message: 'تمت مزامنة قنوات التجارة الإلكترونية (سلة، زد، شوبيفاي، ووكومرس، وميسر) وتحديث الأرصدة بنجاح.',
-        type: 'success'
+        type: 'success',
       });
     }, 800);
   };
 
   // Process Store Order into Real Contract
   const handleProcessOrder = async (order: EcommerceStoreOrder) => {
-    // 1. Create a real contract in orders/contracts
+    const orderTotal = Number(order.totalAmount) || 0;
     const newContract = {
       id: `CTR-${Date.now().toString().slice(-4)}`,
-      contract_no: `ECOM-${order.externalOrderNo.replace('#', '')}`,
+      company_id: writeCompanyId,
+      contract_no: `ECOM-${String(order.externalOrderNo || '').replace('#', '')}`,
       client_name: order.customerName,
       client_phone: order.customerPhone,
-      total_amount: order.totalAmount,
-      paid_amount: order.totalAmount,
+      total_amount: orderTotal,
+      paid_amount: orderTotal,
       status: 'ساري وموثق',
       order_type: order.serviceType,
       platform: order.platform,
-      created_at: new Date().toISOString().slice(0, 16).replace('T', ' ')
+      created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
     };
     await realErpDataStore.addRecord('contracts', newContract);
 
-    // 2. Update order status in ecommerce_orders
-    const updatedOrders: EcommerceStoreOrder[] = storeOrders.map(o => o.id === order.id ? { ...o, orderStatus: 'مكتمل' as const } : o);
+    const updatedOrders: EcommerceStoreOrder[] = storeOrders.map((o) =>
+      o.id === order.id ? { ...o, orderStatus: 'مكتمل' as const } : o
+    );
     setStoreOrders(updatedOrders);
-    await realErpDataStore.importRealRecordsBatch('ecommerce_orders', updatedOrders);
+    await realErpDataStore.updateRecord<any>('ecommerce_orders', order.id, {
+      orderStatus: 'مكتمل',
+    });
 
     addNotification({
       title: 'معالجة وتوثيق العقد',
       message: `تم تحويل الطلب (${order.externalOrderNo}) للعميل (${order.customerName}) إلى عقد رسمي برقم (${newContract.contract_no}) وإصدار الفاتورة الضريبية ZATCA.`,
-      type: 'success'
+      type: 'success',
     });
   };
 
@@ -218,28 +378,42 @@ export const SmaccModulesPage: React.FC = () => {
     if (!newAsset.name.trim()) return;
 
     const cost = Number(newAsset.cost) || 0;
-    const depRate = Number(newAsset.depRate) || 20;
-    const assetId = `AST-00${fixedAssets.length + 1}`;
-    const newRecord: SmaccFixedAsset = {
-      id: assetId,
-      name: newAsset.name.trim(),
-      category: newAsset.category,
-      purchaseDate: new Date().toISOString().slice(0, 10),
-      cost,
-      accumulatedDep: 0,
-      netBookValue: cost,
-      status: 'نشط'
-    };
+    const depRate = Math.max(1, Math.min(100, Number(newAsset.depRate) || 20));
+    const assetId = `AST-${writeCompanyId}-${String(fixedAssets.length + 1).padStart(3, '0')}`;
+    const newRecord = normalizeFixedAssetRecord(
+      {
+        id: assetId,
+        code: assetId,
+        company_id: writeCompanyId,
+        name: newAsset.name.trim(),
+        category: newAsset.category,
+        purchaseDate: new Date().toISOString().slice(0, 10),
+        cost,
+        depRate,
+        depreciationRate: depRate,
+        accumulatedDep: 0,
+        accumulatedDepreciation: 0,
+        netBookValue: cost,
+        bookValue: cost,
+        location: activeCompany.name,
+        status: 'نشط',
+      },
+      writeCompanyId
+    );
 
-    const updated = await realErpDataStore.addRecord<SmaccFixedAsset>('fixed_assets', newRecord, INITIAL_FIXED_ASSETS);
-    setFixedAssets(updated);
+    await realErpDataStore.addRecord<SmaccFixedAsset>(
+      'fixed_assets',
+      { ...(newRecord as any), _autoJournalPosted: true },
+      INITIAL_FIXED_ASSETS
+    );
+    await loadModuleData();
     setShowAssetModal(false);
     setNewAsset({ name: '', category: 'وسائل النقل', cost: '80000', depRate: '20' });
 
     addNotification({
       title: 'إضافة أصل جديد',
-      message: `تم إضافة الأصل الثابت (${newRecord.name}) بقيمة (${cost.toLocaleString()} ⃁) بنجاح.`,
-      type: 'success'
+      message: `تم إضافة الأصل الثابت (${newRecord.name}) بقيمة (${(Number(cost) || 0).toLocaleString()} ⃁) ومعدل إهلاك (${depRate}%) بنجاح.`,
+      type: 'success',
     });
   };
 
@@ -248,31 +422,46 @@ export const SmaccModulesPage: React.FC = () => {
     e.preventDefault();
     if (!newItem.name.trim()) return;
 
-    const code = newItem.code.trim() || `INV-10${inventoryItems.length + 1}`;
+    const code = newItem.code.trim() || `INV-${writeCompanyId}-${String(inventoryItems.length + 101)}`;
     const qty = Number(newItem.qty) || 0;
     const unitPrice = Number(newItem.unitPrice) || 0;
     const reorderLevel = Number(newItem.reorderLevel) || 5;
 
-    const newRecord: SmaccInventoryItem = {
-      id: code,
-      code,
-      name: newItem.name.trim(),
-      category: newItem.category,
-      qty,
-      unitPrice,
-      reorderLevel,
-      status: qty > 0 ? 'متوفر' : 'منتهي'
-    };
+    const newRecord = normalizeInventoryItemRecord(
+      {
+        id: code,
+        company_id: writeCompanyId,
+        code,
+        sku: code,
+        name: newItem.name.trim(),
+        category: newItem.category,
+        warehouse: 'المستودع الرئيسي',
+        qty,
+        currentStock: qty,
+        quantity: qty,
+        unitPrice,
+        unit_price: unitPrice,
+        costPrice: unitPrice,
+        salePrice: unitPrice,
+        reorderLevel,
+        status: qty <= 0 ? 'منتهي' : qty <= reorderLevel ? 'تحت الحد الأدنى' : 'متوفر',
+      },
+      writeCompanyId
+    );
 
-    const updated = await realErpDataStore.addRecord<SmaccInventoryItem>('inventory_items', newRecord, INITIAL_INVENTORY);
-    setInventoryItems(updated);
+    await realErpDataStore.addRecord<SmaccInventoryItem>(
+      'inventory_items',
+      { ...(newRecord as any), _autoJournalPosted: true },
+      INITIAL_INVENTORY
+    );
+    await loadModuleData();
     setShowItemModal(false);
     setNewItem({ code: '', name: '', category: 'خدمات استقدام', qty: '10', unitPrice: '15000', reorderLevel: '5' });
 
     addNotification({
       title: 'إضافة صنف مخزني',
-      message: `تم إضافة الصنف (${newRecord.name}) برمز (${code}) إلى المخزون بنجاح.`,
-      type: 'success'
+      message: `تم إضافة الصنف (${newRecord.name}) برمز (${code}) إلى مخزون (${activeCompany.name}) بنجاح.`,
+      type: 'success',
     });
   };
 
@@ -281,70 +470,136 @@ export const SmaccModulesPage: React.FC = () => {
     e.preventDefault();
     if (!newRep.name.trim()) return;
 
+    const totalSalesNum = Number(newRep.totalSales) || 0;
     const newRecord: SmaccSalesRep = {
-      id: `REP-0${salesReps.length + 1}`,
+      id: `REP-${writeCompanyId}-${String(salesReps.length + 1).padStart(2, '0')}`,
+      company_id: writeCompanyId,
       name: newRep.name.trim(),
       role: newRep.role,
-      phone: newRep.phone.trim() || '0500000000',
-      totalSales: Number(newRep.totalSales) || 0,
-      collected: Number(newRep.totalSales) || 0,
+      phone: newRep.phone.trim() || '',
+      totalSales: totalSalesNum,
+      collected: totalSalesNum,
       pending: 0,
-      targetAchieved: '100%'
+      targetAchieved: totalSalesNum > 0 ? 'مسجل' : '0%',
     };
 
-    const updated = await realErpDataStore.addRecord<SmaccSalesRep>('sales_reps', newRecord, INITIAL_SALES_REPS);
-    setSalesReps(updated);
+    await realErpDataStore.addRecord<SmaccSalesRep>('sales_reps', newRecord, INITIAL_SALES_REPS);
+    await loadModuleData();
     setShowRepModal(false);
     setNewRep({ name: '', role: 'بائع رئيسي', phone: '', totalSales: '0' });
 
     addNotification({
       title: 'إضافة ممثل مبيعات',
-      message: `تم إضافة (${newRecord.name}) إلى فريق المبيعات والتحصيل بنجاح.`,
-      type: 'success'
+      message: `تم إضافة (${newRecord.name}) إلى فريق المبيعات والتحصيل لشركة (${activeCompany.name}) بنجاح.`,
+      type: 'success',
     });
   };
 
-  // Save Collection
+  // Save Collection -> Posts Dr 110101 (Cash) or 110201 (Bank) / Cr 110401 (Trade Receivables) via journalEngine
   const handleSaveCollection = async (e: React.FormEvent) => {
     e.preventDefault();
-    const rep = salesReps.find(r => r.id === collectionForm.repId);
+    const rep = salesReps.find((r) => r.id === collectionForm.repId);
     if (!rep) return;
-    const collAmount = Number(collectionForm.amount) || 0;
+    const collAmount = Math.round((Number(collectionForm.amount) || 0) * 100) / 100;
     if (collAmount <= 0) return;
 
-    const updatedReps = salesReps.map(r => {
-      if (r.id === rep.id) {
-        const newCollected = r.collected + collAmount;
-        const newPending = Math.max(0, r.pending - collAmount);
-        return { ...r, collected: newCollected, pending: newPending };
-      }
-      return r;
-    });
-    setSalesReps(updatedReps);
-    await realErpDataStore.importRealRecordsBatch('sales_reps', updatedReps);
+    const entryDate = new Date().toISOString().slice(0, 10);
+    const refNo = `REC-COL-${Date.now().toString().slice(-5)}`;
+    const isCash = collectionForm.paymentMethod === 'نقدي';
+    const debitAccountCode = isCash ? '110101' : '110201';
+    const debitAccountName = isCash
+      ? 'الصندوق الرئيسي - الخزينة المركزية بالرياض'
+      : 'مصرف الراجحي - الحساب التشغيلي الرئيسي';
+    const desc = `سند قبض وتحصيل ذمم عملاء بواسطة (${rep.name}) من العميل (${collectionForm.clientName || 'عميل تجزئة'})${collectionForm.receiptNotes ? ` — ${collectionForm.receiptNotes}` : ''}`;
 
-    const jv = {
-      id: `JV-REC-${Date.now().toString().slice(-6)}`,
-      journal_number: `JV-REC-${Date.now().toString().slice(-4)}`,
-      date: new Date().toISOString().slice(0, 10),
-      description: `سند قبض وتحصيل مبيعات بواسطة (${rep.name}) من العميل (${collectionForm.clientName || 'عميل تجزئة'})`,
-      debit: collAmount,
-      credit: collAmount,
-      status: 'مرحل',
+    const jeRes = journalEngine.createJournalEntry(writeCompanyId, {
+      entryDate,
+      entryType: 'AUTOMATIC',
+      sourceModule: 'SALES_COLLECTION',
+      sourceReference: refNo,
+      description: desc,
+      createdBy: rep.name,
+      autoPost: true,
       lines: [
-        { account_code: collectionForm.paymentMethod === 'نقدي' ? '1101' : '1102', account_name: collectionForm.paymentMethod === 'نقدي' ? 'الصندوق / النقدية' : 'البنك التجاري', debit: collAmount, credit: 0 },
-        { account_code: '1201', account_name: 'ذمم العملاء والتحصيل', debit: 0, credit: collAmount }
-      ]
-    };
-    await realErpDataStore.addRecord('journals', jv);
+        {
+          accountCode: debitAccountCode,
+          accountName: debitAccountName,
+          description: desc,
+          debit: collAmount,
+          credit: 0,
+        },
+        {
+          accountCode: '110401',
+          accountName: 'ذمم عملاء عقود الاستقدام والتشغيل (Trade Receivables)',
+          description: desc,
+          debit: 0,
+          credit: collAmount,
+        },
+      ],
+    });
+
+    if (jeRes.error || !jeRes.entry) {
+      addNotification({
+        title: 'تعذر ترحيل سند التحصيل (الفترة المالية مقفلة)',
+        message: jeRes.error || 'لا يمكن ترحيل التحصيل في فترة محاسبية مقفلة.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const newCollected = (Number(rep.collected) || 0) + collAmount;
+    const newPending = Math.max(0, (Number(rep.pending) || 0) - collAmount);
+    await realErpDataStore.updateRecord<any>('sales_reps', rep.id, {
+      collected: newCollected,
+      pending: newPending,
+    });
+    setSalesReps((prev) =>
+      prev.map((r) => (r.id === rep.id ? { ...r, collected: newCollected, pending: newPending } : r))
+    );
+
+    await realErpDataStore.addRecord('finance_vouchers', {
+      id: `VCH-${refNo}`,
+      company_id: writeCompanyId,
+      voucher_no: refNo,
+      voucher_number: refNo,
+      type: 'قبض',
+      voucher_type: 'سند قبض',
+      date: entryDate,
+      payee: collectionForm.clientName || 'عميل تجزئة',
+      beneficiary: collectionForm.clientName || 'عميل تجزئة',
+      amount: collAmount,
+      payment_method: collectionForm.paymentMethod,
+      description: desc,
+      status: 'معتمد',
+      _autoJournalPosted: true,
+      created_at: new Date().toISOString(),
+    });
+
+    await realErpDataStore.addRecord('company_journal_entries', {
+      id: jeRes.entry.id,
+      company_id: writeCompanyId,
+      entry_number: jeRes.entry.entryNumber,
+      ref_no: jeRes.entry.entryNumber,
+      entry_date: entryDate,
+      date: entryDate,
+      description: desc,
+      total_debit: collAmount,
+      total_credit: collAmount,
+      status: 'POSTED',
+      source_module: 'SALES_COLLECTION',
+      source_reference: refNo,
+      lines: jeRes.entry.lines,
+      _autoJournalPosted: true,
+      created_at: new Date().toISOString(),
+    });
 
     setShowCollectionModal(false);
     setCollectionForm({ repId: '', clientName: '', amount: '', paymentMethod: 'تحويل بنكي', receiptNotes: '' });
 
     addNotification({
-      title: 'تسجيل عملية تحصيل',
-      message: `تم قيد التحصيل بمبلغ (${collAmount.toLocaleString()} ⃁) لحساب المندوب (${rep.name}) وتوليد سند القبض رقم (${jv.journal_number}) بنجاح.`,
-      type: 'success'
+      title: 'تسجيل عملية تحصيل وترحيل القيد',
+      message: `تم قيد التحصيل بمبلغ (${collAmount.toLocaleString()} ⃁) لحساب المندوب (${rep.name}) وتوليد القيد (#${jeRes.entry.entryNumber}) على ذمم العملاء (110401) بنجاح.`,
+      type: 'success',
     });
   };
 
@@ -355,18 +610,19 @@ export const SmaccModulesPage: React.FC = () => {
       setIsCheckingZatca(false);
       const newLog = {
         id: `log-${Date.now()}`,
+        company_id: writeCompanyId,
         timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16),
         system: 'ZATCA Phase 2',
         event: 'فحص فوري وتدقيق التشفير الرقمي والربط اللحظي مع خوادم هيئة الزكاة',
-        status: 'معتمد ومطابق'
+        status: 'معتمد ومطابق',
       };
-      const updated = await realErpDataStore.addRecord('compliance_logs', newLog, complianceLogs);
-      setComplianceLogs(updated);
+      await realErpDataStore.addRecord('compliance_logs', newLog, complianceLogs);
+      await loadModuleData();
 
       addNotification({
         title: 'فحص مطابقة ZATCA',
         message: 'تم فحص جاهزية التشفير CSID وقوالب XML للفواتير الإلكترونية وهي متطابقة 100% مع متطلبات الهيئة.',
-        type: 'success'
+        type: 'success',
       });
     }, 700);
   };
@@ -376,59 +632,180 @@ export const SmaccModulesPage: React.FC = () => {
     setIsSyncingMusaned(true);
     setTimeout(async () => {
       setIsSyncingMusaned(false);
-      const contracts = await realErpDataStore.getRecords('contracts');
+      const contracts = await realErpDataStore.getRecords('contracts', [], activeCompanyId);
+      const scopedContracts = filterByActiveCompany(contracts as any[]);
       const newLog = {
         id: `log-${Date.now()}`,
+        company_id: writeCompanyId,
         timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16),
         system: 'منصة مساند',
-        event: `مزامنة وتوثيق (${contracts.length || 24}) عقداً وتحديث ربط التأشيرات الحكومية`,
-        status: 'ناجح ومحدث'
+        event: `مزامنة وتوثيق (${scopedContracts.length}) عقداً وتحديث ربط التأشيرات الحكومية`,
+        status: 'ناجح ومحدث',
       };
-      const updated = await realErpDataStore.addRecord('compliance_logs', newLog, complianceLogs);
-      setComplianceLogs(updated);
+      await realErpDataStore.addRecord('compliance_logs', newLog, complianceLogs);
+      await loadModuleData();
 
       addNotification({
         title: 'مزامنة مساند الفورية',
-        message: `تمت مزامنة (${contracts.length || 24}) عقداً مع منصة مساند وتحديث بوابات الربط الحكومي.`,
-        type: 'success'
+        message: `تمت مزامنة (${scopedContracts.length}) عقداً مع منصة مساند وتحديث بوابات الربط الحكومي.`,
+        type: 'success',
       });
     }, 700);
   };
 
-  // Automated Depreciation Calculation with Journal Integration
+  // Automated Depreciation Calculation with Journal Integration (Dr 540201 / Cr 120401 or 120402)
   const handleCalculateDepreciation = async () => {
-    let totalMonthlyDep = 0;
-    const updatedAssets = fixedAssets.map(a => {
-      const monthly = Math.round((a.cost * 0.2) / 12);
-      totalMonthlyDep += monthly;
-      const newAcc = a.accumulatedDep + monthly;
-      return {
-        ...a,
-        accumulatedDep: newAcc,
-        netBookValue: Math.max(0, a.cost - newAcc)
-      };
-    });
-    setFixedAssets(updatedAssets);
-    await realErpDataStore.importRealRecordsBatch('fixed_assets', updatedAssets);
+    if (fixedAssets.length === 0) {
+      addNotification({
+        title: 'لا توجد أصول مسجلة',
+        message: 'يرجى تسجيل أصل ثابت واحد على الأقل قبل احتساب قسط الإهلاك الدوري.',
+        type: 'warning',
+      });
+      return;
+    }
 
-    const jv = {
-      id: `JV-${Date.now().toString().slice(-6)}`,
-      journal_number: `JV-DEP-${Date.now().toString().slice(-4)}`,
-      date: new Date().toISOString().slice(0, 10),
-      description: `قيد إهلاك شهري دوري للأصول الثابتة (عدد ${fixedAssets.length} أصل)`,
-      debit: totalMonthlyDep,
-      credit: totalMonthlyDep,
-      status: 'مرحل',
-      lines: [
-        { account_code: '5104', account_name: 'مصروف إهلاك الأصول الثابتة', debit: totalMonthlyDep, credit: 0 },
-        { account_code: '1209', account_name: 'مجمع إهلاك الأصول الثابتة', debit: 0, credit: totalMonthlyDep }
-      ]
-    };
-    await realErpDataStore.addRecord('journals', jv);
+    let fleetDepTotal = 0;
+    let generalPpeDepTotal = 0;
+    const assetUpdates: Array<{ asset: SmaccFixedAsset; monthlyDep: number }> = [];
+
+    fixedAssets.forEach((rawAsset) => {
+      const a = normalizeFixedAssetRecord(rawAsset, writeCompanyId);
+      const remaining = Math.max(0, a.cost - a.accumulatedDep);
+      if (remaining <= 0) return;
+      const rate = Number(a.depreciationRate ?? a.depRate ?? 20) || 20;
+      const rawMonthly = Math.round(((a.cost * (rate / 100)) / 12) * 100) / 100;
+      const monthlyDep = Math.min(remaining, Math.max(0, rawMonthly));
+      if (monthlyDep <= 0) return;
+
+      const isFleet =
+        a.category.includes('نقل') ||
+        a.category.includes('سيار') ||
+        a.category.includes('مركب') ||
+        a.category.includes('أسطول');
+      if (isFleet) {
+        fleetDepTotal = Math.round((fleetDepTotal + monthlyDep) * 100) / 100;
+      } else {
+        generalPpeDepTotal = Math.round((generalPpeDepTotal + monthlyDep) * 100) / 100;
+      }
+
+      const newAcc = Math.round((a.accumulatedDep + monthlyDep) * 100) / 100;
+      const newBook = Math.max(0, Math.round((a.cost - newAcc) * 100) / 100);
+      assetUpdates.push({
+        asset: {
+          ...a,
+          accumulatedDep: newAcc,
+          accumulatedDepreciation: newAcc,
+          netBookValue: newBook,
+          bookValue: newBook,
+          status: newBook <= 0 ? 'مهلك بالكامل' : 'نشط',
+        },
+        monthlyDep,
+      });
+    });
+
+    const totalMonthlyDep = Math.round((fleetDepTotal + generalPpeDepTotal) * 100) / 100;
+    if (totalMonthlyDep <= 0) {
+      addNotification({
+        title: 'الأصول مهلكة بالكامل',
+        message: 'جميع الأصول المسجلة وصلت قيمتها الدفترية إلى صفر ولا يوجد قسط إهلاك إضافي.',
+        type: 'info',
+      });
+      return;
+    }
+
+    const entryDate = new Date().toISOString().slice(0, 10);
+    const refNo = `DEP-${writeCompanyId}-${Date.now().toString().slice(-5)}`;
+    const desc = `قيد إهلاك شهري دوري للأصول الثابتة (عدد ${assetUpdates.length} أصل) — ${activeCompany.name}`;
+    const depLines: Array<{
+      accountCode: string;
+      accountName: string;
+      description: string;
+      debit: number;
+      credit: number;
+    }> = [
+      {
+        accountCode: '540201',
+        accountName: 'مصروف استهلاك وإهلاك الأصول الثابتة والحق في استخدام الأصول (IAS 16)',
+        description: desc,
+        debit: totalMonthlyDep,
+        credit: 0,
+      },
+    ];
+    if (fleetDepTotal > 0) {
+      depLines.push({
+        accountCode: '120401',
+        accountName: 'مجمع إهلاك السيارات والحافلات وأسطول النقل (حساب مقابل دائن)',
+        description: `${desc} — أسطول ووسائل النقل`,
+        debit: 0,
+        credit: fleetDepTotal,
+      });
+    }
+    if (generalPpeDepTotal > 0) {
+      depLines.push({
+        accountCode: '120402',
+        accountName: 'مجمع إهلاك المباني والأثاث والتجهيزات التقنية (حساب مقابل دائن)',
+        description: `${desc} — مباني وأثاث ومعدات تقنية`,
+        debit: 0,
+        credit: generalPpeDepTotal,
+      });
+    }
+
+    const jeRes = journalEngine.createJournalEntry(writeCompanyId, {
+      entryDate,
+      entryType: 'AUTOMATIC',
+      sourceModule: 'FIXED_ASSETS_DEPRECIATION',
+      sourceReference: refNo,
+      description: desc,
+      createdBy: 'محرك إهلاك الأصول الثابتة (IAS 16)',
+      autoPost: true,
+      lines: depLines,
+    });
+
+    if (jeRes.error || !jeRes.entry) {
+      addNotification({
+        title: 'تعذر ترحيل قيد الإهلاك (الفترة المالية مقفلة)',
+        message: jeRes.error || 'لا يمكن ترحيل قيد الإهلاك في فترة محاسبية مقفلة.',
+        type: 'error',
+      });
+      return;
+    }
+
+    await Promise.all(
+      assetUpdates.map(({ asset }) =>
+        realErpDataStore.updateRecord<any>('fixed_assets', asset.id, {
+          accumulatedDep: asset.accumulatedDep,
+          accumulatedDepreciation: asset.accumulatedDepreciation,
+          netBookValue: asset.netBookValue,
+          bookValue: asset.bookValue,
+          status: asset.status,
+          _autoJournalPosted: true,
+        })
+      )
+    );
+
+    await realErpDataStore.addRecord('company_journal_entries', {
+      id: jeRes.entry.id,
+      company_id: writeCompanyId,
+      entry_number: jeRes.entry.entryNumber,
+      ref_no: jeRes.entry.entryNumber,
+      entry_date: entryDate,
+      date: entryDate,
+      description: desc,
+      total_debit: totalMonthlyDep,
+      total_credit: totalMonthlyDep,
+      status: 'POSTED',
+      source_module: 'FIXED_ASSETS_DEPRECIATION',
+      source_reference: refNo,
+      lines: jeRes.entry.lines,
+      _autoJournalPosted: true,
+      created_at: new Date().toISOString(),
+    });
+
+    await loadModuleData();
 
     addNotification({
-      title: 'احتساب الإهلاك الدوري',
-      message: `تم احتساب الإهلاك بقيمة (${totalMonthlyDep.toLocaleString()} ⃁) وتوليد قيد اليومية رقم (${jv.journal_number}) في دفتر القيود بنجاح.`,
+      title: 'احتساب الإهلاك الدوري وترحيل القيد (IAS 16)',
+      message: `تم احتساب الإهلاك الفعلي بقيمة (${totalMonthlyDep.toLocaleString()} ⃁) وتوليد قيد اليومية رقم (${jeRes.entry.entryNumber}) على الحساب (540201).`,
       type: 'success',
     });
   };
@@ -444,8 +821,32 @@ export const SmaccModulesPage: React.FC = () => {
   const filteredInventory = useMemo(() => {
     if (!searchTerm.trim()) return inventoryItems;
     const q = searchTerm.toLowerCase().trim();
-    return inventoryItems.filter(i => i.name.toLowerCase().includes(q) || i.code.toLowerCase().includes(q) || i.category.toLowerCase().includes(q));
+    return inventoryItems.filter(
+      (i) =>
+        String(i.name || '').toLowerCase().includes(q) ||
+        String(i.code || i.sku || '').toLowerCase().includes(q) ||
+        String(i.category || '').toLowerCase().includes(q)
+    );
   }, [inventoryItems, searchTerm]);
+
+  const normalizedInventoryExportRows = useMemo(
+    () =>
+      inventoryItems.map((item) => {
+        const norm = normalizeInventoryItemRecord(item, writeCompanyId);
+        return {
+          code: norm.code,
+          sku: norm.sku,
+          name: norm.name,
+          category: norm.category,
+          quantity: norm.quantity,
+          unit_price: norm.unit_price,
+          total_value: norm.total_value,
+          warehouse: norm.warehouse || 'المستودع الرئيسي',
+          status: norm.status,
+        };
+      }),
+    [inventoryItems, writeCompanyId]
+  );
 
   return (
     <div className="space-y-6">
@@ -503,7 +904,7 @@ export const SmaccModulesPage: React.FC = () => {
               onClick={() => {
                 if (activeModuleTab === 'ecommerce-stores') exportData('smacc_ecommerce_orders', storeOrders, 'excel');
                 else if (activeModuleTab === 'fixed-assets') exportData('smacc_fixed_assets', fixedAssets, 'excel');
-                else if (activeModuleTab === 'inventory') exportData('inventory_assets', inventoryItems, 'excel');
+                else if (activeModuleTab === 'inventory') exportData('inventory_assets', normalizedInventoryExportRows, 'excel');
                 else exportData('smacc_sales_reps', salesReps, 'excel');
               }}
               className="button-white-pill"
@@ -656,7 +1057,7 @@ export const SmaccModulesPage: React.FC = () => {
                       </td>
                       <td className="p-3.5 font-mono text-[#707070]">{order.customerPhone}</td>
                       <td className="p-3.5 text-[#141414]">{order.serviceType}</td>
-                      <td className="p-3.5 font-mono font-bold text-[#141414]">{order.totalAmount.toLocaleString()} ⃁</td>
+                      <td className="p-3.5 font-mono font-bold text-[#141414]">{(Number(order.totalAmount) || 0).toLocaleString()} ⃁</td>
                       <td className="p-3.5">
                         <span className="pill-tag-mint" style={{ fontSize: '10px' }}>{order.paymentStatus}</span>
                       </td>
@@ -692,19 +1093,19 @@ export const SmaccModulesPage: React.FC = () => {
             <div className="card-pricing" style={{ padding: '20px', borderRadius: '20px', background: '#ffffff' }}>
               <span className="text-xs text-[#707070] font-semibold">إجمالي تكلفة الأصول</span>
               <p className="text-xl font-mono font-bold text-[#141414] mt-1">
-                {fixedAssets.reduce((sum, a) => sum + a.cost, 0).toLocaleString()} ⃁
+                {fixedAssets.reduce((sum, a) => sum + (Number(a.cost) || 0), 0).toLocaleString()} ⃁
               </p>
             </div>
             <div className="card-pricing" style={{ padding: '20px', borderRadius: '20px', background: '#ffffff' }}>
               <span className="text-xs text-[#707070] font-semibold">مجمع الإهلاك التراكمي</span>
               <p className="text-xl font-mono font-bold text-[#141414] mt-1">
-                {fixedAssets.reduce((sum, a) => sum + a.accumulatedDep, 0).toLocaleString()} ⃁
+                {fixedAssets.reduce((sum, a) => sum + (Number(a.accumulatedDep ?? a.accumulatedDepreciation) || 0), 0).toLocaleString()} ⃁
               </p>
             </div>
             <div className="card-pricing" style={{ padding: '20px', borderRadius: '20px', background: '#ffffff' }}>
               <span className="text-xs text-[#707070] font-semibold">صافي القيمة الدفترية</span>
               <p className="text-xl font-mono font-bold text-[#141414] mt-1">
-                {fixedAssets.reduce((sum, a) => sum + a.netBookValue, 0).toLocaleString()} ⃁
+                {fixedAssets.reduce((sum, a) => sum + (Number(a.netBookValue ?? a.bookValue) || 0), 0).toLocaleString()} ⃁
               </p>
             </div>
             <div className="card-pricing" style={{ padding: '20px', borderRadius: '20px', background: '#ffffff' }}>
@@ -753,6 +1154,7 @@ export const SmaccModulesPage: React.FC = () => {
                     <th className="p-3.5">اسم الأصل الثابت</th>
                     <th className="p-3.5">التصنيف</th>
                     <th className="p-3.5">تاريخ الشراء</th>
+                    <th className="p-3.5">نسبة الإهلاك</th>
                     <th className="p-3.5">تكلفة الشراء</th>
                     <th className="p-3.5">مجمع الإهلاك</th>
                     <th className="p-3.5">القيمة الدفترية</th>
@@ -766,9 +1168,10 @@ export const SmaccModulesPage: React.FC = () => {
                       <td className="p-3.5 font-bold text-[#141414]">{asset.name}</td>
                       <td className="p-3.5 text-[#707070]">{asset.category}</td>
                       <td className="p-3.5 text-[#707070] font-mono">{asset.purchaseDate}</td>
-                      <td className="p-3.5 font-mono font-bold text-[#141414]">{asset.cost.toLocaleString()} ⃁</td>
-                      <td className="p-3.5 font-mono text-[#707070]">{asset.accumulatedDep.toLocaleString()} ⃁</td>
-                      <td className="p-3.5 font-bold font-mono text-[#141414]">{asset.netBookValue.toLocaleString()} ⃁</td>
+                      <td className="p-3.5 text-[#141414] font-mono">{Number(asset.depreciationRate ?? asset.depRate ?? 20)}%</td>
+                      <td className="p-3.5 font-mono font-bold text-[#141414]">{(Number(asset.cost) || 0).toLocaleString()} ⃁</td>
+                      <td className="p-3.5 font-mono text-[#707070]">{(Number(asset.accumulatedDep ?? asset.accumulatedDepreciation) || 0).toLocaleString()} ⃁</td>
+                      <td className="p-3.5 font-bold font-mono text-[#141414]">{(Number(asset.netBookValue ?? asset.bookValue) || 0).toLocaleString()} ⃁</td>
                       <td className="p-3.5">
                         <span className="pill-tag-mint" style={{ fontSize: '10.5px' }}>{asset.status}</span>
                       </td>
@@ -806,7 +1209,7 @@ export const SmaccModulesPage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  exportData('inventory_assets', inventoryItems, 'excel');
+                  exportData('inventory_assets', normalizedInventoryExportRows, 'excel');
                   addNotification({
                     title: 'تصدير الجرد',
                     message: 'تم تصدير تقرير جرد المخزون والأصناف بنجاح إلى ملف Excel.',
@@ -838,13 +1241,13 @@ export const SmaccModulesPage: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-[#e0e0e0]">
                   {filteredInventory.map(item => (
-                    <tr key={item.code} className="hover:bg-[#f3f3f3] transition-colors">
-                      <td className="p-3.5 font-mono text-[#141414] font-bold">{item.code}</td>
+                    <tr key={item.id || item.code || item.sku} className="hover:bg-[#f3f3f3] transition-colors">
+                      <td className="p-3.5 font-mono text-[#141414] font-bold">{item.code || item.sku}</td>
                       <td className="p-3.5 font-bold text-[#141414]">{item.name}</td>
                       <td className="p-3.5 text-[#707070]">{item.category}</td>
-                      <td className="p-3.5 font-bold font-mono text-[#141414]">{item.qty}</td>
-                      <td className="p-3.5 font-bold font-mono text-[#141414]">{item.unitPrice.toLocaleString()} ⃁</td>
-                      <td className="p-3.5 text-[#707070] font-mono">{item.reorderLevel}</td>
+                      <td className="p-3.5 font-bold font-mono text-[#141414]">{Number(item.qty ?? item.currentStock ?? item.quantity ?? 0)}</td>
+                      <td className="p-3.5 font-bold font-mono text-[#141414]">{(Number(item.unitPrice ?? item.costPrice ?? item.salePrice) || 0).toLocaleString()} ⃁</td>
+                      <td className="p-3.5 text-[#707070] font-mono">{Number(item.reorderLevel ?? 5)}</td>
                       <td className="p-3.5">
                         <span className={item.status === 'متوفر' ? 'pill-tag-mint' : 'pill-tag-shade'} style={{ fontSize: '10.5px' }}>
                           {item.status}
@@ -870,13 +1273,13 @@ export const SmaccModulesPage: React.FC = () => {
             <div className="card-pricing" style={{ padding: '20px', borderRadius: '20px', background: '#ffffff' }}>
               <span className="text-xs text-[#707070] font-semibold">إجمالي المبيعات المحققة</span>
               <p className="text-2xl font-bold text-[#141414] mt-1">
-                {salesReps.reduce((sum, r) => sum + r.totalSales, 0).toLocaleString()} ⃁
+                {salesReps.reduce((sum, r) => sum + (Number(r.totalSales) || 0), 0).toLocaleString()} ⃁
               </p>
             </div>
             <div className="card-pricing" style={{ padding: '20px', borderRadius: '20px', background: '#ffffff' }}>
               <span className="text-xs text-[#707070] font-semibold">إجمالي المبالغ المحصلة</span>
               <p className="text-2xl font-bold text-[#141414] font-mono mt-1">
-                {salesReps.reduce((sum, r) => sum + r.collected, 0).toLocaleString()} ⃁
+                {salesReps.reduce((sum, r) => sum + (Number(r.collected) || 0), 0).toLocaleString()} ⃁
               </p>
             </div>
           </div>
@@ -936,9 +1339,9 @@ export const SmaccModulesPage: React.FC = () => {
                       </td>
                       <td className="p-3.5 text-[#707070]">{rep.role}</td>
                       <td className="p-3.5 text-[#707070] font-mono">{rep.phone}</td>
-                      <td className="p-3.5 font-bold font-mono text-[#141414]">{rep.totalSales.toLocaleString()} ⃁</td>
-                      <td className="p-3.5 text-[#141414] font-mono font-bold">{rep.collected.toLocaleString()} ⃁</td>
-                      <td className="p-3.5 text-[#707070] font-mono">{rep.pending.toLocaleString()} ⃁</td>
+                      <td className="p-3.5 font-bold font-mono text-[#141414]">{(Number(rep.totalSales) || 0).toLocaleString()} ⃁</td>
+                      <td className="p-3.5 text-[#141414] font-mono font-bold">{(Number(rep.collected) || 0).toLocaleString()} ⃁</td>
+                      <td className="p-3.5 text-[#707070] font-mono">{(Number(rep.pending) || 0).toLocaleString()} ⃁</td>
                       <td className="p-3.5 font-bold font-mono text-[#141414]">{rep.targetAchieved}</td>
                       <td className="p-3.5 text-center">
                         <button
@@ -1102,7 +1505,7 @@ export const SmaccModulesPage: React.FC = () => {
                   className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] focus:border-[#141414] focus:outline-none"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-[#141414] block mb-1">الفئة</label>
                   <select
@@ -1121,9 +1524,22 @@ export const SmaccModulesPage: React.FC = () => {
                   <input
                     type="number"
                     required
+                    min="1"
                     value={newAsset.cost}
                     onChange={e => setNewAsset({ ...newAsset, cost: e.target.value })}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-bold focus:border-[#141414] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-[#141414] block mb-1">نسبة الإهلاك السنوي (%) *</label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    max="100"
+                    value={newAsset.depRate}
+                    onChange={e => setNewAsset({ ...newAsset, depRate: e.target.value })}
+                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs text-[#141414] font-mono font-bold focus:border-[#141414] focus:outline-none"
                   />
                 </div>
               </div>

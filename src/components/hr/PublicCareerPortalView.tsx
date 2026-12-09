@@ -31,6 +31,8 @@ export const PublicCareerPortalView: React.FC<PublicCareerPortalViewProps> = ({
   const [selectedJob, setSelectedJob] = useState<CareerJobPostingRecord | null>(null);
   const [submittedApp, setSubmittedApp] = useState<CareerApplicationRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isLoadingJobs, setIsLoadingJobs] = useState<boolean>(true);
+  const [jobsLoadError, setJobsLoadError] = useState<string | null>(null);
 
   // Application form fields
   const [candidateName, setCandidateName] = useState<string>('');
@@ -44,11 +46,26 @@ export const PublicCareerPortalView: React.FC<PublicCareerPortalViewProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    setIsLoadingJobs(true);
+    setJobsLoadError(null);
     realErpDataStore
       .getRecords<CareerJobPostingRecord>('hr_career_job_postings', [])
       .then((list) => {
-        setJobs(Array.isArray(list) ? list : []);
+        if (active) setJobs(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (active) {
+          setJobs([]);
+          setJobsLoadError('تعذر تحميل قائمة الشواغر حالياً — يرجى إعادة المحاولة.');
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoadingJobs(false);
       });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const publishedJobs = useMemo(() => {
@@ -100,6 +117,8 @@ export const PublicCareerPortalView: React.FC<PublicCareerPortalViewProps> = ({
       setPhone('');
       setNationalId('');
       setSkillsSummary('');
+    } catch {
+      setFormError('تعذر إرسال طلب التوظيف في الوقت الحالي — يرجى المحاولة مرة أخرى.');
     } finally {
       setIsSubmitting(false);
     }
@@ -111,7 +130,7 @@ export const PublicCareerPortalView: React.FC<PublicCareerPortalViewProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-[#f3f3f3] text-[#141414] font-['Cairo']" dir="rtl">
+    <div className="min-h-screen min-h-[100dvh] bg-[#f3f3f3] text-[#141414] font-['Cairo']" dir="rtl">
       {/* Header */}
       <header className="bg-[#ffffff] border-b border-[#e0e0e0] px-6 py-4">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4">
@@ -124,7 +143,7 @@ export const PublicCareerPortalView: React.FC<PublicCareerPortalViewProps> = ({
                 بوابة الوظائف والكفاءات | مجموعة خالد السليم القابضة
               </h1>
               <p className="text-[11px] text-[#707070] m-0">
-                Public Branded Career Portal & AI Candidate Matching
+                بوابة التوظيف الرسمية وتقييم الكفاءات
               </p>
             </div>
           </div>
@@ -172,7 +191,15 @@ export const PublicCareerPortalView: React.FC<PublicCareerPortalViewProps> = ({
         {/* Job Cards Grid + Application Side Panel */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className={`${selectedJob ? 'lg:col-span-7' : 'lg:col-span-12'} grid grid-cols-1 md:grid-cols-2 gap-4`}>
-            {publishedJobs.length === 0 ? (
+            {isLoadingJobs ? (
+              <div className="col-span-full rounded-[24px] bg-[#ffffff] border border-[#e0e0e0] p-8 text-center text-xs font-bold text-[#707070]">
+                جاري تحميل الوظائف الشاغرة...
+              </div>
+            ) : jobsLoadError ? (
+              <div className="col-span-full rounded-[24px] bg-[#f3f3f3] border border-[#141414] p-8 text-center text-xs font-bold text-[#141414]">
+                {jobsLoadError}
+              </div>
+            ) : publishedJobs.length === 0 ? (
               <div className="col-span-full rounded-[24px] bg-[#ffffff] border border-[#e0e0e0] p-8 text-center text-xs text-[#707070]">
                 لا توجد شواغر مطابقة لمعايير البحث الحالية.
               </div>

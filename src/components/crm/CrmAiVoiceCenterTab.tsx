@@ -1,0 +1,1309 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  PhoneCall,
+  PhoneIncoming,
+  PhoneOutgoing,
+  PhoneOff,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Send,
+  ShieldCheck,
+  Clock,
+  BookmarkCheck,
+  MessageCircle,
+  UserCheck,
+  Sparkles,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Radio,
+} from 'lucide-react';
+import {
+  isAudioSpeaking,
+  speakDynamicSpeech,
+  stopAllAudio,
+  subscribeAudioState,
+} from '../../services/audioVoiceService';
+import { buildPdplSafeCvAdCard, type CrmLead } from '../../services/crmMarketingEngine';
+import { realErpDataStore } from '../../services/realErpDataStore';
+import {
+  buildSoftHoldPatch,
+  buildWhatsAppCardsMessage,
+  evaluateOutboundWindow,
+  fetchVoiceGatewayStatus,
+  handleUtterance,
+  hashPhone,
+  isDncBlocked,
+  loadVoiceCenterData,
+  normalizeSaudiMobile,
+  persistCallOutcome,
+  sendWhatsAppCvCardsViaCloudApi,
+  startCall,
+  triggerUnifonicOutboundCall,
+  type AgentAction,
+  type CallerLookupClient,
+  type CallerLookupContract,
+  type MatchableCv,
+  type OutboundDialCandidate,
+  type VoiceCallDirection,
+  type VoiceCallSession,
+  type VoiceCenterWorkspaceData,
+  type VoiceGatewayStatusResponse,
+} from '../../services/recruitmentVoiceAgent';
+import { formatSaudiRiyal } from '../../utils/saudiRiyal';
+
+interface CrmAiVoiceCenterTabProps {
+  activeCompanyId: string;
+  onWorkspaceMutated?: () => Promise<void> | void;
+  onNotify: (
+    title: string,
+    message: string,
+    type?: 'success' | 'info' | 'warning' | 'error'
+  ) => void;
+}
+
+interface BrowserSpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognitionInstance;
+
+function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: BrowserSpeechRecognitionCtor;
+    webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+}
+
+const SIMULATOR_FALLBACK_CVS: MatchableCv[] = [
+  {
+    id: 'SIM-CV-101',
+    company_id: 'SAF',
+    cv_code: 'CV-SAF-101',
+    maid_name: 'Maria Cruz',
+    maid_name_ar: 'ماريا كروز',
+    nationality: 'الفلبين',
+    job: 'عاملة منزلية',
+    type: 'استقدام',
+    status: 'متاح',
+    age: 31,
+    salary: 1500,
+    religion: 'مسلمة',
+    experience_years: 5,
+    skills: ['طبخ', 'رعاية أطفال', 'تنظيف'],
+    arabic_stars: 4,
+    english_stars: 5,
+  },
+  {
+    id: 'SIM-CV-102',
+    company_id: 'SAF',
+    cv_code: 'CV-SAF-102',
+    maid_name: 'Fatima Noor',
+    maid_name_ar: 'فاطمة نور',
+    nationality: 'الفلبين',
+    job: 'مربية أطفال',
+    type: 'استقدام',
+    status: 'متاح',
+    age: 29,
+    salary: 1600,
+    religion: 'مسلمة',
+    experience_years: 4,
+    skills: ['رعاية أطفال', 'طبخ', 'ترتيب'],
+    arabic_stars: 4,
+    english_stars: 5,
+  },
+  {
+    id: 'SIM-CV-103',
+    company_id: 'SAF',
+    cv_code: 'CV-SAF-103',
+    maid_name: 'Siti Rahma',
+    maid_name_ar: 'سيتي رحمة',
+    nationality: 'إندونيسيا',
+    job: 'عاملة منزلية',
+    type: 'استقدام',
+    status: 'متاح',
+    age: 33,
+    salary: 1700,
+    religion: 'مسلمة',
+    experience_years: 6,
+    skills: ['طبخ', 'رعاية مسنين', 'تنظيف'],
+    arabic_stars: 5,
+  },
+  {
+    id: 'SIM-CV-104',
+    company_id: 'SAF',
+    cv_code: 'CV-SAF-DRV1',
+    maid_name: 'Rajesh Kumar',
+    maid_name_ar: 'راجيش كومار',
+    nationality: 'الهند',
+    job: 'سائق خاص',
+    type: 'استقدام',
+    status: 'متاح',
+    age: 35,
+    salary: 1800,
+    religion: 'مسلمة',
+    experience_years: 7,
+    skills: ['قيادة'],
+    arabic_stars: 4,
+  },
+  {
+    id: 'SIM-CV-105',
+    company_id: 'YAQ',
+    cv_code: 'CV-YAQ-201',
+    maid_name: 'Amina Hassan',
+    maid_name_ar: 'أمينة حسن',
+    nationality: 'كينيا',
+    job: 'عاملة منزلية',
+    type: 'تأجير',
+    status: 'متاح',
+    age: 28,
+    salary: 2600,
+    religion: 'مسلمة',
+    experience_years: 3,
+    skills: ['تنظيف', 'طبخ'],
+    arabic_stars: 3,
+  },
+];
+
+const OUTCOME_LABELS_AR: Record<string, string> = {
+  matched: 'تمت المطابقة والترشيح',
+  soft_hold: 'حجز مبدئي (ساعتان)',
+  transferred: 'تحويل دافئ لمستشار',
+  info_only: 'استعلام عقود / معلومات',
+  opt_out: 'طلب عدم اتصال (DNC)',
+  no_match_waitlist: 'قائمة انتظار ذكية',
+  abandoned: 'مكالمة غير مكتملة',
+};
+
+const QUICK_SCENARIOS: Array<{ label: string; utterance: string }> = [
+  {
+    label: 'عاملة فلبينية مسلمة + طبخ',
+    utterance: 'أبي استقدام عاملة منزلية مسلمة من الفلبين تعرف تطبخ وخبرة ٤ سنوات وعندي تأشيرة جاهزة',
+  },
+  {
+    label: 'سائق خاص (تبديل لفارس)',
+    utterance: 'أحتاج استقدام سائق خاص من الهند خبرة بالخليج ويتكلم عربي',
+  },
+  {
+    label: 'حجز الخيار الأول',
+    utterance: 'ممتاز، احجز الأولى لو سمحت',
+  },
+  {
+    label: 'تحويل لموظف المبيعات',
+    utterance: 'حولني على موظف المبيعات لو سمحت',
+  },
+  {
+    label: 'عدم الاتصال (DNC)',
+    utterance: 'غير مهتم، لا تتصلون علي مرة ثانية',
+  },
+];
+
+export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
+  activeCompanyId,
+  onWorkspaceMutated,
+  onNotify,
+}) => {
+  const [workspace, setWorkspace] = useState<VoiceCenterWorkspaceData | null>(null);
+  const [gatewayStatus, setGatewayStatus] = useState<VoiceGatewayStatusResponse | null>(null);
+  const [bankCvs, setBankCvs] = useState<MatchableCv[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const [callerPhoneInput, setCallerPhoneInput] = useState('0551234567');
+  const [direction, setDirection] = useState<VoiceCallDirection>('inbound');
+  const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
+  const [isSpeaking, setIsSpeaking] = useState(() => isAudioSpeaking());
+  const [isListeningMic, setIsListeningMic] = useState(false);
+
+  const [activeSession, setActiveSession] = useState<VoiceCallSession | null>(null);
+  const [collectedActions, setCollectedActions] = useState<AgentAction[]>([]);
+  const [utteranceInput, setUtteranceInput] = useState('');
+  const [savingCall, setSavingCall] = useState(false);
+
+  const recognitionRef = useRef<BrowserSpeechRecognitionInstance | null>(null);
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
+  const outboundWindow = useMemo(() => evaluateOutboundWindow(new Date()), []);
+
+  const refreshCenter = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [centerData, cvsRows, gwStatus] = await Promise.all([
+        loadVoiceCenterData(activeCompanyId),
+        realErpDataStore.getRecords<MatchableCv>('cvs', []),
+        fetchVoiceGatewayStatus(),
+      ]);
+      setWorkspace(centerData);
+      setBankCvs(cvsRows);
+      setGatewayStatus(gwStatus);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeCompanyId]);
+
+  useEffect(() => {
+    void refreshCenter();
+  }, [refreshCenter]);
+
+  useEffect(() => {
+    const unsub = subscribeAudioState((speaking) => setIsSpeaking(speaking));
+    return () => {
+      unsub();
+      stopAllAudio();
+      recognitionRef.current?.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [activeSession?.turns.length]);
+
+  const effectiveCvs = useMemo(() => {
+    if (bankCvs.length > 0) return bankCvs;
+    const targetComp =
+      activeCompanyId && activeCompanyId !== 'all' ? activeCompanyId.toUpperCase() : 'SAF';
+    return SIMULATOR_FALLBACK_CVS.map((cv) =>
+      cv.company_id === 'YAQ' && targetComp === 'YAQ'
+        ? cv
+        : { ...cv, company_id: targetComp === 'KAS' ? 'SAF' : targetComp }
+    );
+  }, [bankCvs, activeCompanyId]);
+
+  const speakIfEnabled = useCallback(
+    (text: string, persona: 'faris' | 'noura') => {
+      if (!voiceOutputEnabled) return;
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+        setIsListeningMic(false);
+      }
+      void speakDynamicSpeech(text, persona);
+    },
+    [voiceOutputEnabled]
+  );
+
+  const handleStartCall = useCallback(
+    async (overridePhone?: string, overrideDirection?: VoiceCallDirection, campaignHintAr?: string) => {
+      const targetPhone = overridePhone ?? callerPhoneInput;
+      const targetDir = overrideDirection ?? direction;
+      const normalized = normalizeSaudiMobile(targetPhone);
+      if (!normalized) {
+        onNotify(
+          'رقم جوال غير صالح',
+          'يرجى إدخال رقم جوال سعودي صحيح بصيغة 05XXXXXXXX أو +9665XXXXXXXX.',
+          'warning'
+        );
+        return;
+      }
+
+      if (targetDir === 'outbound') {
+        const winVerdict = evaluateOutboundWindow(new Date());
+        if (!winVerdict.allowed) {
+          onNotify('موقوف نظامياً (CST)', winVerdict.reasonAr, 'error');
+          return;
+        }
+        const pHash = await hashPhone(normalized);
+        if (workspace && isDncBlocked(pHash, workspace.dncHashSet)) {
+          onNotify(
+            'رقم مدرج في قائمة عدم الإزعاج (DNC)',
+            'لا يمكن إجراء اتصال تسويقي صادر لهذا الرقم التزاماً بنظام حماية البيانات الشخصية.',
+            'error'
+          );
+          return;
+        }
+      }
+
+      const [clients, contracts, leads] = await Promise.all([
+        realErpDataStore.getRecords<CallerLookupClient>('clients', []),
+        realErpDataStore.getRecords<CallerLookupContract>('contracts', []),
+        realErpDataStore.getRecords<CrmLead>('crm_leads', []),
+      ]);
+
+      const resolvedCompany =
+        activeCompanyId === 'all' || activeCompanyId.toUpperCase() === 'KAS'
+          ? 'SAF'
+          : activeCompanyId.toUpperCase();
+
+      const { session, greetingAr } = startCall({
+        companyId: resolvedCompany,
+        callerPhone: normalized,
+        direction: targetDir,
+        campaignHintAr,
+        data: { clients, contracts, leads },
+      });
+
+      setCallerPhoneInput(normalized);
+      setDirection(targetDir);
+      setActiveSession(session);
+      setCollectedActions([]);
+      speakIfEnabled(greetingAr, session.persona);
+    },
+    [activeCompanyId, callerPhoneInput, direction, onNotify, speakIfEnabled, workspace]
+  );
+
+  const submitCallerUtterance = useCallback(
+    (rawText: string) => {
+      if (!activeSession) return;
+      const trimmed = rawText.trim();
+      if (!trimmed) return;
+
+      const { session: nextSession, replyAr, actions } = handleUtterance(
+        activeSession,
+        trimmed,
+        effectiveCvs
+      );
+
+      setActiveSession(nextSession);
+      setCollectedActions((prev) => [...prev, ...actions]);
+      setUtteranceInput('');
+      speakIfEnabled(replyAr, nextSession.persona);
+    },
+    [activeSession, effectiveCvs, speakIfEnabled]
+  );
+
+  const handleToggleMic = useCallback(() => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor || !activeSession) return;
+
+    if (isListeningMic && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListeningMic(false);
+      return;
+    }
+
+    stopAllAudio();
+    const rec = new Ctor();
+    rec.lang = 'ar-SA';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      if (transcript.trim()) {
+        submitCallerUtterance(transcript);
+      }
+    };
+    rec.onerror = () => setIsListeningMic(false);
+    rec.onend = () => setIsListeningMic(false);
+    recognitionRef.current = rec;
+    setIsListeningMic(true);
+    rec.start();
+  }, [activeSession, isListeningMic, submitCallerUtterance]);
+
+  const handleManualSoftHold = useCallback(
+    async (cv: MatchableCv) => {
+      if (!activeSession) return;
+      const label = `${activeSession.persona === 'faris' ? 'فارس' : 'نورة'} AI (${activeSession.callerPhoneMasked})`;
+      const patch = buildSoftHoldPatch(cv.id, label, 2);
+      if (bankCvs.some((r) => r.id === cv.id)) {
+        await realErpDataStore.updateRecord<MatchableCv>('cvs', cv.id, patch);
+      }
+      const holdAction: AgentAction = {
+        type: 'soft_hold',
+        cvId: cv.id,
+        cvCode: cv.cv_code ?? undefined,
+      };
+      setActiveSession((prev) =>
+        prev ? { ...prev, heldCvId: cv.id, outcome: 'soft_hold' } : prev
+      );
+      setCollectedActions((prev) => [...prev, holdAction, { type: 'create_or_update_lead' }]);
+      onNotify(
+        'تم تثبيت الحجز المبدئي (ساعتان)',
+        `تم قفل السيرة الذاتية (${cv.cv_code || cv.id}) مؤقتاً لمدة ساعتين لصالح المتصل.`,
+        'success'
+      );
+    },
+    [activeSession, bankCvs, onNotify]
+  );
+
+  const handleEndAndPersistCall = useCallback(async () => {
+    if (!activeSession) return;
+    setSavingCall(true);
+    stopAllAudio();
+    try {
+      const finalizedSession: VoiceCallSession = {
+        ...activeSession,
+        endedAtIso: activeSession.endedAtIso || new Date().toISOString(),
+      };
+      await persistCallOutcome(
+        finalizedSession,
+        finalizedSession.latestMatches,
+        collectedActions
+      );
+      setActiveSession(null);
+      setCollectedActions([]);
+      await refreshCenter();
+      await onWorkspaceMutated?.();
+      onNotify(
+        'تم توثيق المكالمة وتحديث خط الأنابيب',
+        'حُفظ سجل المكالمة المعالج بـ PDPL وتم تحديث الفرصة البيعية في الـ CRM.',
+        'success'
+      );
+    } finally {
+      setSavingCall(false);
+    }
+  }, [activeSession, collectedActions, onNotify, onWorkspaceMutated, refreshCenter]);
+
+  const canSendWhatsApp = useMemo(() => {
+    if (!activeSession) return false;
+    if (activeSession.outcome === 'opt_out') return false;
+    if (activeSession.callerProfile.marketingConsent === false) return false;
+    return Boolean(activeSession.callerPhoneNormalized);
+  }, [activeSession]);
+
+  const handleOpenWhatsAppCards = useCallback(async () => {
+    if (!activeSession || !activeSession.callerPhoneNormalized) return;
+    const pHash = await hashPhone(activeSession.callerPhoneNormalized);
+    if (workspace && isDncBlocked(pHash, workspace.dncHashSet)) {
+      onNotify(
+        'موقوف بموجب PDPL / DNC',
+        'العميل مدرج في قائمة عدم الاتصال ولا يمكن إرسال رسائل تسويقية له.',
+        'error'
+      );
+      return;
+    }
+
+    if (gatewayStatus?.whatsappCloudConfigured) {
+      const cloudOut = await sendWhatsAppCvCardsViaCloudApi({
+        companyId: activeSession.companyId,
+        phone: activeSession.callerPhoneNormalized,
+        matches: activeSession.latestMatches,
+      });
+      if (cloudOut.ok) {
+        onNotify(
+          'تم الإرسال عبر WhatsApp Cloud API',
+          `أُرسلت بطاقات السير الذاتية الآمنة مباشرة إلى ${cloudOut.recipientMasked || activeSession.callerPhoneMasked}.`,
+          'success'
+        );
+        return;
+      }
+    }
+
+    const digits = activeSession.callerPhoneNormalized.replace(/^\+/, '');
+    const msg = buildWhatsAppCardsMessage(
+      activeSession.latestMatches,
+      activeSession.companyId
+    );
+    const url = `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }, [activeSession, gatewayStatus?.whatsappCloudConfigured, onNotify, workspace]);
+
+  const handleDialFromOutboundQueue = useCallback(
+    (item: OutboundDialCandidate) => {
+      void handleStartCall(item.phone, 'outbound', item.reasonAr);
+    },
+    [handleStartCall]
+  );
+
+  const handleLiveUnifonicDial = useCallback(
+    async (item: OutboundDialCandidate) => {
+      const res = await triggerUnifonicOutboundCall({
+        companyId: item.companyId,
+        phone: item.phone,
+        leadId: item.leadId,
+      });
+      if (res.ok) {
+        onNotify(
+          'تم إطلاق مكالمة Unifonic الصوتية الحية',
+          `رقم المكالمة (${res.callSid}) قيد الرنين الآن للعميل ${item.displayName}.`,
+          'success'
+        );
+        void refreshCenter();
+      } else {
+        onNotify(
+          'تنبيه بوابة Unifonic Voice',
+          res.messageAr || 'تعذر إطلاق المكالمة عبر بوابة Unifonic.',
+          res.code === 'UNIFONIC_NOT_CONFIGURED' ? 'info' : 'warning'
+        );
+      }
+    },
+    [onNotify, refreshCenter]
+  );
+
+  const copyWebhookUrl = useCallback(
+    (urlText: string, labelAr: string) => {
+      void navigator.clipboard?.writeText(urlText);
+      onNotify('تم نسخ رابط الـ Webhook', `تم نسخ رابط (${labelAr}) للحافظة.`, 'info');
+    },
+    [onNotify]
+  );
+
+  const kpis = workspace?.kpis;
+
+  if ((activeCompanyId || '').trim().toUpperCase() === 'KAS') {
+    return (
+      <div className="p-6 rounded-[24px] bg-white border border-[#e0e0e0] space-y-2" dir="rtl">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-xs font-bold text-[#141414]">
+          <ShieldCheck className="w-3.5 h-3.5 text-[#141414]" />
+          <span>عزل الكيانات — شركة كاس للتجارة والمنافسات (KAS)</span>
+        </div>
+        <h2 className="text-base font-bold text-[#141414] m-0">
+          وكيل الاستقدام الصوتي ومطابقة سير العمالة غير مرتبط بشركة كاس للتجارة
+        </h2>
+        <p className="text-xs text-[#707070] m-0 leading-relaxed">
+          شركة كاس للتجارة نظام تجاري مستقل تماماً (معارض تجارية، قطاع الأميال، منافسات اعتماد، ومستودعات WMS)، ولا تُعرض بداخله أي بيانات أو سير ذاتية خاصة بشركات الاستقدام.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6" dir="rtl">
+      {/* Header & CST Compliance Banner */}
+      <div className="p-6 rounded-[24px] bg-white border border-[#e0e0e0] flex items-center justify-between flex-wrap gap-4">
+        <div>
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#f3f3f3] text-[11px] font-bold text-[#141414] mb-2">
+            <PhoneCall className="w-3.5 h-3.5" />
+            <span>وكيل الاستقدام الصوتي المزدوج (نورة & فارس)</span>
+            <span className="px-2 py-0.5 rounded-full bg-[#0066ff] text-white text-[10px]">
+              AI VOICE 2026
+            </span>
+          </div>
+          <h2 className="text-lg font-bold text-[#141414] m-0">
+            مركز الاتصال الذكي للاستقبال وجلب العملاء ومطابقة السير الذاتية.
+          </h2>
+          <p className="text-xs text-[#707070] mt-1 mb-0">
+            رد آلي على مدار الساعة، اتصال فوري بعملاء الإعلانات (Speed-to-Lead &lt; 60s)، ومطابقة موزونة (0–100) مع حجز مبدئي ذري وامتثال كامل لضوابط CST وPDPL.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <span
+            className={`px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 border ${
+              outboundWindow.allowed
+                ? 'bg-[#f3f3f3] text-[#141414] border-[#e0e0e0]'
+                : 'bg-[#141414] text-white border-[#141414]'
+            }`}
+          >
+            {outboundWindow.allowed ? (
+              <ShieldCheck className="w-3.5 h-3.5" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {outboundWindow.allowed
+                ? 'نافذة الاتصال الصادر (CST): مسموح الآن'
+                : 'نافذة الاتصال الصادر (CST): موقوف حالياً'}
+            </span>
+          </span>
+
+          <button
+            type="button"
+            aria-label="تحديث بيانات مركز الاتصال الذكي"
+            onClick={() => void refreshCenter()}
+            className="px-4 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>تحديث</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 6 KPI Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        {[
+          {
+            label: 'إجمالي المكالمات الذكية',
+            value: kpis?.totalCalls ?? 0,
+            sub: `وارد ${kpis?.inboundCalls ?? 0} • صادر ${kpis?.outboundCalls ?? 0}`,
+          },
+          {
+            label: 'معدل المطابقة الناجحة',
+            value: `${kpis?.matchRatePct ?? 0}%`,
+            sub: 'ترشيح آلي من بنك السير',
+          },
+          {
+            label: 'حجوزات مبدئية (ساعتان)',
+            value: kpis?.softHoldsCount ?? 0,
+            sub: 'قفل ذري تلقائي للسيرة',
+          },
+          {
+            label: 'تحويلات دافئة للمبيعات',
+            value: kpis?.transfersCount ?? 0,
+            sub: 'مع ملخص كامل للموظف',
+          },
+          {
+            label: 'قائمة الانتظار الذكية',
+            value: kpis?.waitlistCount ?? 0,
+            sub: 'إشعار فور توفر السيرة',
+          },
+          {
+            label: 'سجل عدم الإزعاج (DNC)',
+            value: workspace?.dncList.length ?? 0,
+            sub: `متوسط المكالمة ${kpis?.avgDurationSec ?? 0}ث`,
+          },
+        ].map((item) => (
+          <div
+            key={item.label}
+            className="p-4 rounded-[24px] bg-white border border-[#e0e0e0] flex flex-col justify-between"
+          >
+            <span className="text-[11px] font-semibold text-[#707070]">{item.label}</span>
+            <div className="text-2xl font-bold text-[#141414] my-1.5">{item.value}</div>
+            <span className="text-[10px] text-[#707070]">{item.sub}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* Main Two-Column Simulator + Live Matches */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left / Primary: Call Reception & Outbound Simulator (7 cols) */}
+        <div className="lg:col-span-7 p-6 rounded-[24px] bg-white border border-[#e0e0e0] space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#141414] m-0">
+                محاكي ومنصة تشغيل المكالمات الحية (استقبال + اتصال صادر)
+              </h3>
+              <p className="text-[11px] text-[#707070] mt-0.5 mb-0">
+                {bankCvs.length > 0
+                  ? `متصل مباشرة ببنك السير الذاتية الفعلي (${bankCvs.length} سيرة مسجلة).`
+                  : 'بنك السير الذاتية فارغ حالياً — يعمل المحاكي على 5 سير معيارية للمعاينة دون المساس بقاعدة البيانات.'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              aria-label={voiceOutputEnabled ? 'كتم النطق الصوتي' : 'تفعيل النطق الصوتي'}
+              onClick={() => {
+                if (voiceOutputEnabled) stopAllAudio();
+                setVoiceOutputEnabled((v) => !v);
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 ${
+                voiceOutputEnabled
+                  ? 'bg-[#141414] text-white'
+                  : 'bg-[#f3f3f3] text-[#707070]'
+              }`}
+            >
+              {voiceOutputEnabled ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {voiceOutputEnabled
+                  ? isSpeaking
+                    ? 'يتحدث الآن...'
+                    : 'صوت نورة/فارس مفعّل'
+                  : 'الصوت مكتوم'}
+              </span>
+            </button>
+          </div>
+
+          {/* Dialer Controls */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end p-4 rounded-2xl bg-[#f3f3f3]">
+            <div className="sm:col-span-5">
+              <label
+                htmlFor="voice-sim-phone"
+                className="block text-[11px] font-bold text-[#141414] mb-1"
+              >
+                رقم جوال المتصل / العميل المستهدف
+              </label>
+              <input
+                id="voice-sim-phone"
+                type="tel"
+                dir="ltr"
+                disabled={Boolean(activeSession)}
+                value={callerPhoneInput}
+                onChange={(e) => setCallerPhoneInput(e.target.value)}
+                placeholder="0551234567"
+                className="w-full rounded-2xl bg-white py-2 px-3 text-xs font-semibold text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
+              />
+            </div>
+
+            <div className="sm:col-span-4">
+              <span className="block text-[11px] font-bold text-[#141414] mb-1">
+                مسار المكالمة
+              </span>
+              <div className="flex rounded-full bg-white p-1 border border-[#e0e0e0]">
+                <button
+                  type="button"
+                  disabled={Boolean(activeSession)}
+                  onClick={() => setDirection('inbound')}
+                  className={`flex-1 py-1.5 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center justify-center gap-1 ${
+                    direction === 'inbound'
+                      ? 'bg-[#141414] text-white'
+                      : 'text-[#707070]'
+                  }`}
+                >
+                  <PhoneIncoming className="w-3 h-3" />
+                  <span>استقبال</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(activeSession)}
+                  onClick={() => setDirection('outbound')}
+                  className={`flex-1 py-1.5 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center justify-center gap-1 ${
+                    direction === 'outbound'
+                      ? 'bg-[#141414] text-white'
+                      : 'text-[#707070]'
+                  }`}
+                >
+                  <PhoneOutgoing className="w-3 h-3" />
+                  <span>اتصال صادر</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="sm:col-span-3">
+              {!activeSession ? (
+                <button
+                  type="button"
+                  aria-label="بدء مكالمة ذكية"
+                  onClick={() => void handleStartCall()}
+                  className="w-full py-2.5 px-4 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <PhoneCall className="w-3.5 h-3.5" />
+                  <span>بدء المكالمة</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="إنهاء وحفظ المكالمة"
+                  disabled={savingCall}
+                  onClick={() => void handleEndAndPersistCall()}
+                  className="w-full py-2.5 px-4 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <PhoneOff className="w-3.5 h-3.5" />
+                  <span>{savingCall ? 'جارٍ الحفظ...' : 'إنهاء وحفظ'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Active Session Extracted Slots Pills */}
+          {activeSession && (
+            <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+              <span className="px-3 py-1 rounded-full bg-[#141414] text-white font-bold">
+                الشخصية: {activeSession.persona === 'faris' ? 'فارس (salim_1)' : 'نورة (noura_1)'}
+              </span>
+              <span className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[#141414] font-semibold">
+                تصنيف المتصل:{' '}
+                {activeSession.callerProfile.kind === 'client'
+                  ? 'عميل حالي'
+                  : activeSession.callerProfile.kind === 'lead'
+                    ? 'فرصة مسجلة'
+                    : 'متصل جديد'}
+              </span>
+              {activeSession.requirements.serviceType && (
+                <span className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[#141414]">
+                  الخدمة: {activeSession.requirements.serviceType}
+                </span>
+              )}
+              {activeSession.requirements.job && (
+                <span className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[#141414]">
+                  المهنة: {activeSession.requirements.job}
+                </span>
+              )}
+              {activeSession.requirements.nationality && (
+                <span className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[#141414]">
+                  الجنسية: {activeSession.requirements.nationality}
+                </span>
+              )}
+              {activeSession.requirements.religion && (
+                <span className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[#141414]">
+                  الديانة: {activeSession.requirements.religion}
+                </span>
+              )}
+              {activeSession.requirements.skills.map((sk) => (
+                <span
+                  key={sk}
+                  className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[#141414]"
+                >
+                  مهارة: {sk}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Live Transcript Container */}
+          <div
+            aria-live="polite"
+            aria-label="نص المحادثة الفورية مع الوكيل الصوتي"
+            className="h-72 overflow-y-auto p-4 rounded-2xl bg-[#f3f3f3] space-y-3"
+          >
+            {!activeSession ? (
+              <div className="h-full flex flex-col items-center justify-center text-center text-xs text-[#707070] px-6">
+                <PhoneCall className="w-8 h-8 text-[#141414] mb-2 opacity-75" />
+                <p className="font-bold text-[#141414] m-0">
+                  اضغط «بدء المكالمة» أو اختر عميلاً من قائمة الاتصال الصادر بالأسفل
+                </p>
+                <p className="mt-1 mb-0">
+                  يتعرف الوكيل فوراً على العميل من الجداول الحية، يلقي إفصاح PDPL النظامي، ويطابق طلبه مع السير الذاتية المتاحة.
+                </p>
+              </div>
+            ) : (
+              activeSession.turns.map((turn, idx) => {
+                const isAgent = turn.speaker === 'agent';
+                return (
+                  <div
+                    key={`${turn.timestampIso}-${idx}`}
+                    className={`flex ${isAgent ? 'justify-start' : 'justify-end'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] p-3.5 rounded-2xl text-xs leading-relaxed ${
+                        isAgent
+                          ? 'bg-white border border-[#e0e0e0] text-[#141414]'
+                          : 'bg-[#141414] text-white'
+                      }`}
+                    >
+                      <div className="text-[10px] font-bold opacity-70 mb-1">
+                        {isAgent
+                          ? turn.persona === 'faris'
+                            ? 'فارس • المساعد الذكي'
+                            : 'نورة • المساعدة الذكية'
+                          : `المتصل (${activeSession.callerPhoneMasked})`}
+                      </div>
+                      <div>{turn.text}</div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            <div ref={transcriptEndRef} />
+          </div>
+
+          {/* Quick Preset Utterance Chips + Text/Mic Input */}
+          {activeSession && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] font-bold text-[#707070]">تجربة سريعة:</span>
+                {QUICK_SCENARIOS.map((sc) => (
+                  <button
+                    key={sc.label}
+                    type="button"
+                    onClick={() => submitCallerUtterance(sc.utterance)}
+                    className="px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] text-[11px] font-semibold transition-colors"
+                  >
+                    {sc.label}
+                  </button>
+                ))}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitCallerUtterance(utteranceInput);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={utteranceInput}
+                  onChange={(e) => setUtteranceInput(e.target.value)}
+                  placeholder="اكتب ما يقوله المتصل باللهجة السعودية (مثال: أبي عاملة فلبينية مسلمة تعرف تطبخ)..."
+                  aria-label="إدخال عبارة المتصل"
+                  className="flex-1 rounded-2xl bg-[#f0f0f0] py-2.5 px-4 text-xs text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
+                />
+
+                {speechSupported && (
+                  <button
+                    type="button"
+                    aria-label={isListeningMic ? 'إيقاف الميكروفون' : 'التحدث بالميكروفون (ar-SA)'}
+                    onClick={handleToggleMic}
+                    className={`p-2.5 rounded-full transition-colors ${
+                      isListeningMic
+                        ? 'bg-[#141414] text-white'
+                        : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414]'
+                    }`}
+                  >
+                    {isListeningMic ? (
+                      <MicOff className="w-4 h-4" />
+                    ) : (
+                      <Mic className="w-4 h-4" />
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="submit"
+                  aria-label="إرسال عبارة المتصل"
+                  className="px-5 py-2.5 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>إرسال</span>
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+
+        {/* Right Column: Top-3 Matched CVs + Outbound Speed-to-Lead Queue (5 cols) */}
+        <div className="lg:col-span-5 space-y-6">
+          {/* Matched CVs Panel */}
+          <div className="p-6 rounded-[24px] bg-white border border-[#e0e0e0] space-y-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-sm font-bold text-[#141414] m-0">
+                  أفضل السير الذاتية المطابقة لحظياً (PDPL-Safe)
+                </h3>
+                <p className="text-[11px] text-[#707070] mt-0.5 mb-0">
+                  تقييم موزون 0–100 بدون كشف أرقام الجوازات أو الهواتف الشخصية.
+                </p>
+              </div>
+
+              {activeSession && activeSession.latestMatches.length > 0 && (
+                <button
+                  type="button"
+                  disabled={!canSendWhatsApp}
+                  title={
+                    canSendWhatsApp
+                      ? 'إرسال البطاقات الآمنة عبر واتساب'
+                      : 'معطّل لعدم توفر موافقة تسويقية أو طلب عدم الاتصال (PDPL Art. 25)'
+                  }
+                  aria-label="إرسال بطاقات السير الذاتية عبر واتساب"
+                  onClick={() => void handleOpenWhatsAppCards()}
+                  className={`px-3.5 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 ${
+                    canSendWhatsApp
+                      ? 'bg-[#141414] hover:bg-[#262626] text-white'
+                      : 'bg-[#f3f3f3] text-[#adadad] cursor-not-allowed'
+                  }`}
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>إرسال واتساب</span>
+                </button>
+              )}
+            </div>
+
+            {!activeSession || activeSession.latestMatches.length === 0 ? (
+              <div className="p-6 rounded-2xl bg-[#f3f3f3] text-center text-xs text-[#707070]">
+                <Sparkles className="w-6 h-6 text-[#141414] mx-auto mb-1.5 opacity-70" />
+                ستظهر هنا أعلى 3 سير ذاتية تطابقاً فور تحديد المهنة والجنسية في المكالمة.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {activeSession.latestMatches.map((m) => {
+                  const safeCard = buildPdplSafeCvAdCard({
+                    cv_code: m.cv.cv_code ?? m.cv.id,
+                    id: m.cv.id,
+                    name: m.cv.maid_name_ar || m.cv.maid_name,
+                    nationality: m.cv.nationality,
+                    profession: m.cv.job,
+                    experience_years: m.cv.experience_years ?? undefined,
+                    passport_number: m.cv.passport_number ?? undefined,
+                    company_id: activeSession.companyId,
+                  });
+                  const isHeld = activeSession.heldCvId === m.cv.id;
+
+                  return (
+                    <div
+                      key={m.cv.id}
+                      className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-bold text-xs text-[#141414]">
+                          #{m.rank} • {safeCard.displayFirstNameOnly}
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#141414] text-white text-[11px] font-bold">
+                          تطابق {m.score}%
+                        </span>
+                      </div>
+
+                      <div className="text-[11px] text-[#707070]">
+                        {safeCard.professionAr} • {safeCard.nationalityAr} •{' '}
+                        {safeCard.experienceLabel}
+                        {typeof m.cv.salary === 'number' && m.cv.salary > 0
+                          ? ` • الراتب ${formatSaudiRiyal(m.cv.salary)}`
+                          : ''}
+                      </div>
+
+                      {m.reasonsAr.length > 0 && (
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {m.reasonsAr.map((r) => (
+                            <span
+                              key={r}
+                              className="px-2.5 py-0.5 rounded-full bg-white text-[10px] font-semibold text-[#141414]"
+                            >
+                              {r}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="pt-1 flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-[#707070] inline-flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>بطاقة متوافقة مع PDPL</span>
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={isHeld}
+                          aria-label={`حجز مبدئي ساعتين للسيرة ${safeCard.reservationCode}`}
+                          onClick={() => void handleManualSoftHold(m.cv)}
+                          className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 ${
+                            isHeld
+                              ? 'bg-white text-[#141414] border border-[#141414]'
+                              : 'bg-[#141414] hover:bg-[#262626] text-white'
+                          }`}
+                        >
+                          {isHeld ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>محجوزة مبدئياً (ساعتان)</span>
+                            </>
+                          ) : (
+                            <>
+                              <BookmarkCheck className="w-3.5 h-3.5" />
+                              <span>حجز مبدئي ساعتين</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Outbound Speed-to-Lead & Rotting Queue */}
+          <div className="p-6 rounded-[24px] bg-white border border-[#e0e0e0] space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#141414] m-0">
+                قائمة الاتصال الصادر الذكي (جلب وتنشيط العملاء)
+              </h3>
+              <span className="px-2.5 py-1 rounded-full bg-[#f3f3f3] text-[11px] font-bold text-[#141414]">
+                {workspace?.outboundCandidates.length ?? 0} مؤهل
+              </span>
+            </div>
+            <p className="text-[11px] text-[#707070] m-0">
+              يستبعد تلقائياً أرقام عدم الإزعاج (DNC)، ومن لم يمنح موافقة تسويقية، ومن تم الاتصال به مرتين.
+            </p>
+
+            {!workspace || workspace.outboundCandidates.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-[#f3f3f3] text-xs text-[#707070] text-center">
+                لا توجد فرص جديدة أو خاملة معلّقة في قائمة الاتصال الصادر حالياً.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto">
+                {workspace.outboundCandidates.map((cand) => (
+                  <div
+                    key={cand.leadId}
+                    className="p-3 rounded-2xl bg-[#f3f3f3] flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-[#141414]">
+                        {cand.displayName} •{' '}
+                        <span dir="ltr" className="font-mono text-[11px]">
+                          {cand.phoneMasked}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[#707070]">
+                        {cand.reasonAr}
+                        {cand.preferredNationality ? ` • ${cand.preferredNationality}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(activeSession) || !outboundWindow.allowed}
+                        aria-label={`بدء اتصال محاكي بالعميل ${cand.displayName}`}
+                        onClick={() => handleDialFromOutboundQueue(cand)}
+                        className={`px-3 py-1.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 ${
+                          !activeSession && outboundWindow.allowed
+                            ? 'bg-[#141414] text-white hover:bg-[#262626]'
+                            : 'bg-white text-[#adadad] cursor-not-allowed'
+                        }`}
+                      >
+                        <PhoneOutgoing className="w-3 h-3" />
+                        <span>محاكاة</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!outboundWindow.allowed}
+                        aria-label={`اتصال Unifonic حي بالعميل ${cand.displayName}`}
+                        onClick={() => void handleLiveUnifonicDial(cand)}
+                        className={`px-3 py-1.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 border border-[#e0e0e0] ${
+                          outboundWindow.allowed
+                            ? 'bg-white text-[#141414] hover:bg-[#e0e0e0]'
+                            : 'bg-white text-[#adadad] cursor-not-allowed'
+                        }`}
+                      >
+                        <Radio className="w-3 h-3" />
+                        <span>Unifonic</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Live Unifonic Voice & WhatsApp Cloud API Gateway Readiness Card */}
+      <div className="p-6 rounded-[24px] bg-white border border-[#e0e0e0] space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#141414] m-0">
+              بوابة الربط الهاتفي الحي (Unifonic Voice SIP &amp; Meta WhatsApp Cloud API)
+            </h3>
+            <p className="text-[11px] text-[#707070] mt-0.5 mb-0">
+              المسارات الخلفية مفعّلة على `/api/voice-agent/*` ومحمية بتوقيع `HMAC-SHA256`؛ انسخ الروابط أدناه في لوحة تحكم Unifonic وMeta.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap text-[11px] font-bold">
+            <span
+              className={`px-3 py-1 rounded-full ${
+                gatewayStatus?.unifonicConfigured
+                  ? 'bg-[#141414] text-white'
+                  : 'bg-[#f3f3f3] text-[#707070]'
+              }`}
+            >
+              Unifonic SIP: {gatewayStatus?.unifonicConfigured ? 'متصل وجاهز' : 'بانتظار UNIFONIC_APP_SID'}
+            </span>
+            <span
+              className={`px-3 py-1 rounded-full ${
+                gatewayStatus?.whatsappCloudConfigured
+                  ? 'bg-[#141414] text-white'
+                  : 'bg-[#f3f3f3] text-[#707070]'
+              }`}
+            >
+              WhatsApp Cloud: {gatewayStatus?.whatsappCloudConfigured ? 'متصل وجاهز' : 'وضع الرابط المباشر (wa.me)'}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          {[
+            {
+              label: 'Unifonic Inbound Webhook (الاستقبال)',
+              url:
+                gatewayStatus?.endpoints.inboundWebhook ||
+                'https://kas-erp.com/api/voice-agent/unifonic/inbound',
+            },
+            {
+              label: 'Unifonic Status Callback (توثيق المكالمة)',
+              url:
+                gatewayStatus?.endpoints.statusWebhook ||
+                'https://kas-erp.com/api/voice-agent/unifonic/status',
+            },
+            {
+              label: 'Meta WhatsApp Cloud Webhook',
+              url:
+                gatewayStatus?.endpoints.whatsappWebhook ||
+                'https://kas-erp.com/api/voice-agent/whatsapp/webhook',
+            },
+          ].map((ep) => (
+            <div
+              key={ep.label}
+              className="p-3.5 rounded-2xl bg-[#f3f3f3] flex items-center justify-between gap-2"
+            >
+              <div className="min-w-0">
+                <div className="font-bold text-[11px] text-[#141414]">{ep.label}</div>
+                <div className="font-mono text-[10px] text-[#707070] truncate" dir="ltr">
+                  {ep.url}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={`نسخ رابط ${ep.label}`}
+                onClick={() => copyWebhookUrl(ep.url, ep.label)}
+                className="p-2 rounded-full bg-white hover:bg-[#e0e0e0] text-[#141414] shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Recent AI Voice Calls Audit Log Table */}
+      <div className="p-6 rounded-[24px] bg-white border border-[#e0e0e0] space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#141414] m-0">
+              سجل التدقيق للمكالمات الصوتية وقائمة الانتظار
+            </h3>
+            <p className="text-[11px] text-[#707070] mt-0.5 mb-0">
+              جميع النصوص والجوالات معماة تلقائياً وفق المادة 11 من نظام حماية البيانات الشخصية السعودي.
+            </p>
+          </div>
+          <span className="text-[11px] font-semibold text-[#707070] inline-flex items-center gap-1">
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>عزل الشركات مفعّل ({activeCompanyId.toUpperCase()})</span>
+          </span>
+        </div>
+
+        {!workspace || workspace.calls.length === 0 ? (
+          <div className="p-6 rounded-2xl bg-[#f3f3f3] text-center text-xs text-[#707070]">
+            لم يتم تسجيل مكالمات صوتية بعد في هذا النطاق. ابدأ مكالمة من المحاكي أعلاه ثم اضغط «إنهاء وحفظ».
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-[#e0e0e0] text-[#707070] text-right">
+                  <th className="py-2.5 px-3 font-bold">الشركة</th>
+                  <th className="py-2.5 px-3 font-bold">المسار</th>
+                  <th className="py-2.5 px-3 font-bold">رقم المتصل (PDPL)</th>
+                  <th className="py-2.5 px-3 font-bold">الشخصية</th>
+                  <th className="py-2.5 px-3 font-bold">النتيجة</th>
+                  <th className="py-2.5 px-3 font-bold">الملخص الذكي</th>
+                  <th className="py-2.5 px-3 font-bold">المدة</th>
+                  <th className="py-2.5 px-3 font-bold">التوقيت</th>
+                </tr>
+              </thead>
+              <tbody>
+                {workspace.calls.slice(0, 15).map((call) => (
+                  <tr key={call.id} className="border-b border-[#f0f0f0]">
+                    <td className="py-2.5 px-3 font-bold text-[#141414]">
+                      {call.company_id}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#f3f3f3] text-[11px] font-semibold text-[#141414]">
+                        {call.direction === 'outbound' ? 'صادر' : 'وارد'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 font-mono" dir="ltr">
+                      {call.caller_phone_masked}
+                    </td>
+                    <td className="py-2.5 px-3 font-semibold">
+                      {call.persona === 'faris' ? 'فارس' : 'نورة'}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#141414] text-white text-[10px] font-bold">
+                        {OUTCOME_LABELS_AR[call.outcome] || call.outcome}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-[#707070] max-w-xs truncate">
+                      {call.ai_summary}
+                    </td>
+                    <td className="py-2.5 px-3 text-[#707070]">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {call.duration_sec}ث
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-[#707070]" dir="ltr">
+                      {new Date(call.created_at).toLocaleTimeString('ar-SA', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

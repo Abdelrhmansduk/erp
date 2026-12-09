@@ -22,6 +22,7 @@ import {
   buildThemedEnterpriseStylesXml,
   fromUtf8Bytes,
   injectFullCalcOnLoad,
+  isMonetaryColumnHeader,
   resolveExcelThemePalette,
   toUtf8Bytes,
 } from './excelThemeEngine';
@@ -255,7 +256,15 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     headers: ['رقم الفاتورة', 'نوع الفاتورة', 'تاريخ الإصدار', 'اسم العميل / المنشأة', 'الرقم الضريبي / الهوية', 'المبلغ قبل الضريبة (⃁)', 'ضريبة القيمة المضافة 15% (⃁)', 'الإجمالي شامل الضريبة (⃁)', 'حالة الربط بهيئة الزكاة', 'رمز التحقق UUID', 'مرجع المعاملة'],
     dataMapper: (r: any) => [
       r.invoice_number || r.id || '',
-      r.invoice_type === 'STANDARD' ? 'ضريبية قياسية (B2B)' : r.invoice_type === 'SIMPLIFIED' ? 'ضريبية مبسطة (B2C)' : (r.invoice_type || 'مبسطة'),
+      r.invoice_type === 'STANDARD'
+        ? 'ضريبية قياسية (B2B)'
+        : r.invoice_type === 'SIMPLIFIED'
+          ? 'ضريبية مبسطة (B2C)'
+          : r.invoice_type === 'CREDIT_NOTE'
+            ? 'إشعار دائن (381)'
+            : r.invoice_type === 'DEBIT_NOTE'
+              ? 'إشعار مدين (383)'
+              : (r.invoice_type || 'مبسطة'),
       r.issue_date || '',
       r.client_name || '',
       r.client_vat_number || r.client_national_id || 'أفراد',
@@ -272,7 +281,15 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     headers: ['رقم الفاتورة', 'نوع الفاتورة', 'تاريخ الإصدار', 'اسم العميل / المنشأة', 'الرقم الضريبي / الهوية', 'المبلغ قبل الضريبة (⃁)', 'ضريبة القيمة المضافة 15% (⃁)', 'الإجمالي شامل الضريبة (⃁)', 'حالة الربط بهيئة الزكاة', 'رمز التحقق UUID', 'مرجع المعاملة'],
     dataMapper: (r: any) => [
       r.invoice_number || r.id || '',
-      r.invoice_type === 'STANDARD' ? 'ضريبية قياسية (B2B)' : r.invoice_type === 'SIMPLIFIED' ? 'ضريبية مبسطة (B2C)' : (r.invoice_type || 'مبسطة'),
+      r.invoice_type === 'STANDARD'
+        ? 'ضريبية قياسية (B2B)'
+        : r.invoice_type === 'SIMPLIFIED'
+          ? 'ضريبية مبسطة (B2C)'
+          : r.invoice_type === 'CREDIT_NOTE'
+            ? 'إشعار دائن (381)'
+            : r.invoice_type === 'DEBIT_NOTE'
+              ? 'إشعار مدين (383)'
+              : (r.invoice_type || 'مبسطة'),
       r.issue_date || '',
       r.client_name || '',
       r.client_vat_number || r.client_national_id || 'أفراد',
@@ -290,14 +307,14 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     sectionTitle: 'تقرير مراكز التكلفة والمحاسبة التحليلية',
     headers: ['كود المركز', 'اسم مركز التكلفة', 'المسؤول / المدير', 'الميزانية المعتمدة (⃁)', 'المنصرف الفعلي (⃁)', 'المتبقي من الميزانية (⃁)', 'نسبة الاستهلاك %'],
     dataMapper: (r: any) => {
-      const budget = r.budget || r.budget_limit || 0;
-      const spent = r.actual_spent || r.total_expenses || 0;
+      const budget = Number(r.budget ?? r.annual_budget ?? r.budget_limit ?? r['الموازنة المرصودة (⃁)'] ?? r['الميزانية المعتمدة (⃁)'] ?? 0) || 0;
+      const spent = Number(r.actual_spent ?? r.total_expenses ?? r['الإنفاق الفعلي (⃁)'] ?? r['المنصرف الفعلي (⃁)'] ?? 0) || 0;
       const remaining = budget - spent;
       const percent = budget > 0 ? ((spent / budget) * 100).toFixed(1) + '%' : '0%';
       return [
-        r.code || '',
-        r.name || '',
-        r.manager_name || r.parent || 'مشرف المركز',
+        r.code || r['كود المركز'] || '',
+        r.name || r['اسم مركز التكلفة'] || '',
+        r.manager_name || r.parent || r.department || r['المسؤول / المدير'] || 'مشرف المركز',
         budget,
         spent,
         remaining,
@@ -309,14 +326,14 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     sectionTitle: 'تقرير مراكز التكلفة والمحاسبة التحليلية',
     headers: ['كود المركز', 'اسم مركز التكلفة', 'المسؤول / المدير', 'الميزانية المعتمدة (⃁)', 'المنصرف الفعلي (⃁)', 'المتبقي من الميزانية (⃁)', 'نسبة الاستهلاك %'],
     dataMapper: (r: any) => {
-      const budget = r.budget || r.budget_limit || 0;
-      const spent = r.actual_spent || r.total_expenses || 0;
+      const budget = Number(r.budget ?? r.annual_budget ?? r.budget_limit ?? r['الموازنة المرصودة (⃁)'] ?? r['الميزانية المعتمدة (⃁)'] ?? 0) || 0;
+      const spent = Number(r.actual_spent ?? r.total_expenses ?? r['الإنفاق الفعلي (⃁)'] ?? r['المنصرف الفعلي (⃁)'] ?? 0) || 0;
       const remaining = budget - spent;
       const percent = budget > 0 ? ((spent / budget) * 100).toFixed(1) + '%' : '0%';
       return [
-        r.code || '',
-        r.name || '',
-        r.manager_name || r.parent || 'مشرف المركز',
+        r.code || r['كود المركز'] || '',
+        r.name || r['اسم مركز التكلفة'] || '',
+        r.manager_name || r.parent || r.department || r['المسؤول / المدير'] || 'مشرف المركز',
         budget,
         spent,
         remaining,
@@ -619,6 +636,84 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     ]
   },
 
+  // 9.12 جداول المعاينات والفرز وتأهيل المرشحين (مطابق للحالة والمرحلة بكل الصيغ)
+  hr_interview_schedule: {
+    sectionTitle: 'كشف مواعيد المعاينات والفرز وتأهيل المرشحين وإشعارات القدوم',
+    headers: [
+      'رقم الترتيب',
+      'المرحلة',
+      'اسم المرشح',
+      'المسمى الوظيفي',
+      'القسم / الشيت',
+      'رقم الجوال',
+      'البريد الإلكتروني',
+      'حالة التأهل',
+      'درجة التقييم',
+      'السيرة الذاتية (CV)',
+      'تاريخ المعاينة',
+      'زمن القدوم بالضبط',
+      'فترة المعاينة',
+      'المدة (دقيقة)',
+      'مقر المعاينة',
+      'لجنة المعاينة',
+      'حالة الواتساب',
+      'حالة البريد',
+      'ملاحظات التقييم'
+    ],
+    dataMapper: (r: any) => [
+      Number(r.orderIndex ?? r.exportSeq ?? 0),
+      r.stageNameAr || 'المرحلة الأولى',
+      r.candidateName || '',
+      r.jobTitle || '',
+      [r.department, r.sourceSheetName].filter(Boolean).join(' • ') || '',
+      r.phone || '',
+      r.email || '',
+      r.qualificationLabelAr || 'قيد التقييم',
+      r.evaluationScoreLabel || (r.evaluationScore !== undefined ? `${r.evaluationScore}%` : '—'),
+      r.cvStatusLabelAr || (r.cvStorageId || r.cvFileName ? 'مرفق ✓' : 'بدون CV'),
+      r.interviewDateLabel || r.interviewDate || '',
+      r.exactArrivalTimeAr || '',
+      r.slotRangeLabelAr || [r.startTimeAr, r.endTimeAr].filter(Boolean).join(' – '),
+      Number(r.slotDurationMinutes ?? 0),
+      r.location || '',
+      r.interviewer || '',
+      r.whatsappStatusLabelAr || 'بانتظار الإرسال',
+      r.emailStatusLabelAr || 'بانتظار الإرسال',
+      r.combinedNotes || [r.evaluationNotes, r.notes].filter(Boolean).join(' — ')
+    ]
+  },
+
+  // 9.13 بطاقات التقييم التفصيلية للمرشحين (مطابق للحالة بكل الصيغ)
+  hr_interview_evaluations: {
+    sectionTitle: 'سجل بطاقات التقييم التفصيلي للمعاينات ونتائج التأهيل',
+    headers: [
+      'المرحلة',
+      'اسم المرشح',
+      'المسمى الوظيفي',
+      'حالة التأهل المعتمدة',
+      'الدرجة النهائية (%)',
+      'درجة الأسئلة (%)',
+      'درجة المعايير العامة (%)',
+      'توصية اللجنة',
+      'المقيّم / اللجنة',
+      'تاريخ التقييم',
+      'ملاحظات اللجنة'
+    ],
+    dataMapper: (r: any) => [
+      r.stageNameAr || '',
+      r.candidateName || '',
+      r.jobTitle || '',
+      r.qualificationLabelAr || '',
+      r.finalScorePercent !== undefined ? `${r.finalScorePercent}%` : '—',
+      r.questionsScorePercent !== undefined ? `${r.questionsScorePercent}%` : '—',
+      r.criteriaScorePercent !== undefined ? `${r.criteriaScorePercent}%` : '—',
+      r.recommendationLabelAr || '',
+      r.evaluatorName || '',
+      r.evaluatedAt || '',
+      r.overallNotes || ''
+    ]
+  },
+
   // 9.11.a جدولة الورديات وسياسات الدوام
   hr_shifts: {
     sectionTitle: 'جدول الورديات وسياسات الدوام الرسمي ودوام رمضان (المادة 98)',
@@ -642,14 +737,14 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     headers: ['رقم المسير', 'الشهر المالي', 'عدد الموظفين', 'مخصص نهاية الخدمة (⃁)', 'مخصص الإجازات (⃁)', 'مخصص التذاكر (⃁)', 'إطفاء التأمين الطبي (⃁)', 'الإجمالي المرحل (⃁)', 'مرجع القيد المحاسبي'],
     dataMapper: (r: any) => [
       r.id || '',
-      r.accrual_month || '',
+      r.accrual_month || r.month || '',
       Number(r.employees_count ?? 0),
-      Number(r.eosb_provision_amount ?? 0),
-      Number(r.leave_provision_amount ?? 0),
-      Number(r.ticket_provision_amount ?? 0),
-      Number(r.medical_amortization_amount ?? 0),
-      Number(r.total_accrual_amount ?? 0),
-      r.gl_journal_ref || ''
+      Number(r.eosb_provision_amount ?? r.eosb_provision ?? 0),
+      Number(r.leave_provision_amount ?? r.leave_provision ?? 0),
+      Number(r.ticket_provision_amount ?? r.ticket_provision ?? 0),
+      Number(r.medical_amortization_amount ?? r.medical_amortization ?? 0),
+      Number(r.total_accrual_amount ?? r.total_accrual ?? 0),
+      r.gl_journal_ref || r.journal_ref || ''
     ]
   },
 
@@ -877,7 +972,7 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
         ? r.ccEmails.join('، ')
         : Array.isArray(r.cc_emails)
         ? r.cc_emails.join('، ')
-        : r.cc_emails || r.ccEmails || 'Khalid@kas.sa';
+        : r.cc_emails || r.ccEmails || '—';
       const sentTime = r.sent_at || r.sentAt || r.created_at || r.createdAt || '';
       return [
         r.reference_no || r.referenceNo || r.id || '',
@@ -1060,28 +1155,61 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
   journals: {
     sectionTitle: 'تقرير القيود المحاسبية اليومية المعتمدة',
     headers: ['رقم القيد', 'تاريخ القيد', 'البيان والشرح', 'المبلغ (⃁)', 'حالة القيد', 'الفرع', 'الطرف المدين', 'الطرف الدائن'],
-    dataMapper: (r: any) => [
-      r.ref_no || r.entry_number || r.id || '',
-      r.date || r.entry_date || '',
-      r.description || r.narration || '',
-      r.amount || r.total_debit || 0,
-      r.status || 'معتمد',
-      r.branch || '',
-      r.debit_account || '',
-      r.credit_account || ''
-    ]
+    dataMapper: (r: any) => {
+      const lines = Array.isArray(r.lines) ? r.lines : [];
+      const derivedDebit = lines
+        .filter((l: any) => Number(l?.debit || 0) > 0)
+        .map((l: any) => l.accountName || l.account_name || l.accountCode || l.account_code)
+        .filter(Boolean)
+        .join(' + ');
+      const derivedCredit = lines
+        .filter((l: any) => Number(l?.credit || 0) > 0)
+        .map((l: any) => l.accountName || l.account_name || l.accountCode || l.account_code)
+        .filter(Boolean)
+        .join(' + ');
+      const rawStatus = String(r.status || 'معتمد');
+      const statusAr =
+        rawStatus === 'POSTED'
+          ? 'مرحّل ومعتمد'
+          : rawStatus === 'DRAFT'
+            ? 'مسودة'
+            : rawStatus === 'CANCELLED' || rawStatus === 'REVERSED'
+              ? 'معكوس / ملغى'
+              : rawStatus;
+      return [
+        r.ref_no || r.entry_number || r.entryNumber || r.entry_no || r.journal_number || r.id || '',
+        r.date || r.entry_date || r.entryDate || '',
+        r.description || r.narration || '',
+        Number(r.amount ?? r.total_debit ?? r.totalDebit ?? r.debit ?? 0) || 0,
+        statusAr,
+        r.branch || r.branch_name || r.branchName || r.cost_center_code || '',
+        r.debit_account || derivedDebit || '',
+        r.credit_account || derivedCredit || ''
+      ];
+    }
   },
   company_journal_entries: {
     sectionTitle: 'تقرير القيود المحاسبية اليومية المعتمدة',
     headers: ['رقم القيد', 'تاريخ القيد', 'البيان والشرح', 'المبلغ (⃁)', 'حالة القيد', 'الفرع'],
-    dataMapper: (r: any) => [
-      r.ref_no || r.entry_number || r.id || '',
-      r.date || r.entry_date || '',
-      r.description || r.narration || '',
-      r.amount || r.total_debit || 0,
-      r.status || 'معتمد',
-      r.branch || ''
-    ]
+    dataMapper: (r: any) => {
+      const rawStatus = String(r.status || 'معتمد');
+      const statusAr =
+        rawStatus === 'POSTED'
+          ? 'مرحّل ومعتمد'
+          : rawStatus === 'DRAFT'
+            ? 'مسودة'
+            : rawStatus === 'CANCELLED' || rawStatus === 'REVERSED'
+              ? 'معكوس / ملغى'
+              : rawStatus;
+      return [
+        r.ref_no || r.entry_number || r.entryNumber || r.entry_no || r.journal_number || r.id || '',
+        r.date || r.entry_date || r.entryDate || '',
+        r.description || r.narration || '',
+        Number(r.amount ?? r.total_debit ?? r.totalDebit ?? r.debit ?? 0) || 0,
+        statusAr,
+        r.branch || r.branch_name || r.branchName || r.cost_center_code || ''
+      ];
+    }
   },
 
   // 11. السندات المحاسبية (قبض وصرف)
@@ -1090,13 +1218,13 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     headers: ['رقم السند', 'نوع السند', 'المستفيد / العميل', 'المبلغ (⃁)', 'طريقة الدفع', 'البيان المحاسبي', 'تاريخ الإصدار', 'الفرع'],
     dataMapper: (r: any) => [
       r.voucher_number || r.voucher_no || r.id || '',
-      r.type || '',
-      r.beneficiary || r.payee_payer || r.client_name || '',
-      r.amount || 0,
+      r.type || r.voucher_type || '',
+      r.beneficiary || r.payee || r.payee_payer || r.client_name || '',
+      r.amount ?? 0,
       r.payment_method || r.treasury || '',
       r.description || r.notes || '',
       r.date ? new Date(r.date).toLocaleDateString('ar-SA') : '',
-      r.branch || ''
+      r.branch || r.cost_center || ''
     ]
   },
 
@@ -1120,17 +1248,19 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     sectionTitle: 'ميزان المراجعة بالأرصدة والمجاميع (Trial Balance)',
     headers: ['رمز الحساب', 'اسم الحساب المحاسبي', 'نوع الحساب', 'الرصيد الافتتاحي (مدين)', 'الرصيد الافتتاحي (دائن)', 'حركة الفترة (مدين)', 'حركة الفترة (دائن)', 'الرصيد النهائي (مدين)', 'الرصيد النهائي (دائن)'],
     dataMapper: (r: any) => {
-      const opDeb = Number(r.opening_debit ?? r.openingDebit ?? 0);
-      const opCred = Number(r.opening_credit ?? r.openingCredit ?? 0);
-      const perDeb = Number(r.period_debit ?? r.periodDebit ?? r.debit ?? 0);
-      const perCred = Number(r.period_credit ?? r.periodCredit ?? r.credit ?? 0);
+      const opDeb = Number(r.opening_debit ?? r.openingDebit ?? r['الرصيد الافتتاحي مدين'] ?? r['الرصيد الافتتاحي (مدين)'] ?? 0) || 0;
+      const opCred = Number(r.opening_credit ?? r.openingCredit ?? r['الرصيد الافتتاحي دائن'] ?? r['الرصيد الافتتاحي (دائن)'] ?? 0) || 0;
+      const perDeb = Number(r.period_debit ?? r.periodDebit ?? r.debit ?? r['حركة الفترة مدين'] ?? r['حركة الفترة (مدين)'] ?? 0) || 0;
+      const perCred = Number(r.period_credit ?? r.periodCredit ?? r.credit ?? r['حركة الفترة دائن'] ?? r['حركة الفترة (دائن)'] ?? 0) || 0;
       const net = (opDeb - opCred) + (perDeb - perCred);
-      const closeDeb = r.closingDebit !== undefined ? Number(r.closingDebit) : (net > 0 ? net : 0);
-      const closeCred = r.closingCredit !== undefined ? Number(r.closingCredit) : (net < 0 ? Math.abs(net) : 0);
+      const explicitCloseDeb = r.closingDebit ?? r.closing_debit ?? r['الرصيد النهائي مدين'] ?? r['الرصيد النهائي (مدين)'];
+      const explicitCloseCred = r.closingCredit ?? r.closing_credit ?? r['الرصيد النهائي دائن'] ?? r['الرصيد النهائي (دائن)'];
+      const closeDeb = explicitCloseDeb !== undefined ? Number(explicitCloseDeb) || 0 : (net > 0 ? net : 0);
+      const closeCred = explicitCloseCred !== undefined ? Number(explicitCloseCred) || 0 : (net < 0 ? Math.abs(net) : 0);
       return [
-        r.code || r.erpCode || r.account_code || '',
-        r.name || r.accountName || r.account_name || '',
-        r.type || r.approvedItemName || r.account_type || '',
+        r.code || r.erpCode || r.account_code || r['رمز الحساب'] || '',
+        r.name || r.nameAr || r.accountName || r.account_name || r['اسم الحساب'] || r['اسم الحساب المحاسبي'] || '',
+        r.type || r.category || r.approvedItemName || r.account_type || r['التصنيف'] || r['نوع الحساب'] || '',
         opDeb,
         opCred,
         perDeb,
@@ -1146,11 +1276,11 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     sectionTitle: 'قائمة المركز المالي الموحدة (Statement of Financial Position)',
     headers: ['رمز البند / الحساب', 'البند الرئيسي', 'الحساب / الأصل / الالتزام', 'القيمة المقارنة (⃁)', 'القيمة الحالية المعتمدة (⃁)'],
     dataMapper: (r: any) => [
-      r.code || r.ifrsCode || '-',
-      r.main_category || r.type || r.category || 'المركز المالي',
-      r.item_name || r.name || r.accountName || '',
-      r.previous_year ?? Math.abs((r.opening_debit || 0) - (r.opening_credit || 0)),
-      r.current_value ?? Math.abs(r.balance || 0)
+      r.code || r.ifrsCode || r['رمز البند'] || '-',
+      r.main_category || r.type || r.category || r['التصنيف'] || 'المركز المالي',
+      r.item_name || r.name || r.nameAr || r.accountName || r['البند في قائمة المركز المالي'] || '',
+      Number(r.previous_year ?? r['السنة المقارنة'] ?? ((r.opening_debit || 0) - (r.opening_credit || 0))) || 0,
+      Number(r.current_value ?? r['الرصيد الحالي'] ?? r['القيمة الحالية'] ?? r.balance ?? 0) || 0
     ]
   },
 
@@ -1159,12 +1289,12 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     sectionTitle: 'قائمة الدخل والأرباح والخسائر الشاملة (Income Statement)',
     headers: ['رمز البند / الحساب', 'التصنيف المحاسبي', 'البند المالي', 'رصيد أول المدة (⃁)', 'حركة الفترة (⃁)', 'الإجمالي الختامي (⃁)'],
     dataMapper: (r: any) => [
-      r.code || r.ifrsCode || '-',
-      r.category || r.type || 'قائمة الدخل',
-      r.title || r.name || r.accountName || '',
-      Math.abs((r.opening_debit || 0) - (r.opening_credit || 0)),
-      Math.abs((r.period_debit || 0) - (r.period_credit || 0)),
-      r.amount ?? r.actual ?? Math.abs(r.balance || 0)
+      r.code || r.ifrsCode || r['رمز البند'] || '-',
+      r.category || r.type || r['التصنيف'] || 'قائمة الدخل',
+      r.title || r.name || r.nameAr || r.accountName || r['البند في قائمة الدخل'] || '',
+      Number(r.prior_amount ?? r['السنة المقارنة'] ?? Math.abs((r.opening_debit || 0) - (r.opening_credit || 0))) || 0,
+      Number(r.period_amount ?? Math.abs((r.period_debit || 0) - (r.period_credit || 0))) || 0,
+      Number(r.amount ?? r.actual ?? r['السنة الحالية'] ?? r['القيمة الحالية'] ?? r.balance ?? 0) || 0
     ]
   },
 
@@ -1575,30 +1705,40 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
   inventory_assets: {
     sectionTitle: 'سجل الأصول والمستودعات والمخزون',
     headers: ['كود الصنف / الأصل', 'اسم الصنف', 'التصنيف', 'الكمية المتوفرة', 'سعر الوحدة (⃁)', 'القيمة الإجمالية (⃁)', 'المستودع / الموقع', 'الحالة'],
-    dataMapper: (r: any) => [
-      r.code || r.item_code || r.id || '',
-      r.name || r.item_name || '',
-      r.category || '',
-      r.quantity || r.stock || 0,
-      r.unit_price || r.price || 0,
-      (r.quantity || r.stock || 0) * (r.unit_price || r.price || 0),
-      r.warehouse || r.location || '',
-      r.status || 'متوفر'
-    ]
+    dataMapper: (r: any) => {
+      const isAsset = r.cost !== undefined || r.bookValue !== undefined || r.netBookValue !== undefined;
+      const qty = Number(r.quantity ?? r.stock ?? r.currentStock ?? r.qty ?? (isAsset ? 1 : 0)) || 0;
+      const unitPrice = Number(r.unit_price ?? r.unitPrice ?? r.costPrice ?? r.price ?? r.cost ?? r.salePrice ?? 0) || 0;
+      const totalValue = Number(r.total_value ?? r.totalValue ?? r.bookValue ?? r.netBookValue ?? qty * unitPrice) || 0;
+      return [
+        r.code || r.sku || r.assetCode || r.voucherNo || r.item_code || r.id || '',
+        r.name || r.item || r.item_name || '',
+        r.category || r.type || '',
+        qty,
+        unitPrice,
+        totalValue,
+        r.warehouse || r.location || '',
+        r.status || 'متوفر'
+      ];
+    }
   },
   financial_requests: {
     sectionTitle: 'سجل الطلبات المالية وسندات الصرف والقبض',
     headers: ['رقم الطلب', 'نوع السند', 'المستفيد', 'المبلغ (⃁)', 'طريقة الدفع', 'البيان والتفاصيل', 'الحالة', 'تاريخ الإنشاء'],
-    dataMapper: (r: any) => [
-      r.voucher_number || r.id || '',
-      r.voucher_type || r.type || 'سند صرف',
-      r.beneficiary || r.paid_to || '',
-      r.amount || 0,
-      r.payment_method || 'تحويل بنكي',
-      r.description || r.notes || '',
-      r.status || 'معتمد',
-      r.created_at ? new Date(r.created_at).toLocaleDateString('ar-SA') : ''
-    ]
+    dataMapper: (r: any) => {
+      const rawDate = r.created_at || r.date;
+      const formattedDate = rawDate ? new Date(rawDate).toLocaleDateString('ar-SA') : '';
+      return [
+        r.request_number || r.request_no || r.voucher_number || r.id || '',
+        r.request_type || r.voucher_type || r.type || 'سند صرف',
+        r.beneficiary || r.paid_to || r.applicant || r.requester_name || '',
+        Number(r.amount ?? 0) || 0,
+        r.payment_method || 'تحويل بنكي',
+        r.description || r.reason || r.notes || '',
+        r.status || 'معتمد',
+        formattedDate
+      ];
+    }
   },
   sponsorship_transfers: {
     sectionTitle: 'سجل طلبات نقل الكفالة والتنازل',
@@ -1985,7 +2125,7 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     ]
   },
 
-  // 40. دليل وشجرة الحسابات المحاسبية (SMACC Chart of Accounts)
+  // 40. دليل وشجرة الحسابات المحاسبية (KAS Finance ERP Chart of Accounts)
   chart_of_accounts: {
     sectionTitle: 'شجرة الحسابات والدليل المحاسبي الموحد (Chart of Accounts)',
     headers: ['رمز الحساب الهرمي', 'اسم الحساب بالعربية', 'الاسم اللاتيني (EN)', 'التصنيف المحاسبي', 'طبيعة الحساب', 'المستوى', 'الرصيد الدفتري (⃁)'],
@@ -2101,7 +2241,7 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     ]
   },
 
-  // 41. وحدات سماك الـ 6: المتاجر الإلكترونية، الأصول الثابتة، البائعين والمحصلين
+  // 41. الوحدات المالية والتجارية المساندة: المتاجر الإلكترونية، الأصول الثابتة، البائعين والمحصلين
   smacc_ecommerce_orders: {
     sectionTitle: 'سجل طلبات المتاجر والقنوات الإلكترونية (سلة / زد / شوبيفاي / ميسر)',
     headers: ['معرف الطلب', 'المنصة / المتجر', 'رقم الطلب بالمتجر', 'اسم العميل', 'رقم الجوال', 'الخدمة / الباقة', 'إجمالي المبلغ (⃁)', 'حالة السداد', 'حالة التنفيذ', 'تاريخ الطلب'],
@@ -2119,16 +2259,16 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     ]
   },
   smacc_fixed_assets: {
-    sectionTitle: 'سجل الأصول الثابتة ومجمع الإهلاك وصافي القيمة الدفترية (Fixed Assets)',
+    sectionTitle: 'سجل الأصول الثابتة ومجمع الإهلاك وصافي القيمة الدفترية (Fixed Assets — IAS 16)',
     headers: ['كود الأصل', 'اسم الأصل الثابت', 'الفئة المحاسبية', 'تاريخ الشراء', 'التكلفة التاريخية (⃁)', 'مجمع الإهلاك (⃁)', 'صافي القيمة الدفترية (⃁)', 'الحالة التشغيلية'],
     dataMapper: (r: any) => [
-      r.id || r.code || '',
-      r.name || '',
-      r.category || '',
-      r.purchaseDate || r.purchase_date || '',
-      Number(r.cost ?? 0),
-      Number(r.accumulatedDep ?? r.accumulated_depreciation ?? 0),
-      Number(r.netBookValue ?? r.net_book_value ?? 0),
+      r.assetCode || r.code || r.id || '',
+      r.name || r.nameAr || '',
+      r.category || r.assetCategory || '',
+      r.purchaseDate || r.purchase_date || r.acquisitionDate || '',
+      Number(r.cost ?? r.historicalCost ?? 0) || 0,
+      Number(r.accumulatedDepreciation ?? r.accumulatedDep ?? r.accumulated_depreciation ?? 0) || 0,
+      Number(r.bookValue ?? r.netBookValue ?? r.net_book_value ?? 0) || 0,
       r.status || 'بالخدمة الفعلية'
     ]
   },
@@ -2236,6 +2376,84 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
       Number(r.budget ?? r.amount ?? 0),
       r.status || 'نشط'
     ]
+  },
+
+  // 46. منظومة إدارة سكن الموظفين (المباني، الغرف، التسكين، الصيانة، السلامة)
+  hr_housing_properties: {
+    sectionTitle: 'سجل مباني وعقود إيجار سكن الموظفين',
+    headers: ['كود المبنى', 'اسم المبنى السكني', 'المدينة', 'الفرع المرتبط', 'نمط الحيازة', 'رقم عقد إيجار', 'تاريخ انتهاء العقد', 'الإيجار السنوي (⃁)', 'نفس مبنى المقر', 'الحالة'],
+    dataMapper: (r: any) => [
+      r.property_code || r.id || '',
+      r.name_ar || '',
+      r.city || 'الرياض',
+      r.branch_name || '',
+      r.ownership_type || 'LEASED',
+      r.ejar_contract_no || '',
+      r.lease_end_date || '',
+      Number(r.annual_rent ?? 0),
+      r.is_same_building_as_office ? 'نعم' : 'لا',
+      r.status || 'نشط'
+    ]
+  },
+  hr_housing_rooms: {
+    sectionTitle: 'كشف الوحدات والغرف والأسِرّة بسكن الموظفين',
+    headers: ['كود الوحدة', 'رقم الغرفة', 'الطابق', 'النوع', 'التخصيص', 'السعة السريرية', 'المشغول', 'تكلفة السرير الشهرية (⃁)', 'الحالة'],
+    dataMapper: (r: any) => [
+      r.unit_code || r.id || '',
+      r.room_number || '',
+      r.floor_label || '',
+      r.room_type || '',
+      r.gender_scope || 'موظفين',
+      Number(r.bed_capacity ?? 0),
+      Number(r.occupied_beds ?? 0),
+      Number(r.monthly_cost_per_bed ?? 0),
+      r.status || 'متاحة'
+    ]
+  },
+  hr_housing_assignments: {
+    sectionTitle: 'سجل تسكين الموظفين وإخلاء الطرف السكني',
+    headers: ['معرف التسكين', 'اسم الموظف', 'الكود الوظيفي', 'المبنى', 'الغرفة', 'تاريخ الدخول', 'سياسة بدل السكن', 'الاستقطاع الشهري (⃁)', 'رقم المفتاح', 'حالة الإخلاء', 'الحالة'],
+    dataMapper: (r: any) => [
+      r.id || '',
+      r.employee_name || '',
+      r.employee_code || '',
+      r.property_id || '',
+      r.room_id || '',
+      r.check_in_date || '',
+      r.allowance_mode || 'REPLACE_ALLOWANCE',
+      Number(r.monthly_deduction_sar ?? 0),
+      r.key_card_no || '',
+      r.clearance_status || 'قيد الإقامة',
+      r.status || 'نشط'
+    ]
+  },
+  hr_housing_maintenance_tickets: {
+    sectionTitle: 'سجل بلاغات الصيانة والنظافة لسكن الموظفين',
+    headers: ['رقم التذكرة', 'العنوان', 'التصنيف', 'الأولوية', 'المبلّغ', 'المقاول المكلف', 'التكلفة الفعلية/التقديرية (⃁)', 'الحالة'],
+    dataMapper: (r: any) => [
+      r.ticket_no || r.id || '',
+      r.title_ar || '',
+      r.category || '',
+      r.priority || 'متوسطة',
+      r.reported_by_name || '',
+      r.assigned_vendor || '',
+      Number(r.actual_cost_sar ?? r.estimated_cost_sar ?? 0),
+      r.status || 'جديد'
+    ]
+  },
+  hr_housing_utility_and_safety_logs: {
+    sectionTitle: 'سجل فواتير الخدمات وجولات السلامة السكنية للموظفين',
+    headers: ['المرجع', 'نوع السجل', 'الشهر', 'المبلغ (⃁)', 'المفتش / المزود', 'النتيجة / الحالة', 'التاريخ', 'ملاحظات'],
+    dataMapper: (r: any) => [
+      r.reference_no || r.id || '',
+      r.record_type || 'UTILITY_BILL',
+      r.billing_month || '',
+      Number(r.amount_sar ?? 0),
+      r.inspector_or_host || '',
+      r.result_status || '',
+      r.due_date || '',
+      r.notes || ''
+    ]
   }
 };
 
@@ -2337,8 +2555,7 @@ aliasSection('attendances', ['attendance', 'attendance-logs']);
 aliasSection('iam', ['users-list', 'roles-permissions', 'iam-matrix']);
 aliasSection('legal_compliance', ['legal-compliance']);
 aliasSection('tenders_boq', ['tenders-boq', 'tenders']);
-aliasSection('zatca', ['zatca-vat-zakat', 'zatca_vat_zakat']);
-aliasSection('chart_of_accounts', ['fixed-assets-ias16', 'fixed_assets_ias16']);
+aliasSection('smacc_fixed_assets', ['fixed-assets-ias16', 'fixed_assets_ias16']);
 aliasSection('trial-balance', ['trial_balance']);
 aliasSection('income-statement', ['income_statement']);
 aliasSection('balance-sheet', ['balance_sheet']);
@@ -2384,10 +2601,10 @@ defineSection(
 defineSection(
   'إقرار ضريبة القيمة المضافة (VAT Declaration)',
   [
-    ['البند الضريبي', ['tax_item', 'item', 'name', 'label']],
-    ['المبيعات / المشتريات الخاضعة (⃁)', ['taxable_amount', 'base', 'amount'], 'num'],
-    ['نسبة الضريبة', ['rate', 'tax_rate'], undefined],
-    ['قيمة الضريبة 15% (⃁)', ['vat_amount', 'vat', 'tax'], 'num'],
+    ['البند الضريبي', ['tax_item', 'item', 'name', 'label', 'البند الضريبي', 'البند']],
+    ['المبيعات / المشتريات الخاضعة (⃁)', ['taxable_amount', 'base', 'amount', 'المبلغ الخاضع (⃁)', 'المبيعات / المشتريات الخاضعة (⃁)'], 'num'],
+    ['نسبة الضريبة / التعديلات', ['rate', 'tax_rate', 'adjustments', 'التعديلات (⃁)', 'نسبة الضريبة'], undefined],
+    ['قيمة الضريبة 15% (⃁)', ['vat_amount', 'vat', 'tax', 'ضريبة القيمة المضافة المستحقة (⃁)', 'قيمة الضريبة 15% (⃁)'], 'num'],
   ],
   ['vat-declaration', 'vat']
 );
@@ -2539,7 +2756,7 @@ defineSection(
     ['الحالة', ['status']],
     ['تاريخ الإنشاء', ['created_at']],
   ],
-  ['kas-commercial', 'invoices']
+  ['kas-commercial']
 );
 
 defineSection(
@@ -2659,14 +2876,142 @@ defineSection(
 );
 
 defineSection(
+  'سجل جولات تنسيق الوكلاء المتعددين والتدقيق المعارض (Multi-Agent Orchestration)',
+  [
+    ['معرف الجولة', ['runId', 'id']],
+    ['الكيان / الشركة', ['companyId', 'companyName']],
+    ['نمط التنسيق المعماري', ['patternLabelAr', 'patternUsed']],
+    ['الوكلاء المشاركون بعزل السياق', ['agentsLabelAr']],
+    ['عدد التحويلات المهيكلة (Handoffs)', ['handoffsCount'], 'num'],
+    ['نسبة الإجماع المرجح %', ['consensusPct'], 'num'],
+    ['حكم المدقق المعارض', ['verdict']],
+    ['ملخص المهمة', ['promptPreview', 'prompt']],
+    ['توقيت التنفيذ', ['createdAt']],
+  ],
+  ['multi_agent_runs', 'multi-agent-runs', 'multi-agent-orchestrator']
+);
+
+defineSection(
   'النسب والمؤشرات المالية (Financial Ratios)',
   [
     ['المؤشر', ['label', 'name', 'ratio']],
     ['القيمة', ['value']],
     ['التقييم', ['evaluation', 'status']],
   ],
-  ['financial-ratios', 'ifrs-diagnostics', 'ifrs-mappings', 'aging-ifrs9-ecl']
+  ['financial-ratios', 'ifrs-diagnostics', 'ifrs-mappings']
 );
+
+defineSection(
+  'أعمار الديون ومخصص الخسائر الائتمانية المتوقعة (IFRS 9 ECL)',
+  [
+    ['العميل / الفئة الائتمانية', ['bucket', 'customerName', 'client_name', 'label', 'name']],
+    ['فترة التأخر', ['agingDays', 'range', 'period', 'category']],
+    ['إجمالي الرصيد القائم (⃁)', ['grossBalance', 'grossAmount', 'balance', 'amount'], 'num'],
+    ['معدل الخسارة المتوقعة %', ['eclRate', 'lossRatePercent', 'rate']],
+    ['مخصص الخسارة الائتمانية (⃁)', ['eclProvision', 'eclAmount', 'provision'], 'num'],
+    ['صافي القيمة القابلة للتحصيل (⃁)', ['netCarryingAmount', 'netAmount', 'net'], 'num'],
+  ],
+  ['aging-ifrs9-ecl', 'aging_ifrs9_ecl']
+);
+
+defineSection(
+  'الإقرار الضريبي والوعاء الزكوي الشرعي (ZATCA VAT & Zakat)',
+  [
+    ['البند الضريبي / الزكوي', ['item', 'label', 'tax_item', 'title', 'name']],
+    ['التصنيف النظامي', ['category', 'section', 'type']],
+    ['الوعاء / المبلغ الخاضع (⃁)', ['baseAmount', 'taxable_amount', 'base', 'amount'], 'num'],
+    ['النسبة النظامية', ['rate', 'tax_rate']],
+    ['الضريبة أو الزكاة المستحقة (⃁)', ['taxAmount', 'vat_amount', 'zakatAmount', 'vat', 'tax'], 'num'],
+  ],
+  ['zatca-vat-zakat', 'zatca_vat_zakat']
+);
+
+defineSection(
+  'القوائم المالية الموحدة للمجموعة واستبعادات العمليات البينية (IFRS 10)',
+  [
+    ['الكود الموحد', ['code', 'ifrsCode', 'id', 'الكود']],
+    ['البند المالي الموحد', ['label', 'title', 'item_name', 'name', 'البند المالي الموحد', 'البند']],
+    ['إجمالي الشركات قبل الاستبعاد (⃁)', ['combinedBeforeElimination', 'preEliminationTotal', 'combinedTotal', 'grossTotal', 'beforeElimination', 'الإجمالي قبل الاستبعاد (⃁)'], 'num'],
+    ['استبعادات العمليات البينية (⃁)', ['elimination', 'eliminations', 'eliminationAmount', 'icElimination', 'استبعادات العمليات البينية (⃁)'], 'num'],
+    ['الرصيد الموحد النهائي للمجموعة (⃁)', ['consolidatedTotal', 'consolidatedAmount', 'amount', 'current_value', 'الرصيد الموحد النهائي (⃁)'], 'num'],
+  ],
+  ['group-consolidation', 'group_consolidation']
+);
+
+defineSection(
+  'سجل الربط الحكومي والامتثال الرقمي (ZATCA • مدد • قوى • مقيم • مساند)',
+  [
+    ['الرقم المرجعي', ['id', 'reference_no', 'code']],
+    ['المنصة الحكومية', ['platform', 'gateway', 'provider', 'service_name']],
+    ['نوع العملية', ['operation_type', 'action', 'type', 'title']],
+    ['الكيان / الشركة', ['company_id', 'entity_name', 'branch']],
+    ['الحالة النظامية', ['status', 'sync_status']],
+    ['تاريخ التزامن', ['synced_at', 'updated_at', 'created_at', 'date']],
+    ['ملاحظات الربط', ['notes', 'details', 'message']],
+  ],
+  ['gov-integrations', 'musaned-plan', 'hr_muqeem_requests']
+);
+
+defineSection(
+  'سجل التوزيع الموحد والمراسلات الإدارية بين شركات المجموعة',
+  [
+    ['رقم المعاملة', ['id', 'reference_no', 'dispatch_no']],
+    ['العنوان / الموضوع', ['subject', 'title', 'name']],
+    ['الجهة المرسلة', ['sender_name', 'from_entity', 'from_department']],
+    ['الجهة المستلمة', ['recipient_name', 'to_entity', 'to_department', 'recipient']],
+    ['الأولوية', ['priority', 'severity']],
+    ['الحالة', ['status']],
+    ['التاريخ', ['sent_at', 'created_at', 'date']],
+  ],
+  ['group-dispatch', 'group_dispatch', 'unified_correspondence', 'sent_messages']
+);
+
+defineSection(
+  'سجل التعهدات والإقرارات النظامية المعتمدة',
+  [
+    ['رقم الإقرار', ['id', 'reference_no']],
+    ['اسم الموظف / الطرف المقر', ['employee_name', 'full_name', 'user_name', 'name']],
+    ['القسم / الكيان', ['department', 'company_id', 'role']],
+    ['نوع التعهد القانوني', ['policy_title', 'undertaking_type', 'type', 'title']],
+    ['حالة التوقيع', ['status', 'accepted']],
+    ['تاريخ الاعتماد', ['accepted_at', 'signed_at', 'created_at']],
+  ],
+  ['legal_undertakings']
+);
+
+defineSection(
+  'سجل الفواتير الضريبية والإشعارات الإلكترونية (ZATCA Invoices)',
+  [
+    ['البيان / رقم الفاتورة', ['invoice_number', 'label', 'title', 'id']],
+    ['العميل / المورد', ['client_name', 'vendor_name', 'party_name', 'category']],
+    ['المبلغ الخاضع للضريبة (⃁)', ['taxable_amount', 'subtotal', 'net_amount'], 'num'],
+    ['ضريبة القيمة المضافة 15% (⃁)', ['vat_amount', 'tax_amount', 'vat'], 'num'],
+    ['الإجمالي شامل الضريبة (⃁)', ['total_amount', 'grand_total', 'total'], 'num'],
+    ['الحالة', ['status']],
+    ['التاريخ', ['issue_date', 'date', 'created_at']],
+  ],
+  ['invoices']
+);
+
+defineSection(
+  'تصنيفات الأصناف والفئات المخزنية والمحاسبية',
+  [
+    ['الكود', ['code', 'category_code', 'id']],
+    ['اسم التصنيف (عربي)', ['name_ar', 'name', 'title']],
+    ['اسم التصنيف (إنجليزي)', ['name_en']],
+    ['عدد الأصناف', ['items_count', 'count'], 'num'],
+    ['الحالة', ['status', 'is_active']],
+  ],
+  ['categories']
+);
+
+if (SECTION_CONFIGS.employees) {
+  SECTION_CONFIGS.hr = SECTION_CONFIGS.employees;
+  SECTION_CONFIGS.staff = SECTION_CONFIGS.employees;
+}
+if (SECTION_CONFIGS['rent-packages']) {
+  SECTION_CONFIGS.rent_packages = SECTION_CONFIGS['rent-packages'];
+}
 
 // ─── Comprehensive Arabic Field Dictionary (160+ Enterprise Keys) ────
 export const ARABIC_FIELD_DICTIONARY: Record<string, string> = {
@@ -3525,13 +3870,10 @@ export function generateExecutiveReportHtml(
           ${config.headers.map((colHeader, colIdx) => {
             const tot = kpis.columnTotals[colIdx];
             if (colIdx === 0 && tot === null) {
-              return `<td style="padding: 9px; border: 1px solid #E0E0E0; font-size: ${tdFontPx}px; color: #141414; font-weight: 900;">الإجمالي شامل الضريبة</td>`;
+              return `<td style="padding: 9px; border: 1px solid #E0E0E0; font-size: ${tdFontPx}px; color: #141414; font-weight: 900;">${kpis.hasFinancials ? 'الإجمالي شامل الضريبة' : 'إجمالي الكميات / الأعداد'}</td>`;
             }
             if (tot !== null) {
-              const isCountCol =
-                /^الإجمالي$|^الإجمالى$|عدد|كمية|انتهاء/i.test(colHeader.trim()) &&
-                !/\u20C1|⃁|ريال|SAR|قيمة|مبلغ|سعر|ضريبة|راتب|رصيد|تكلفة|عطاء/i.test(colHeader);
-              if (isCountCol) {
+              if (!isMonetaryColumnHeader(colHeader)) {
                 return `
                   <td style="padding: 9px; border: 1px solid #E0E0E0; font-size: ${thFontPx}px; color: #141414; font-weight: 900; font-family: monospace; text-align: left;">
                     ${tot.toLocaleString('en-US')}
@@ -4336,12 +4678,19 @@ function applyEnterpriseOpenXmlExcelStyles(
         '<sheetViews><sheetView rightToLeft="1" showGridLines="1" tabSelected="1" workbookViewId="0"><pane ySplit="6" topLeftCell="A7" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
       );
 
+      const sheet1Obj = wb.Sheets[wb.SheetNames[0]];
+      const getSheet1Header = (colLetter: string): string => {
+        const cell = sheet1Obj ? sheet1Obj[`${colLetter}6`] : undefined;
+        return cell && cell.v !== undefined ? String(cell.v) : '';
+      };
+
       const firstTotalsRow = 6 + dataRowCount + 2; // blank row after data, then totalRow
       s1Xml = s1Xml.replace(/<row r="(\d+)"([^>]*)>([\s\S]*?)<\/row>/g, (_m, rStr, rowAttrs, inner) => {
         const rNum = parseInt(rStr, 10);
         const styledInner = inner.replace(/<c r="([A-Z]+)(\d+)"([^>]*)>/g, (_cm: string, colLet: string, cRow: string, cAttrs: string) => {
           const cleanAttrs = cAttrs.replace(/\s+s="\d+"/g, '');
           const isNumericCell = !/\bt="(?:str|s|inlineStr|b)"/.test(cleanAttrs);
+          const isMonetaryCol = isMonetaryColumnHeader(getSheet1Header(colLet));
           let styleIdx = 5;
 
           if (rNum === 1) styleIdx = 1;
@@ -4353,12 +4702,12 @@ function applyEnterpriseOpenXmlExcelStyles(
             if (colLet === 'A') {
               styleIdx = 11;
             } else if (isNumericCell) {
-              styleIdx = isEven ? 7 : 8;
+              styleIdx = isMonetaryCol ? (isEven ? 7 : 8) : (isEven ? 15 : 16);
             } else {
               styleIdx = isEven ? 5 : 6;
             }
           } else if (hasTotals && rNum === firstTotalsRow) {
-            styleIdx = isNumericCell ? 10 : 9;
+            styleIdx = isNumericCell ? (isMonetaryCol ? 10 : 18) : 9;
           } else if (rNum > 6 + dataRowCount) {
             styleIdx = colLet === 'A' ? 9 : 12;
           }
@@ -4405,7 +4754,7 @@ function applyEnterpriseOpenXmlExcelStyles(
           else if (sectionHeaderRows.has(rNum)) styleIdx = 4;
           else if (rNum === 23) styleIdx = colLet === 'A' ? 9 : 12;
           else if ((rNum === 21 || rNum === 22) && colLet === 'B' && isNumericCell) styleIdx = 13;
-          else if (isNumericCell) styleIdx = 7;
+          else if (isNumericCell) styleIdx = 15;
           else if (colLet === 'A') styleIdx = 3;
           else styleIdx = 5;
 
@@ -4997,6 +5346,12 @@ export function buildMultiSheetExcelBuffer(
           `<sheetViews><sheetView rightToLeft="1" showGridLines="1"${sheetNum === 1 ? ' tabSelected="1"' : ''} workbookViewId="0"><pane ySplit="6" topLeftCell="A7" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
         );
 
+        const wsObj = wb.Sheets[wb.SheetNames[idx]];
+        const getMultiHeader = (colLetter: string): string => {
+          const cell = wsObj ? wsObj[`${colLetter}6`] : undefined;
+          return cell && cell.v !== undefined ? String(cell.v) : '';
+        };
+
         const firstTotalsRow = 6 + meta.dataRowCount + 2;
         xml = xml.replace(/<row r="(\d+)"([^>]*)>([\s\S]*?)<\/row>/g, (_m, rStr, rowAttrs, inner) => {
           const rNum = parseInt(rStr, 10);
@@ -5006,6 +5361,7 @@ export function buildMultiSheetExcelBuffer(
             (_cm: string, colLet: string, cRow: string, cAttrs: string) => {
               const cleanAttrs = cAttrs.replace(/\s+s="\d+"/g, '');
               const isNumericCell = !/\bt="(?:str|s|inlineStr|b)"/.test(cleanAttrs);
+              const isMonetaryCol = isMonetaryColumnHeader(getMultiHeader(colLet));
               let styleIdx = 5;
 
               if (rNum === 1) styleIdx = 1;
@@ -5013,14 +5369,14 @@ export function buildMultiSheetExcelBuffer(
               else if (rNum === 3 || rNum === 4) styleIdx = 3;
               else if (rNum === 6) styleIdx = 4;
               else if (isSubtotalRow) {
-                styleIdx = colLet === 'A' ? 11 : isNumericCell ? 10 : 9;
+                styleIdx = colLet === 'A' ? 11 : isNumericCell ? (isMonetaryCol ? 10 : 18) : 9;
               } else if (rNum >= 7 && rNum < 7 + meta.dataRowCount) {
                 const isEven = (rNum - 7) % 2 === 0;
                 if (colLet === 'A') styleIdx = 11;
-                else if (isNumericCell) styleIdx = isEven ? 7 : 8;
+                else if (isNumericCell) styleIdx = isMonetaryCol ? (isEven ? 7 : 8) : (isEven ? 15 : 16);
                 else styleIdx = isEven ? 5 : 6;
               } else if (meta.hasTotals && rNum === firstTotalsRow) {
-                styleIdx = isNumericCell ? 10 : 9;
+                styleIdx = isNumericCell ? (isMonetaryCol ? 10 : 18) : 9;
               }
 
               return `<c r="${colLet}${cRow}" s="${styleIdx}"${cleanAttrs}>`;
@@ -5236,11 +5592,13 @@ export function buildRowAwarePdfPageHtmlChunks(
       tfoot?.remove();
     } else if (tfoot && globalKpis.columnTotals.some((t) => t !== null)) {
       const tds = tfoot.querySelectorAll('td');
-      config.headers.forEach((_, colIdx) => {
+      config.headers.forEach((colHeader, colIdx) => {
         const targetCell = tds[colIdx + 1];
         const tot = globalKpis.columnTotals[colIdx];
         if (targetCell && tot !== null) {
-          targetCell.textContent = `\u200E\u20C1 ${tot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+          targetCell.textContent = isMonetaryColumnHeader(colHeader)
+            ? `\u200E\u20C1 ${tot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+            : tot.toLocaleString('en-US');
         }
       });
     }
@@ -5852,10 +6210,15 @@ export function exportToWord(
     totalRowHtml = `
       <tr style="background-color: #F3F3F3; font-weight: bold;">
         <td style="border: 1px solid #E0E0E0; padding: 8px; text-align: center; color: #141414;">المجموع</td>
-        ${config.headers.map((_, colIdx) => {
+        ${config.headers.map((colHeader, colIdx) => {
           const tot = kpis.columnTotals[colIdx];
-          if (colIdx === 0 && tot === null) return `<td style="border: 1px solid #E0E0E0; padding: 8px; color: #141414;">الإجمالي شامل الضريبة</td>`;
-          if (tot !== null) return `<td style="border: 1px solid #E0E0E0; padding: 8px; text-align: left; font-family: monospace; color: #141414;">\u200E\u20C1 ${tot.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>`;
+          if (colIdx === 0 && tot === null) return `<td style="border: 1px solid #E0E0E0; padding: 8px; color: #141414;">${kpis.hasFinancials ? 'الإجمالي شامل الضريبة' : 'إجمالي الكميات / الأعداد'}</td>`;
+          if (tot !== null) {
+            const formattedTot = isMonetaryColumnHeader(colHeader)
+              ? `\u200E\u20C1 ${tot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+              : tot.toLocaleString('en-US');
+            return `<td style="border: 1px solid #E0E0E0; padding: 8px; text-align: left; font-family: monospace; color: #141414;">${formattedTot}</td>`;
+          }
           return `<td style="border: 1px solid #E0E0E0; padding: 8px;"></td>`;
         }).join('')}
       </tr>

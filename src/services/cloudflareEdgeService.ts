@@ -9,14 +9,22 @@ export interface CloudflareEdgeContext {
   environment: 'production' | 'staging' | 'development';
   timestamp: string;
   latencyMs?: number;
+  clientIp?: string;
+  ipVersion?: 'IPv4' | 'IPv6';
+  userAgent?: string;
   network: {
+    clientIp?: string;
+    ipVersion?: 'IPv4' | 'IPv6';
     colo: string;
     country: string;
     city: string | null;
+    region?: string | null;
+    timezone?: string | null;
     httpProtocol: string;
     tlsVersion: string;
     tlsCipher: string | null;
     asn: number | null;
+    asOrganization?: string | null;
   };
   security: {
     zeroTrustActive: boolean;

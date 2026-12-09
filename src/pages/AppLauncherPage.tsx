@@ -76,7 +76,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'finance',
     categoryLabel: 'المالية ١ • قيود اليومية',
     smaccCode: 'FIN-01B',
-    metricBadge: '1,420 قيد مرحّل'
+    metricBadge: 'قيود وترحيل مباشر'
   },
   {
     id: 'smacc-cash',
@@ -104,7 +104,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'finance',
     categoryLabel: 'المالية ٢ • العهد والسلف',
     smaccCode: 'FIN-02B',
-    metricBadge: '6 عهد نشطة'
+    metricBadge: 'العهد والسلف التشغيلية'
   },
   {
     id: 'smacc-ar',
@@ -118,7 +118,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'finance',
     categoryLabel: 'المالية ٣ • العملاء وZATCA',
     smaccCode: 'FIN-03',
-    metricBadge: 'امتثال ZATCA 100%'
+    metricBadge: 'فوترة ZATCA المرحلية'
   },
   {
     id: 'smacc-ap',
@@ -132,7 +132,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'finance',
     categoryLabel: 'المالية ٤ • الموردين والوكلاء',
     smaccCode: 'FIN-04',
-    metricBadge: '16 أمر صرف'
+    metricBadge: 'أوامر الصرف والموردين'
   },
   {
     id: 'smacc-cc',
@@ -146,7 +146,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'finance',
     categoryLabel: 'المالية ٥ • مراكز التكلفة',
     smaccCode: 'FIN-05',
-    metricBadge: '8 مراكز تكلفة'
+    metricBadge: 'مراكز التكلفة والأصول'
   },
   {
     id: 'smacc-reports',
@@ -164,7 +164,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
   },
 
   // ============================================================================
-  // 2. Operations & Recruitment (تقسيم سماك للعمليات والاستقدام والتأجير)
+  // 2. Operations & Recruitment (النظام المالي والمحاسبي الموحد - العمليات والاستقدام والتأجير)
   // ============================================================================
   {
     id: 'recruitment-contracts',
@@ -178,7 +178,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'operations',
     categoryLabel: 'الاستقدام • العقود والتوثيق',
     smaccCode: 'OPS-01',
-    metricBadge: '121 عقد نشط'
+    metricBadge: 'عقود الاستقدام'
   },
   {
     id: 'orders',
@@ -192,7 +192,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'operations',
     categoryLabel: 'الاستقدام • الحركة اليومية',
     smaccCode: 'OPS-02',
-    metricBadge: '48 طلب جديد'
+    metricBadge: 'طلبات الاستقدام'
   },
   {
     id: 'cvs',
@@ -206,7 +206,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'operations',
     categoryLabel: 'الفرز والترشيح • المدخلات',
     smaccCode: 'ATS-01',
-    metricBadge: '163 سيرة جاهزة'
+    metricBadge: 'بنك السير الذاتية'
   },
   {
     id: 'ats-pipeline',
@@ -262,7 +262,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'operations',
     categoryLabel: 'التأجير • العقود والحركة',
     smaccCode: 'RNT-01',
-    metricBadge: '34 عقد إيجار'
+    metricBadge: 'عقود التأجير'
   },
   {
     id: 'rent-packages',
@@ -276,7 +276,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'operations',
     categoryLabel: 'التأجير • المدخلات والتسعير',
     smaccCode: 'RNT-02',
-    metricBadge: '12 باقة نشطة'
+    metricBadge: 'باقات التأجير'
   },
   {
     id: 'ingaz',
@@ -290,7 +290,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'operations',
     categoryLabel: 'التأشيرات • الربط الحكومي',
     smaccCode: 'OPS-03',
-    metricBadge: '29 تفويض موثق'
+    metricBadge: 'تفاويض إنجاز'
   },
   {
     id: 'sponsorship-transfer',
@@ -304,7 +304,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'operations',
     categoryLabel: 'نقل الخدمات • قوى وأبشر',
     smaccCode: 'OPS-04',
-    metricBadge: '8 قيد التجربة'
+    metricBadge: 'نقل الخدمات والتنازل'
   },
   {
     id: 'travel',
@@ -318,7 +318,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'operations',
     categoryLabel: 'الحركة واللوجستيات',
     smaccCode: 'OPS-05',
-    metricBadge: '14 رحلة قادمة'
+    metricBadge: 'الرحلات والاستقبال'
   },
   {
     id: 'shelter',
@@ -350,21 +350,35 @@ const ALL_SYSTEM_APPS: AppTile[] = [
   },
 
   // ============================================================================
-  // 3. CRM & Client Service (تقسيم سماك لخدمة العملاء والمبيعات)
+  // 3. CRM & Client Service (النظام المالي والمحاسبي الموحد - خدمة العملاء والمبيعات)
   // ============================================================================
   {
-    id: 'kas-commercial',
-    titleKey: 'kas-commercial',
-    defaultTitle: 'منظومة المعرض التجاري وقطاع الأميال — شركة كاس للتجارة',
-    subKey: 'kasCommercialSub',
-    defaultSubtitle: 'نظام تجاري مستقل لإدارة مبيعات المعرض، عقود قطاع الأميال، وعروض الأسعار التجارية لشركة كاس.',
+    id: 'kas-car-showroom',
+    titleKey: 'kas-car-showroom',
+    defaultTitle: 'منظومة معرض السيارات — شركة كاس للتجارة',
+    subKey: 'kasCarShowroomSub',
+    defaultSubtitle: 'نظام مستقل لإدارة مبيعات السيارات، أرقام الهياكل (VIN)، البطاقات الجمركية، التمويل، وفواتير الضريبة 15%.',
     icon: Briefcase,
     emoji: '',
-    href: 'kas-commercial',
+    href: 'kas-car-showroom',
     category: 'crm',
-    categoryLabel: 'شركة كاس للتجارة • المبيعات والمعارض',
-    smaccCode: 'KAS-COM',
-    metricBadge: 'نظام تجاري مستقل'
+    categoryLabel: 'شركة كاس للتجارة • معرض السيارات',
+    smaccCode: 'KAS-CAR',
+    metricBadge: 'معرض السيارات'
+  },
+  {
+    id: 'kas-imal',
+    titleKey: 'kas-imal',
+    defaultTitle: 'منظومة قطاع الأميال — شركة كاس للتجارة',
+    subKey: 'kasImalSub',
+    defaultSubtitle: 'نظام مستقل لإدارة عقود تشغيل الأميال، الشحن والتوزيع التجاري، وصرف المستودعات لشركة كاس.',
+    icon: Briefcase,
+    emoji: '',
+    href: 'kas-imal',
+    category: 'crm',
+    categoryLabel: 'شركة كاس للتجارة • قطاع الأميال',
+    smaccCode: 'KAS-IML',
+    metricBadge: 'قطاع الأميال'
   },
   {
     id: 'smacc-inventory',
@@ -406,7 +420,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'crm',
     categoryLabel: 'العملاء • المدخلات والسجلات',
     smaccCode: 'CRM-01',
-    metricBadge: '241 عميل نشط'
+    metricBadge: 'سجل العملاء 360°'
   },
   {
     id: 'complaints',
@@ -420,7 +434,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'crm',
     categoryLabel: 'العملاء • البلاغات والتذاكر',
     smaccCode: 'CRM-02',
-    metricBadge: '3 تذاكر عاجلة'
+    metricBadge: 'التذاكر والشكاوى'
   },
   {
     id: 'whatsapp-inbox',
@@ -448,7 +462,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'crm',
     categoryLabel: 'العملاء • التقارير والرسائل',
     smaccCode: 'CRM-04',
-    metricBadge: '3,890 رسالة'
+    metricBadge: 'الإشعارات والرسائل'
   },
   {
     id: 'website-visitors',
@@ -462,11 +476,11 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'crm',
     categoryLabel: 'العملاء • الاستقطاب الرقمي',
     smaccCode: 'CRM-05',
-    metricBadge: '52 طلب بوابة'
+    metricBadge: 'طلبات البوابة'
   },
 
   // ============================================================================
-  // 4. HR & External Agencies (تقسيم سماك للموارد البشرية والوكلاء)
+  // 4. HR & External Agencies (النظام المالي والمحاسبي الموحد - الموارد البشرية والوكلاء)
   // ============================================================================
   {
     id: 'hr',
@@ -992,7 +1006,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     category: 'tech',
     categoryLabel: 'الحوكمة • تخصيص الأقسام للموظفين',
     smaccCode: 'SEC-04',
-    metricBadge: '69+ موظف'
+    metricBadge: 'تخصيص الصلاحيات'
   }
 ];
 
@@ -1268,13 +1282,69 @@ export const AppLauncherPage: React.FC<AppLauncherPageProps> = ({ onSelectApp })
     CORPORATE_DEPARTMENTS[resolvedScope.departmentId as DepartmentId] ||
     CORPORATE_DEPARTMENTS.executive;
 
-  // Enforce strict department + company isolation (and admin/per-employee visibility rules) on the App Launcher tiles
+  // Enforce strict department + company isolation (and two-way KAS Trading boundary) on the App Launcher tiles
   const { isHrefBlocked, grantedHrefs } = useModuleVisibility();
+  const activeCompanyUpper = String(activeCompany?.id || resolvedScope.companyId || '').toUpperCase();
   const authorizedApps = useMemo(() => {
-    return ALL_SYSTEM_APPS.filter(
-      (app) => authService.isTabAuthorizedForUser(currentUser, app.href) && !isHrefBlocked(app.href)
-    );
-  }, [currentUser, isHrefBlocked, grantedHrefs]);
+    const kasOnlyHrefs = new Set([
+      'kas-suite',
+      'kas-portal',
+      'kas-standalone',
+      'kas-company',
+      'kas-car-showroom',
+      'kas-imal',
+      'kas-commercial',
+      'kas-exact-sheets',
+      'kas-replica-tables',
+      'kas-warehouse',
+      'kas-wms',
+      'warehouse-wms',
+      'tenders-boq',
+      'tenders',
+      'boq',
+      'kas-tenders',
+      'boq-analytics',
+      'kas-etmad',
+      'kas-etmad-cloud',
+      'etmad-cloud',
+      'etmad',
+    ]);
+    const recOnlyHrefs = new Set([
+      'recruitment-contracts',
+      'create-contract',
+      'current-contracts',
+      'orders',
+      'new-orders',
+      'ingaz',
+      'musaned-sync',
+      'musaned-master-plan',
+      'musaned-escrow',
+      'suppliers-agents',
+      'sponsorship-transfer',
+      'trial-period-90',
+      'travel',
+      'rent-contracts',
+      'create-rent',
+      'rent-packages',
+      'ats-pipeline',
+      'transactions-followup',
+      'cvs-recruitment',
+      'cvs-rental',
+      'create-cv',
+      'offices',
+      'external-offices',
+      'foreign-agency-portal',
+      'agent-accounts',
+      'shelter-suite',
+      'shelter',
+      'create-shelter',
+    ]);
+    return ALL_SYSTEM_APPS.filter((app) => {
+      if (activeCompanyUpper !== 'KAS' && kasOnlyHrefs.has(app.href)) return false;
+      if (activeCompanyUpper === 'KAS' && recOnlyHrefs.has(app.href)) return false;
+      return authService.isTabAuthorizedForUser(currentUser, app.href) && !isHrefBlocked(app.href);
+    });
+  }, [currentUser, isHrefBlocked, grantedHrefs, activeCompanyUpper]);
 
   const filteredApps = useMemo(() => {
     return authorizedApps.filter((app) => {
@@ -1394,7 +1464,7 @@ export const AppLauncherPage: React.FC<AppLauncherPageProps> = ({ onSelectApp })
               )
             }
           >
-            <LayoutDashboard className="w-3.5 h-3.5 text-[#707070]" data-colored-icon="true" />
+            <LayoutDashboard className="w-3.5 h-3.5 text-[#ffffff]" data-colored-icon="true" />
             <span className="hidden md:inline">فتح شاشة القسم الرئيسية</span>
             <span className="md:hidden">شاشة القسم</span>
           </button>

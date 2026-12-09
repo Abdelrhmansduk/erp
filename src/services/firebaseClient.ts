@@ -223,3 +223,36 @@ export const signOutFirebase = async (): Promise<void> => {
   }
 };
 
+export const refreshFirebaseIdToken = async (): Promise<string | null> => {
+  if (!firebaseAuth) return getCachedGoogleProfile()?.idToken || null;
+  try {
+    if (firebaseAuth.currentUser) {
+      const fresh = await firebaseAuth.currentUser.getIdToken(false);
+      return fresh || null;
+    }
+    const waited = await new Promise<User | null>((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }, 900);
+      const unsub = onAuthStateChanged(firebaseAuth, (u) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          unsub();
+          resolve(u);
+        }
+      });
+    });
+    if (waited) {
+      return (await waited.getIdToken(false)) || null;
+    }
+  } catch {
+    // ignore
+  }
+  return getCachedGoogleProfile()?.idToken || null;
+};
+

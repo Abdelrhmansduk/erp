@@ -6,6 +6,7 @@
  */
 
 import { realErpDataStore } from './realErpDataStore';
+import { erpIndexedStorage } from './storage/erpIndexedStorage';
 import { cryptoRandomInt, encryptStoragePayload, decryptStoragePayload } from '../utils/securitySanitizers';
 import {
   CanonicalEntityCode,
@@ -489,7 +490,21 @@ function readCatalogList(storageKey: string, defaults: string[]): string[] {
   }
   try {
     const raw = decryptStoragePayload(window.localStorage.getItem(storageKey));
-    if (!raw) return [...defaults];
+    if (!raw) {
+      // Trigger non-blocking cloud KV hydration on fresh devices/browsers
+      if (import.meta.env?.MODE !== 'test') {
+        void erpIndexedStorage.getAsync<string[]>(storageKey).then((cloudItems) => {
+          if (Array.isArray(cloudItems) && cloudItems.length > 0 && window.localStorage) {
+            window.localStorage.setItem(
+              storageKey,
+              encryptStoragePayload(JSON.stringify(cloudItems))
+            );
+            window.dispatchEvent(new Event('erp-data-updated'));
+          }
+        });
+      }
+      return [...defaults];
+    }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [...defaults];
     const cleaned = parsed
@@ -508,6 +523,9 @@ function writeCatalogList(storageKey: string, items: string[]): string[] {
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       window.localStorage.setItem(storageKey, encryptStoragePayload(JSON.stringify(unique)));
+      if (import.meta.env?.MODE !== 'test') {
+        void erpIndexedStorage.setAsync(storageKey, unique);
+      }
     } catch {
       // Ignore storage quota errors in restricted environments
     }

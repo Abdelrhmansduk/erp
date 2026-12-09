@@ -54,6 +54,7 @@ export const CloudflareEntryGate: React.FC<CloudflareEntryGateProps> = ({ childr
   useEffect(() => {
     if (verified || turnstileActive) return;
     let cancelled = false;
+    let passTimerId: number | undefined;
     setChecking(true);
 
     void fetchCloudflareEdgeContext()
@@ -62,7 +63,7 @@ export const CloudflareEntryGate: React.FC<CloudflareEntryGateProps> = ({ childr
         if (ctx?.network?.colo) {
           setEdgeColo(ctx.network.colo);
         }
-        window.setTimeout(() => {
+        passTimerId = window.setTimeout(() => {
           if (!cancelled) {
             setChecking(false);
             markPassed();
@@ -78,6 +79,7 @@ export const CloudflareEntryGate: React.FC<CloudflareEntryGateProps> = ({ childr
 
     return () => {
       cancelled = true;
+      if (passTimerId !== undefined) window.clearTimeout(passTimerId);
     };
   }, [verified, turnstileActive, markPassed]);
 
@@ -139,9 +141,7 @@ export const CloudflareEntryGate: React.FC<CloudflareEntryGateProps> = ({ childr
         {turnstileActive ? (
           <div className="space-y-3">
             <CloudflareTurnstileWidget
-              onTokenChange={(tok) => {
-                void handleTurnstileToken(tok);
-              }}
+              onTokenChange={handleTurnstileToken}
               resetSignal={resetTick}
             />
             {checking && (

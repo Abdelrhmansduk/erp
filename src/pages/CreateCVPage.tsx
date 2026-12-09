@@ -30,8 +30,8 @@ export const CreateCVPage: React.FC = () => {
     agency_id: getUnifiedAgenciesSync()[0]?.id || 'AGY-ETH-MZAIN',
     office_id: getUnifiedAgenciesSync()[0]?.name_ar || "PLATINUM BROTHERS INT'L",
     job_title: 'عاملة منزلية',
-    monthly_salary: 1500,
-    cost_usd: 1200,
+    monthly_salary: 0,
+    cost_usd: 0,
 
     // 2. Personal Information
     full_name_en: '',
@@ -40,12 +40,12 @@ export const CreateCVPage: React.FC = () => {
     passport_issue_date: '',
     passport_expiry_date: '',
     date_of_birth: '',
-    age: '28',
+    age: '',
     religion: 'مسلمة',
     marital_status: 'متزوجة',
-    children_count: '2',
-    height_cm: '160',
-    weight_kg: '58',
+    children_count: '0',
+    height_cm: '',
+    weight_kg: '',
     complexion: 'حنطية',
     living_country: 'الفلبين',
 
@@ -132,19 +132,19 @@ export const CreateCVPage: React.FC = () => {
       passport_issue_date: formData.passport_issue_date,
       passport_expiry_date: formData.passport_expiry_date,
       date_of_birth: formData.date_of_birth,
-      age: parseInt(formData.age) || 28,
+      age: parseInt(formData.age) || 0,
       religion: formData.religion,
       marital_status: formData.marital_status,
       children_count: parseInt(formData.children_count) || 0,
-      height_cm: parseInt(formData.height_cm) || 160,
-      weight_kg: parseInt(formData.weight_kg) || 58,
+      height_cm: parseInt(formData.height_cm) || 0,
+      weight_kg: parseInt(formData.weight_kg) || 0,
       complexion: formData.complexion,
       arabic_level: formData.arabic_level,
       english_level: formData.english_level,
       experience_years: formData.experience_type.includes('خبرة') ? 2 : 0,
       experience_country: formData.prev_country ? `${formData.prev_country} (${formData.prev_duration})` : formData.experience_type,
-      salary: Number(formData.monthly_salary) || 1500,
-      cost_usd: Number(formData.cost_usd) || 1200,
+      salary: Number(formData.monthly_salary) || 0,
+      cost_usd: Number(formData.cost_usd) || 0,
       agency_id: formData.agency_id,
       external_office: formData.office_id,
       type: formData.type_id === 'تأجير' ? 'تأجير' : 'استقدام',
@@ -579,7 +579,7 @@ export const CreateCVPage: React.FC = () => {
                   type="number"
                   required
                   value={formData.monthly_salary}
-                  onChange={(e) => setFormData({ ...formData, monthly_salary: parseFloat(e.target.value) || 1500 })}
+                  onChange={(e) => setFormData({ ...formData, monthly_salary: parseFloat(e.target.value) || 0 })}
                   className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2.5 px-3 text-xs text-[#141414] font-mono font-bold focus:border-[#141414] focus:outline-none"
                 />
               </div>
@@ -589,7 +589,7 @@ export const CreateCVPage: React.FC = () => {
                 <input
                   type="number"
                   value={formData.cost_usd}
-                  onChange={(e) => setFormData({ ...formData, cost_usd: parseFloat(e.target.value) || 1200 })}
+                  onChange={(e) => setFormData({ ...formData, cost_usd: parseFloat(e.target.value) || 0 })}
                   className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2.5 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none"
                 />
               </div>

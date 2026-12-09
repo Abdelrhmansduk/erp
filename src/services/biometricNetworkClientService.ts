@@ -1,5 +1,6 @@
 import { realErpDataStore } from './realErpDataStore';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
+import { erpIndexedStorage } from './storage/erpIndexedStorage';
 
 export type BiometricProtocolType =
   | 'ZKTECO_TCP_4370'
@@ -156,6 +157,18 @@ export async function getRegisteredNetworkBiometricDevices(): Promise<
   NetworkBiometricDeviceRecord[]
 > {
   try {
+    if (import.meta.env?.MODE !== 'test') {
+      const cloudList = await erpIndexedStorage.getAsync<NetworkBiometricDeviceRecord[]>(
+        LOCAL_BIO_DEVICES_STORAGE_KEY
+      );
+      if (Array.isArray(cloudList) && cloudList.length > 0) {
+        const hasUa760 = cloudList.some(
+          (d: NetworkBiometricDeviceRecord) =>
+            String(d?.serial_number || '').toUpperCase() === 'BZD5253300723'
+        );
+        return hasUa760 ? cloudList : [DEFAULT_NETWORK_BIOMETRIC_DEVICES[0], ...cloudList];
+      }
+    }
     if (typeof localStorage !== 'undefined') {
       const raw = decryptStoragePayload(localStorage.getItem(LOCAL_BIO_DEVICES_STORAGE_KEY));
       if (raw) {
@@ -197,6 +210,9 @@ export async function saveRegisteredNetworkBiometricDevices(
         LOCAL_BIO_DEVICES_STORAGE_KEY,
         encryptStoragePayload(JSON.stringify(list))
       );
+    }
+    if (import.meta.env?.MODE !== 'test') {
+      await erpIndexedStorage.setAsync(LOCAL_BIO_DEVICES_STORAGE_KEY, list);
     }
   } catch {
     // ignore storage errors

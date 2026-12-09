@@ -15,7 +15,7 @@
  *    of the authorized employee's identity.
  */
 
-import { realErpDataStore } from './realErpDataStore';
+import { realErpDataStore, hasActiveSupabaseAuthSession } from './realErpDataStore';
 import { supabase, isSupabaseConfigured, isDummySupabase } from './supabaseClient';
 import { isLocalDevHostname } from './cloudflareEdgeService';
 
@@ -323,8 +323,14 @@ export const getStoredBiometricCredentials = async (
 
   const merged = [...localRecords];
 
-  // Hydrate cloud-enrolled public keys for this user if Supabase is connected
-  if (isSupabaseConfigured && !isDummySupabase && identifier && identifier.includes('@')) {
+  // Hydrate cloud-enrolled public keys for this user when an authenticated Supabase JWT session is active
+  if (
+    isSupabaseConfigured &&
+    !isDummySupabase &&
+    hasActiveSupabaseAuthSession() &&
+    identifier &&
+    identifier.includes('@')
+  ) {
     try {
       const cleanEmail = normalizeIdentityKey(identifier);
       const { data } = await supabase
@@ -749,33 +755,9 @@ export const registerUserBiometric = async (
       INITIAL_SEEDED_CREDENTIALS
     );
 
-    // Also persist encrypted public key metadata to Supabase `user_biometrics` when online
-    if (isSupabaseConfigured && !isDummySupabase) {
-      try {
-        await supabase.from('user_biometrics').upsert({
-          id: record.id,
-          company_id: record.companyId || 'SAF',
-          user_id: record.userId,
-          email: canonicalEmail,
-          credential_id: rawIdB64Url,
-          public_key: JSON.stringify({
-            publicKeySpki: record.publicKeySpki,
-            publicKeyAlg: record.publicKeyAlg,
-            userHandleB64Url: record.userHandleB64Url,
-            signCount: record.signCount,
-            rpId: record.rpId,
-            fullName: record.fullName,
-            authenticatorType: record.authenticatorType,
-            biometricType: record.biometricType,
-            systemScope: record.systemScope,
-            status: record.status,
-          }),
-          device_name: record.deviceName,
-        });
-      } catch {
-        // Local encrypted persistence remains intact
-      }
-    }
+    // Note: Server-side `public.user_biometrics` writes are strictly executed via
+    // the Cloudflare Edge Gateway (`/api/webauthn/register/verify` using `service_role`)
+    // so client-side anon/authenticated roles never trigger RLS/privilege 401/403 errors.
 
     syncCredentialWithAttendanceGate(canonicalEmail, rawIdB64Url);
     localStorage.setItem(`alsulaim_webauthn_cred_${canonicalEmail}`, rawIdB64Url);
@@ -1173,12 +1155,23 @@ export const verifyAuthorizedUserBiometricLogin = async (
 
       // Hydrate a genuine RLS-backed Supabase JWT session when issued by the Edge Worker
       if (verifyJson.supabaseOtpHash && isSupabaseConfigured && !isDummySupabase) {
-        void supabase.auth
-          .verifyOtp({
-            token_hash: String(verifyJson.supabaseOtpHash),
-            type: 'magiclink',
-          })
-          .catch(() => {});
+        await Promise.race([
+          supabase.auth
+            .verifyOtp({
+              token_hash: String(verifyJson.supabaseOtpHash),
+              type: 'magiclink',
+            })
+            .then((otpRes) => {
+              if (!otpRes.error && otpRes.data?.session && typeof window !== 'undefined') {
+                window.dispatchEvent(
+                  new CustomEvent('kas-supabase-session-ready', { detail: { email: cleanEmail } })
+                );
+                window.dispatchEvent(new Event('erp-data-updated'));
+              }
+            })
+            .catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 3500)),
+        ]);
       }
 
       syncCredentialWithAttendanceGate(cleanEmail, assertedCredId);
@@ -1445,12 +1438,6 @@ export const removeStoredBiometricCredential = async (
           reason: 'revoked_from_erp_admin_or_settings',
         }),
       });
-    } catch {
-      // non-blocking
-    }
-  } else if (isSupabaseConfigured && !isDummySupabase) {
-    try {
-      await supabase.from('user_biometrics').delete().eq('id', recordId);
     } catch {
       // non-blocking
     }

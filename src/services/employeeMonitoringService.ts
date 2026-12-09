@@ -181,10 +181,8 @@ class EmployeeMonitoringService {
       ...entry
     };
 
-    const currentEvents = await this.getTelemetryEvents();
-    // الاحتفاظ بأحدث 200 حدث لضمان خفة الأداء
-    const updated = [newEvent, ...currentEvents].slice(0, 200);
-    await realErpDataStore.saveRecords('telemetry_events', updated);
+    // Append single event instead of re-upserting all 200 historical rows on every UI action
+    await realErpDataStore.addRecord('telemetry_events', newEvent);
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('telemetry-event-added', { detail: newEvent }));

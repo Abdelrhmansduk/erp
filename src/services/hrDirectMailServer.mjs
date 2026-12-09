@@ -47,8 +47,11 @@ export function sanitizeRecipientEmails(emails, fallbackEmails = []) {
   return clean;
 }
 
-export function enforceMandatoryCc(ccEmails) {
+export function enforceMandatoryCc(ccEmails, includeExecutiveCc = false) {
   const cleaned = sanitizeRecipientEmails(ccEmails || []);
+  if (!includeExecutiveCc) {
+    return cleaned;
+  }
   const hasMandatory = cleaned.some(
     (e) => e.toLowerCase() === MANDATORY_HR_CC_EMAIL.toLowerCase()
   );
@@ -1129,9 +1132,9 @@ export async function dispatchDirectHrEmail(payload, deps = {}) {
     payload?.toEmails || [],
     payload?.skipMandatoryCc ? [] : [FIXED_HR_FROM_EMAIL]
   );
-  const ccEmails = payload?.skipMandatoryCc
-    ? sanitizeRecipientEmails(payload?.ccEmails || [])
-    : enforceMandatoryCc(payload?.ccEmails || []);
+  const ccEmails = payload?.includeExecutiveCc
+    ? enforceMandatoryCc(payload?.ccEmails || [], true)
+    : sanitizeRecipientEmails(payload?.ccEmails || []);
 
   if (toEmails.length === 0) {
     const err = new Error('لا يوجد مستلم صالح معتمد للإرسال.');

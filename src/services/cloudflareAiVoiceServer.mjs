@@ -22,6 +22,10 @@ export const VOICE_LIMITS = Object.freeze({
 
 export const CF_AI_PRIMARY_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 export const CF_AI_FALLBACK_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
+export const CF_AI_VISION_MODELS = [
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+  '@cf/meta/llama-3.2-11b-vision-instruct',
+];
 
 function readEnv(env, key) {
   const v = env?.[key];
@@ -124,4 +128,112 @@ export async function synthesizeElevenLabsSpeech(text, persona, env = process.en
   } catch {
     return null;
   }
+}
+
+/**
+ * Multimodal Vision OCR for HR Candidate Lists / CVs / Screenshots via Cloudflare Workers AI.
+ * Accepts `imageDataUrl` (data:image/...;base64,...) and returns extracted JSON/text string or null.
+ */
+export async function extractCandidatesVisionCloudflareAi(
+  imageDataUrl,
+  env = process.env,
+  fetchImpl = fetch
+) {
+  const accountId = readEnv(env, 'CLOUDFLARE_ACCOUNT_ID');
+  const apiToken = readEnv(env, 'CLOUDFLARE_API_TOKEN');
+  const cleanDataUrl = typeof imageDataUrl === 'string' ? imageDataUrl.trim() : '';
+  if (
+    !accountId ||
+    !apiToken ||
+    !/^[a-f0-9]{16,64}$/i.test(accountId) ||
+    !cleanDataUrl.startsWith('data:image/') ||
+    cleanDataUrl.length > 6 * 1024 * 1024
+  ) {
+    return null;
+  }
+
+  const visionPrompt = [
+    'استخرج جميع بيانات المرشحين أو المتقدمين أو الأسماء الموجودة في هذه الصورة بدقة كاملة (سواء كانت جدول أسماء، لقطة شاشة، أو سيرة ذاتية فردية).',
+    'أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي على الشكل التالي:',
+    '{"candidates":[{"candidateName":"","phone":"","email":"","jobTitle":"","department":"","nationality":"","nationalId":"","notes":""}]}',
+    'إذا كانت الصورة تحتوي على نص حر، استخرج كل مرشح مع اسمه ورقم جواله وبريده والمسمى الوظيفي والجنسية ورقم الهوية إن وجدت.',
+  ].join('\n');
+
+  // 1. Try Llama 4 Scout multimodal messages format
+  try {
+    const scoutModel = CF_AI_VISION_MODELS[0];
+    const res = await fetchImpl(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${scoutModel}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: visionPrompt },
+                { type: 'image_url', image_url: { url: cleanDataUrl } },
+              ],
+            },
+          ],
+          temperature: 0.1,
+          max_tokens: 1400,
+        }),
+        signal: AbortSignal.timeout(25000),
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const text =
+        data?.result?.response ||
+        data?.result?.choices?.[0]?.message?.content ||
+        '';
+      if (typeof text === 'string' && text.trim()) {
+        return { content: text.trim(), model: `cloudflare-ai:${scoutModel}` };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  // 2. Fallback to Llama 3.2 11B Vision byte-array payload
+  try {
+    const commaIdx = cleanDataUrl.indexOf(',');
+    if (commaIdx > 0) {
+      const b64 = cleanDataUrl.slice(commaIdx + 1);
+      const bytes = Array.from(Buffer.from(b64, 'base64'));
+      const visionModel = CF_AI_VISION_MODELS[1];
+      const res = await fetchImpl(
+        `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${visionModel}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            prompt: visionPrompt,
+            image: bytes,
+            max_tokens: 1200,
+          }),
+          signal: AbortSignal.timeout(25000),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.result?.response || data?.result?.description || '';
+        if (typeof text === 'string' && text.trim()) {
+          return { content: text.trim(), model: `cloudflare-ai:${visionModel}` };
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
 }

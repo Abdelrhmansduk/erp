@@ -329,12 +329,15 @@ body {
 }
 
 /* text-input & text-input-focused: #f0f0f0 fill, 16px radius, borderless at rest, 2px #141414 ring on focus */
+:where(.mobbin-input) {
+  padding: 12px 16px;
+}
+
 .mobbin-input {
   background-color: var(--color-field);
   color: var(--color-ink);
   border: 2px solid transparent;
   border-radius: var(--rounded-sm);
-  padding: 12px 16px;
   font-family: var(--font-family-saans);
   font-size: 16px;
   font-weight: 456;
@@ -353,6 +356,34 @@ body {
   border-color: var(--color-ink);
   outline: none;
   box-shadow: none;
+}
+
+/* ─── Global Native <select> Chevron & Direction-Aware Padding Clearance ───
+   Replaces browser-native dropdown arrows (which collide with Arabic/English
+   text when px-1.5..px-3 is used) with a crisp vector chevron and guaranteed
+   end-side clearance in both RTL and LTR, including Apple Safari/WebKit. */
+select:not(.appearance-none):not([multiple]):not([size]),
+select:not(.appearance-none):not([multiple])[size="1"] {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23525252' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-size: 14px 14px;
+}
+
+/* RTL selects (default Arabic workspace unless explicitly dir="ltr") */
+:is([dir="rtl"] select, select[dir="rtl"]):not([dir="ltr"]):not(.appearance-none):not([multiple]):not([size]),
+:is([dir="rtl"] select, select[dir="rtl"]):not([dir="ltr"]):not(.appearance-none):not([multiple])[size="1"] {
+  background-position: left 0.55rem center;
+  padding-left: 1.85rem !important;
+}
+
+/* LTR selects (English workspace or explicit dir="ltr" selects) */
+:is(html:not([dir="rtl"]) select:not([dir="rtl"]), [dir="ltr"] select:not([dir="rtl"]), select[dir="ltr"]):not(.appearance-none):not([multiple]):not([size]),
+:is(html:not([dir="rtl"]) select:not([dir="rtl"]), [dir="ltr"] select:not([dir="rtl"]), select[dir="ltr"]):not(.appearance-none):not([multiple])[size="1"] {
+  background-position: right 0.55rem center;
+  padding-right: 1.85rem !important;
 }
 
 /* segmented-control & segmented-control-active */
@@ -394,7 +425,14 @@ body {
   line-height: 1.33;
   border-radius: var(--rounded-full);
   padding: 4px 12px;
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
+}
+
+/* Explicit LTR utility for phone numbers, IBANs, dates, and emails inside RTL screens */
+.dir-ltr {
+  direction: ltr;
+  unicode-bidi: embed;
 }
 
 /* app-icon-squircle: iOS 30% corner radius */
@@ -640,4 +678,36 @@ div.fixed.inset-0 > div:not(.fixed) {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ==========================================================================
+   Universal Icon Geometry & Mobile Anti-Squish Discipline (All 61 ERP Screens)
+   Prevents Lucide SVGs, FontAwesome icons, avatars, and squircle icon badges
+   from compressing into narrow ellipses when RTL Arabic text wraps on phones.
+   ========================================================================== */
+svg.lucide,
+i[class*="fa-"],
+[data-colored-icon="true"] {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+/* Fixed-size square/circle icon & avatar badges inside flex rows never crush horizontally */
+:is(.flex, .inline-flex) > :is(div, span, a, button):is(
+  [class~="w-6"][class~="h-6"],
+  [class~="w-7"][class~="h-7"],
+  [class~="w-8"][class~="h-8"],
+  [class~="w-9"][class~="h-9"],
+  [class~="w-10"][class~="h-10"],
+  [class~="w-11"][class~="h-11"],
+  [class~="w-12"][class~="h-12"],
+  [class~="w-14"][class~="h-14"]
+) {
+  flex-shrink: 0;
+}
+
+/* Scannable Code-128 & QR SVG cards scale cleanly down on narrow 360px phones */
+[data-printable-card="true"] svg {
+  max-width: 100%;
+  height: auto;
 }

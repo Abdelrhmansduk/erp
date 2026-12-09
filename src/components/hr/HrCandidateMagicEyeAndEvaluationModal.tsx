@@ -23,7 +23,10 @@ import {
   type HrInterviewCandidateRow,
   type HrInterviewScheduleConfig,
   type InterviewQualificationStatus,
+  type CandidateMessageIntent,
   buildInterviewWhatsAppLink,
+  buildCandidateEmailPreview,
+  getCandidateMessageKindLabelAr,
 } from '../../services/hrInterviewSchedulerEngine';
 import {
   type InterviewEvaluationTypeCode,
@@ -45,6 +48,15 @@ import {
   mapRecommendationToQualificationStatus,
 } from '../../services/hrInterviewCvAndEvaluationEngine';
 import { cryptoRandomInt } from '../../utils/securitySanitizers';
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 // ─── Helper: DataURL -> Object URL for crisp native PDF/Image iframe rendering ─
 
@@ -85,9 +97,9 @@ export interface HrCandidateMagicEyeModalProps {
   onClose: () => void;
   onUpdateCandidate: (id: string, patch: Partial<HrInterviewCandidateRow>) => void;
   onOpenQuestionBankModal: (typeCode?: InterviewEvaluationTypeCode) => void;
-  onSendWhatsApp: (cand: HrInterviewCandidateRow) => void;
-  onSendEmail: (cand: HrInterviewCandidateRow) => void;
-  onSendBoth: (cand: HrInterviewCandidateRow) => void;
+  onSendWhatsApp: (cand: HrInterviewCandidateRow, kind?: CandidateMessageIntent) => void;
+  onSendEmail: (cand: HrInterviewCandidateRow, kind?: CandidateMessageIntent) => void;
+  onSendBoth: (cand: HrInterviewCandidateRow, kind?: CandidateMessageIntent) => void;
   onNotify: (n: { type: 'success' | 'info' | 'warning' | 'error'; title: string; message: string }) => void;
 }
 
@@ -108,6 +120,8 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
   onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<MagicEyeActiveTab>(initialTab);
+  const [messageIntentOverride, setMessageIntentOverride] =
+    useState<CandidateMessageIntent>('auto');
   const [splitCvAndEval, setSplitCvAndEval] = useState<boolean>(false);
   const [cvPayload, setCvPayload] = useState<StoredCvBinaryPayload | null>(null);
   const [cvBlobUrl, setCvBlobUrl] = useState<string | null>(null);
@@ -115,8 +129,11 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
   const singleCvInputRef = useRef<HTMLInputElement | null>(null);
   const inlineQuestionDocRef = useRef<HTMLInputElement | null>(null);
 
-  // Evaluation State
-  const defaultTemplate = templates[0];
+  // Evaluation State (automatically selects uploaded Question Bank template when present)
+  const defaultTemplate =
+    templates.find((t) => t.typeCode === 'CUSTOM' && Boolean(t.sourceDocumentName)) ||
+    templates.find((t) => Boolean(t.sourceDocumentName)) ||
+    templates[0];
   const [evalDraft, setEvalDraft] = useState<CandidateInterviewEvaluation>(() => {
     if (candidate.evaluationCard) {
       return candidate.evaluationCard;
@@ -213,6 +230,9 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
           questionScores: questions.map((q) => ({
             questionId: q.id,
             questionText: q.questionText,
+            categoryLabel: q.categoryLabel,
+            expectedHint: q.expectedHint,
+            redFlagWarning: q.redFlagWarning,
             score: Math.round(q.maxScore * 0.8),
             maxScore: q.maxScore,
             answerNotes: '',
@@ -375,6 +395,11 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
   const handlePrintCandidateScorecard = () => {
     const win = window.open('', '_blank', 'width=920,height=800');
     if (!win) return;
+    try {
+      win.opener = null;
+    } catch {
+      // ignore read-only opener
+    }
     const recLabels: Record<EvaluationFinalRecommendation, string> = {
       hire_immediately: 'تعيين فوري',
       qualify_next_stage: 'تأهيل للمرحلة التالية',
@@ -386,9 +411,9 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
         (q, i) => `
         <tr>
           <td style="padding:8px;border:1px solid #e0e0e0;text-align:center;">${i + 1}</td>
-          <td style="padding:8px;border:1px solid #e0e0e0;font-weight:bold;">${q.questionText}</td>
-          <td style="padding:8px;border:1px solid #e0e0e0;text-align:center;font-family:monospace;">${q.score} / ${q.maxScore}</td>
-          <td style="padding:8px;border:1px solid #e0e0e0;color:#555;">${q.answerNotes || '—'}</td>
+          <td style="padding:8px;border:1px solid #e0e0e0;font-weight:bold;">${escapeHtml(q.questionText)}</td>
+          <td style="padding:8px;border:1px solid #e0e0e0;text-align:center;font-family:monospace;">${escapeHtml(q.score)} / ${escapeHtml(q.maxScore)}</td>
+          <td style="padding:8px;border:1px solid #e0e0e0;color:#555;">${escapeHtml(q.answerNotes || '—')}</td>
         </tr>`
       )
       .join('');
@@ -396,17 +421,21 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
       .map(
         (g) => `
         <tr>
-          <td style="padding:8px;border:1px solid #e0e0e0;font-weight:bold;">${g.labelAr}</td>
-          <td style="padding:8px;border:1px solid #e0e0e0;text-align:center;font-family:monospace;">${g.score} / ${g.maxScore}</td>
+          <td style="padding:8px;border:1px solid #e0e0e0;font-weight:bold;">${escapeHtml(g.labelAr)}</td>
+          <td style="padding:8px;border:1px solid #e0e0e0;text-align:center;font-family:monospace;">${escapeHtml(g.score)} / ${escapeHtml(g.maxScore)}</td>
         </tr>`
       )
       .join('');
+
+    const safeExpectedSalary = evalDraft.expectedSalarySar
+      ? `${escapeHtml(evalDraft.expectedSalarySar.toLocaleString())} ⃁`
+      : '—';
 
     win.document.write(`<!DOCTYPE html>
       <html dir="rtl" lang="ar">
       <head>
         <meta charset="utf-8" />
-        <title>بطاقة تقييم مقابلة — ${candidate.candidateName}</title>
+        <title>بطاقة تقييم مقابلة — ${escapeHtml(candidate.candidateName)}</title>
         <style>
           body { font-family: Tahoma, Arial, sans-serif; color: #141414; padding: 28px; line-height: 1.6; }
           h1, h2, h3 { margin: 0 0 8px; }
@@ -416,19 +445,19 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
       </head>
       <body>
         <div class="box">
-          <h2>${companyName} — بطاقة تقييم مقابلة شخصية</h2>
-          <div><strong>المرشح:</strong> ${candidate.candidateName} &nbsp;|&nbsp; <strong>الوظيفة:</strong> ${candidate.jobTitle} &nbsp;|&nbsp; <strong>المرحلة:</strong> ${stageNameAr}</div>
-          <div><strong>نوع المعاينة:</strong> ${evalDraft.interviewTypeTitleAr} &nbsp;|&nbsp; <strong>النسبة النهائية:</strong> ${evalDraft.overallScorePercent}% &nbsp;|&nbsp; <strong>التوصية:</strong> ${recLabels[evalDraft.recommendation]}</div>
-          <div><strong>الراتب المتوقع:</strong> ${evalDraft.expectedSalarySar ? `${evalDraft.expectedSalarySar.toLocaleString()} ⃁` : '—'} &nbsp;|&nbsp; <strong>جاهزية المباشرة:</strong> ${evalDraft.noticePeriodDays || '—'} &nbsp;|&nbsp; <strong>المُقيّم:</strong> ${evalDraft.evaluatorName}</div>
+          <h2>${escapeHtml(companyName)} — بطاقة تقييم مقابلة شخصية</h2>
+          <div><strong>المرشح:</strong> ${escapeHtml(candidate.candidateName)} &nbsp;|&nbsp; <strong>الوظيفة:</strong> ${escapeHtml(candidate.jobTitle)} &nbsp;|&nbsp; <strong>المرحلة:</strong> ${escapeHtml(stageNameAr)}</div>
+          <div><strong>نوع المعاينة:</strong> ${escapeHtml(evalDraft.interviewTypeTitleAr)} &nbsp;|&nbsp; <strong>النسبة النهائية:</strong> ${escapeHtml(evalDraft.overallScorePercent)}% &nbsp;|&nbsp; <strong>التوصية:</strong> ${escapeHtml(recLabels[evalDraft.recommendation] || evalDraft.recommendation)}</div>
+          <div><strong>الراتب المتوقع:</strong> ${safeExpectedSalary} &nbsp;|&nbsp; <strong>جاهزية المباشرة:</strong> ${escapeHtml(evalDraft.noticePeriodDays || '—')} &nbsp;|&nbsp; <strong>المُقيّم:</strong> ${escapeHtml(evalDraft.evaluatorName)}</div>
         </div>
-        <h3>أولاً: تقييم أسئلة المقابلة (${evalDraft.questionsEarned} / ${evalDraft.questionsMax})</h3>
+        <h3>أولاً: تقييم أسئلة المقابلة (${escapeHtml(evalDraft.questionsEarned)} / ${escapeHtml(evalDraft.questionsMax)})</h3>
         <table>
           <thead style="background:#f3f3f3;">
             <tr><th>#</th><th>السؤال</th><th>الدرجة</th><th>ملخص إجابة المرشح</th></tr>
           </thead>
           <tbody>${questionsHtml}</tbody>
         </table>
-        <h3>ثانياً: المعايير الشخصية والمهنية العامة (${evalDraft.generalEarned} / ${evalDraft.generalMax})</h3>
+        <h3>ثانياً: المعايير الشخصية والمهنية العامة (${escapeHtml(evalDraft.generalEarned)} / ${escapeHtml(evalDraft.generalMax)})</h3>
         <table>
           <thead style="background:#f3f3f3;">
             <tr><th>المعيار</th><th>الدرجة</th></tr>
@@ -436,8 +465,8 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
           <tbody>${generalHtml}</tbody>
         </table>
         <div class="box">
-          <div><strong>نقاط القوة:</strong> ${evalDraft.strengthsNotes || '—'}</div>
-          <div><strong>ملاحظات / تحفظات اللجنة:</strong> ${evalDraft.concernsNotes || '—'}</div>
+          <div><strong>نقاط القوة:</strong> ${escapeHtml(evalDraft.strengthsNotes || '—')}</div>
+          <div><strong>ملاحظات / تحفظات اللجنة:</strong> ${escapeHtml(evalDraft.concernsNotes || '—')}</div>
         </div>
         <script>window.onload = function(){ window.print(); };</script>
       </body>
@@ -450,8 +479,19 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
       buildInterviewWhatsAppLink(candidate, config, companyName, {
         stageNameAr,
         stageNumber,
+        messageKind: messageIntentOverride,
       }),
-    [candidate, config, companyName, stageNameAr, stageNumber]
+    [candidate, config, companyName, stageNameAr, stageNumber, messageIntentOverride]
+  );
+
+  const emailPreview = useMemo(
+    () =>
+      buildCandidateEmailPreview(candidate, config, companyName, {
+        stageNameAr,
+        stageNumber,
+        messageKind: messageIntentOverride,
+      }),
+    [candidate, config, companyName, stageNameAr, stageNumber, messageIntentOverride]
   );
 
   // Render CV Pane (reusable in single tab or Split View)
@@ -646,16 +686,39 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
           </h4>
         </div>
 
-        <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+        <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
           {evalDraft.questionScores.map((q, idx) => (
             <div
               key={q.questionId}
               className="border border-[#e0e0e0] rounded-[16px] p-3 bg-[#ffffff] space-y-2"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="font-bold text-[#141414] leading-relaxed flex-1">
-                  <span className="inline-block w-5 font-mono text-[#707070]">{idx + 1}.</span>
-                  {q.questionText}
+                <div className="font-bold text-[#141414] leading-relaxed flex-1 space-y-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="inline-block font-mono text-[#707070]">{idx + 1}.</span>
+                    {q.categoryLabel && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] text-[10px] font-bold">
+                        {q.categoryLabel}
+                      </span>
+                    )}
+                    <span>{q.questionText}</span>
+                  </div>
+                  {(q.expectedHint || q.redFlagWarning) && (
+                    <div className="space-y-1 pt-0.5 font-normal text-[11px]">
+                      {q.expectedHint && (
+                        <div className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-[10px] px-2.5 py-1 text-[#141414]">
+                          <strong className="font-bold">الإجابة النموذجية المتوقعة:</strong>{' '}
+                          {q.expectedHint}
+                        </div>
+                      )}
+                      {q.redFlagWarning && (
+                        <div className="bg-[#f0f0f0] border border-[#141414]/30 rounded-[10px] px-2.5 py-1 text-[#141414]">
+                          <strong className="font-bold">علامة الخطر (Red Flag):</strong>{' '}
+                          {q.redFlagWarning}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   {[
@@ -712,7 +775,7 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
             value={newInlineQuestionText}
             onChange={(e) => setNewInlineQuestionText(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 handleAddInlineQuestion();
               }
@@ -984,7 +1047,12 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span>رسالة الموعد والإرسال</span>
+              <span>
+                {getCandidateMessageKindLabelAr(
+                  waPreview.resolvedMessageKind,
+                  candidate.qualificationStatus
+                )}
+              </span>
             </button>
           </div>
         )}
@@ -1002,49 +1070,114 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
             renderEvaluationPane()
           ) : (
             <div className="space-y-4 text-xs">
-              <div className="p-3.5 rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[#707070] block">زمن القدوم للمعاينة بالضبط:</span>
-                  <strong className="text-sm text-[#141414]">{candidate.exactArrivalTimeAr}</strong>
+              {/* Smart Message Mode Selector */}
+              <div className="p-3.5 rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-[#141414]">نوع الرسالة المجهزة للمرشح:</span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(
+                      [
+                        { id: 'auto', label: 'تلقائي حسب الحالة' },
+                        { id: 'invite', label: 'موعد المعاينة' },
+                        { id: 'qualified', label: 'تهنئة بالتأهل' },
+                        { id: 'rejected', label: 'شكر واعتذار راقٍ' },
+                      ] as Array<{ id: CandidateMessageIntent; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setMessageIntentOverride(opt.id)}
+                        className={`px-3 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${
+                          messageIntentOverride === opt.id
+                            ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                            : 'bg-[#ffffff] text-[#141414] border-[#e0e0e0]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div>
-                  <span className="text-[#707070] block">فترة المعاينة المجدولة:</span>
-                  <strong className="text-[#141414]">
-                    {candidate.startTimeAr} ← {candidate.endTimeAr} ({candidate.slotDurationMinutes} د)
-                  </strong>
-                </div>
+
+                {candidate.qualificationStatus === 'waitlist' &&
+                  waPreview.resolvedMessageKind === 'qualified' && (
+                    <div className="p-2.5 rounded-[12px] bg-[#ffffff] border border-[#141414] text-[11px] font-bold text-[#141414]">
+                      تنبيه داخلي مطمئن: هذا المرشح مسجل داخلياً كـ (احتياط)، وتُرسل له رسالة تهنئة بالتأهل تماماً كالمتأهلين دون أي ذكر لكلمة احتياط.
+                    </div>
+                  )}
+
+                {waPreview.resolvedMessageKind === 'invite' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#e0e0e0]">
+                    <div>
+                      <span className="text-[#707070] block">زمن القدوم للمعاينة بالضبط:</span>
+                      <strong className="text-sm text-[#141414]">
+                        {candidate.exactArrivalTimeAr}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[#707070] block">فترة المعاينة المجدولة:</span>
+                      <strong className="text-[#141414]">
+                        {candidate.startTimeAr} ← {candidate.endTimeAr} (
+                        {candidate.slotDurationMinutes} د)
+                      </strong>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-bold text-[#141414]">نص رسالة الواتساب والبريد المعتمد:</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                        void navigator.clipboard.writeText(waPreview.messageText);
-                      }
-                      onNotify({
-                        type: 'success',
-                        title: 'تم نسخ نص إشعار القدوم',
-                        message: `تم نسخ رسالة (${candidate.candidateName}) إلى الحافظة.`,
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] font-bold cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3" />
-                    <span>نسخ النص</span>
-                  </button>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="font-bold text-[#141414]">نص رسالة الواتساب الجاهزة:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                          void navigator.clipboard.writeText(waPreview.messageText);
+                        }
+                        onNotify({
+                          type: 'success',
+                          title: 'تم نسخ نص الرسالة',
+                          message: `تم نسخ رسالة (${candidate.candidateName}) إلى الحافظة.`,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] font-bold cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>نسخ النص</span>
+                    </button>
+                  </div>
+                  <pre className="whitespace-pre-wrap font-sans bg-[#f3f3f3] border border-[#e0e0e0] rounded-[16px] p-3.5 text-xs leading-relaxed text-[#141414] max-h-64 overflow-y-auto m-0">
+                    {waPreview.messageText}
+                  </pre>
                 </div>
-                <pre className="whitespace-pre-wrap font-sans bg-[#f3f3f3] border border-[#e0e0e0] rounded-[16px] p-4 text-xs leading-relaxed text-[#141414] max-h-72 overflow-y-auto m-0">
-                  {waPreview.messageText}
-                </pre>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="font-bold text-[#141414]">معاينة البريد الرسمي (HR@kas.sa):</span>
+                    <span className="text-[10px] text-[#707070] font-mono">
+                      {candidate.email || 'بدون بريد'}
+                    </span>
+                  </div>
+                  <div className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-[16px] p-3.5 space-y-2 max-h-64 overflow-y-auto">
+                    <div className="font-bold text-[#141414] border-b border-[#e0e0e0] pb-1.5">
+                      الموضوع: {emailPreview.subjectAr}
+                    </div>
+                    <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#141414] m-0">
+                      {emailPreview.effectiveLanguage === 'en'
+                        ? emailPreview.bodyEn
+                        : emailPreview.effectiveLanguage === 'ar'
+                          ? emailPreview.bodyAr
+                          : `${emailPreview.bodyAr}\n\n—\n\n${emailPreview.bodyEn}`}
+                    </pre>
+                  </div>
+                </div>
               </div>
 
               <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#e0e0e0]">
                 <button
                   type="button"
-                  onClick={() => onSendWhatsApp(candidate)}
+                  onClick={() => onSendWhatsApp(candidate, messageIntentOverride)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] font-bold cursor-pointer"
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
@@ -1052,7 +1185,7 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSendEmail(candidate)}
+                  onClick={() => onSendEmail(candidate, messageIntentOverride)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] font-bold cursor-pointer"
                 >
                   <Mail className="w-3.5 h-3.5" />
@@ -1060,7 +1193,7 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSendBoth(candidate)}
+                  onClick={() => onSendBoth(candidate, messageIntentOverride)}
                   className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] font-bold cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
@@ -1500,54 +1633,100 @@ export const HrQuestionBankDocumentModal: React.FC<HrQuestionBankDocumentModalPr
               </button>
             </div>
 
-            <div className="space-y-2 max-h-60 overflow-y-auto">
+            <div className="space-y-2 max-h-64 overflow-y-auto">
               {questionsDraft.map((q, idx) => (
                 <div
                   key={q.id}
-                  className="flex items-center gap-2 bg-[#f3f3f3] border border-[#e0e0e0] rounded-[14px] p-2"
+                  className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-[14px] p-2.5 space-y-1.5"
                 >
-                  <span className="font-mono font-bold text-[#707070] w-5 text-center">
-                    {idx + 1}
-                  </span>
-                  <input
-                    type="text"
-                    value={q.questionText}
-                    onChange={(e) =>
-                      setQuestionsDraft((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, questionText: e.target.value } : item
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-[#707070] w-5 text-center">
+                      {idx + 1}
+                    </span>
+                    <input
+                      type="text"
+                      value={q.categoryLabel || ''}
+                      onChange={(e) =>
+                        setQuestionsDraft((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, categoryLabel: e.target.value } : item
+                          )
                         )
-                      )
-                    }
-                    placeholder="اكتب نص السؤال..."
-                    className="flex-1 h-8 rounded-[10px] bg-[#ffffff] px-2.5 text-[#141414]"
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={q.maxScore}
-                    onChange={(e) =>
-                      setQuestionsDraft((prev) =>
-                        prev.map((item, i) =>
-                          i === idx
-                            ? { ...item, maxScore: Math.max(1, Number(e.target.value) || 10) }
-                            : item
+                      }
+                      placeholder="المحور"
+                      title="المحور / التصنيف"
+                      className="w-28 h-8 rounded-[10px] bg-[#ffffff] px-2 text-[11px] font-bold text-[#141414]"
+                    />
+                    <input
+                      type="text"
+                      value={q.questionText}
+                      onChange={(e) =>
+                        setQuestionsDraft((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, questionText: e.target.value } : item
+                          )
                         )
-                      )
-                    }
-                    title="الدرجة العظمى للسؤال"
-                    className="w-14 h-8 rounded-[10px] bg-[#ffffff] text-center font-mono font-bold text-[#141414]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setQuestionsDraft((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                    className="p-1.5 text-[#707070] hover:text-[#141414] cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                      }
+                      placeholder="اكتب نص السؤال العملي..."
+                      className="flex-1 h-8 rounded-[10px] bg-[#ffffff] px-2.5 text-[#141414]"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={q.maxScore}
+                      onChange={(e) =>
+                        setQuestionsDraft((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? { ...item, maxScore: Math.max(1, Number(e.target.value) || 10) }
+                              : item
+                          )
+                        )
+                      }
+                      title="الدرجة العظمى للسؤال"
+                      className="w-14 h-8 rounded-[10px] bg-[#ffffff] text-center font-mono font-bold text-[#141414]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setQuestionsDraft((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="p-1.5 text-[#707070] hover:text-[#141414] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {(q.expectedHint !== undefined || q.redFlagWarning !== undefined) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-7">
+                      <input
+                        type="text"
+                        value={q.expectedHint || ''}
+                        onChange={(e) =>
+                          setQuestionsDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, expectedHint: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="الإجابة النموذجية المتوقعة..."
+                        className="h-7 rounded-[8px] bg-[#ffffff] px-2 text-[10px] text-[#141414]"
+                      />
+                      <input
+                        type="text"
+                        value={q.redFlagWarning || ''}
+                        onChange={(e) =>
+                          setQuestionsDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, redFlagWarning: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="علامة الخطر (Red Flag)..."
+                        className="h-7 rounded-[8px] bg-[#ffffff] px-2 text-[10px] text-[#141414]"
+                      />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

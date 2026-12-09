@@ -20,6 +20,7 @@ import { ExportDropdown } from '../components/common/ExportDropdown';
 import { BusinessIllustration } from '../components/common/BusinessIllustration';
 import { CorporateAvatar } from '../components/common/CorporateAvatar';
 import { realErpDataStore } from '../services/realErpDataStore';
+import { journalEngine } from '../services/accounting/journalEngine';
 import { useCompany } from '../contexts/CompanyContext';
 import { isKasTradeCompany, scopeRecordsForCompany, tagKasRecords } from '../services/kasTradeScope';
 import { wmsEngineService } from '../services/wms/wmsEngineService';
@@ -27,37 +28,112 @@ import { WmsCompanyId } from '../types/wms';
 
 export interface FixedAsset {
   id: string;
+  company_id?: string;
   code: string;
   name: string;
   category: string;
   purchaseDate: string;
   cost: number;
   depreciationRate: number;
+  depRate: number;
   accumulatedDepreciation: number;
+  accumulatedDep: number;
   bookValue: number;
+  netBookValue: number;
   status: string;
 }
 
 export interface InventoryItem {
   id: string;
+  company_id?: string;
   sku: string;
+  code: string;
   name: string;
   category: string;
   unit: string;
   costPrice: number;
   salePrice: number;
+  unitPrice: number;
   currentStock: number;
+  qty: number;
+  reorderLevel?: number;
+  quantity?: number;
+  unit_price?: number;
+  total_value?: number;
   status: string;
 }
 
 export interface StockVoucher {
   id: string;
+  company_id?: string;
   voucherNo: string;
   type: 'إضافة' | 'صرف';
   date: string;
   item: string;
   qty: number;
   reason: string;
+}
+
+function normalizeFixedAssetRecord(raw: any, fallbackCompanyId: string): FixedAsset {
+  const cost = Number(raw?.cost) || 0;
+  const rate = Number(raw?.depreciationRate ?? raw?.depRate ?? 20) || 20;
+  const accDep =
+    Number(raw?.accumulatedDepreciation ?? raw?.accumulatedDep ?? raw?.accumulated_depreciation ?? 0) || 0;
+  const bv =
+    Number(
+      raw?.bookValue ??
+        raw?.netBookValue ??
+        raw?.net_book_value ??
+        Math.max(0, cost - accDep)
+    ) || 0;
+  const code = String(raw?.code || raw?.id || 'AST-001');
+  const compId = String(raw?.company_id || raw?.companyId || fallbackCompanyId);
+  return {
+    ...raw,
+    id: String(raw?.id || code),
+    company_id: compId === 'all' ? 'SAF' : compId,
+    code,
+    name: String(raw?.name || ''),
+    category: String(raw?.category || 'وسائل النقل والسيارات'),
+    purchaseDate: String(raw?.purchaseDate || raw?.purchase_date || new Date().toISOString().slice(0, 10)),
+    cost,
+    depreciationRate: rate,
+    depRate: rate,
+    accumulatedDepreciation: accDep,
+    accumulatedDep: accDep,
+    bookValue: bv,
+    netBookValue: bv,
+    status: String(raw?.status || 'نشط'),
+  };
+}
+
+function normalizeInventoryItemRecord(raw: any, fallbackCompanyId: string): InventoryItem {
+  const sku = String(raw?.sku || raw?.code || raw?.id || 'INV-101');
+  const stock = Number(raw?.currentStock ?? raw?.qty ?? raw?.quantity ?? raw?.stock ?? 0) || 0;
+  const costPrice = Number(raw?.costPrice ?? raw?.unitPrice ?? raw?.unit_price ?? raw?.price ?? 0) || 0;
+  const salePrice = Number(raw?.salePrice ?? raw?.unitPrice ?? raw?.unit_price ?? costPrice) || 0;
+  const unitPrice = Number(raw?.unitPrice ?? salePrice ?? costPrice) || 0;
+  const compId = String(raw?.company_id || raw?.companyId || fallbackCompanyId);
+  return {
+    ...raw,
+    id: String(raw?.id || sku),
+    company_id: compId === 'all' ? 'SAF' : compId,
+    sku,
+    code: sku,
+    name: String(raw?.name || raw?.item_name || ''),
+    category: String(raw?.category || 'عام'),
+    unit: String(raw?.unit || 'وحدة'),
+    costPrice,
+    salePrice,
+    unitPrice,
+    currentStock: stock,
+    qty: stock,
+    reorderLevel: Number(raw?.reorderLevel ?? 5) || 5,
+    quantity: stock,
+    unit_price: unitPrice || costPrice,
+    total_value: stock * (unitPrice || costPrice),
+    status: String(raw?.status || (stock > 0 ? 'متوفر' : 'منتهي المخزون')),
+  };
 }
 
 const INITIAL_ASSETS: FixedAsset[] = [];
@@ -74,19 +150,37 @@ const KAS_INITIAL_ITEMS: InventoryItem[] = tagKasRecords([]);
 const KAS_INITIAL_VOUCHERS: StockVoucher[] = tagKasRecords([]);
 
 export const SmaccInventoryAssetsPage: React.FC = () => {
-  const { addNotification } = useAppStore();
+  const { activeTab: storeActiveTab, addNotification } = useAppStore();
   const { activeCompanyId } = useCompany();
   const isKasTrade = isKasTradeCompany(activeCompanyId);
-  const wmsCompanyId: WmsCompanyId = (['KAS', 'SAF', 'YAQ', 'TOP', 'DAR'].includes(activeCompanyId)
-    ? activeCompanyId
-    : 'KAS') as WmsCompanyId;
+  const writeCompanyId = activeCompanyId === 'all' ? 'SAF' : activeCompanyId;
+  // Never default to standalone 'KAS' when activeCompanyId === 'all'
+  const wmsCompanyId: WmsCompanyId = (
+    ['KAS', 'SAF', 'YAQ', 'TOP', 'DAR'].includes(activeCompanyId) ? activeCompanyId : 'SAF'
+  ) as WmsCompanyId;
   const defaultItemCategory = isKasTrade ? 'سلع وأجهزة تجارية' : 'خدمات استقدام';
   const defaultItemUnit = isKasTrade ? 'جهاز' : 'عقد';
-  const scopeAssets = (list: FixedAsset[]) => scopeRecordsForCompany(list, activeCompanyId, KAS_INITIAL_ASSETS);
-  const scopeItems = (list: InventoryItem[]) => scopeRecordsForCompany(list, activeCompanyId, KAS_INITIAL_ITEMS);
+  const scopeAssets = (list: any[]) =>
+    scopeRecordsForCompany(list, activeCompanyId, KAS_INITIAL_ASSETS).map((a) =>
+      normalizeFixedAssetRecord(a, writeCompanyId)
+    );
+  const scopeItems = (list: any[]) =>
+    scopeRecordsForCompany(list, activeCompanyId, KAS_INITIAL_ITEMS).map((it) =>
+      normalizeInventoryItemRecord(it, writeCompanyId)
+    );
   const scopeVouchers = (list: StockVoucher[]) => scopeRecordsForCompany(list, activeCompanyId, KAS_INITIAL_VOUCHERS);
-  const [activeTab, setActiveTab] = useState<'fixed-assets' | 'inventory' | 'stock-vouchers'>('fixed-assets');
+  const [activeTab, setActiveTab] = useState<'fixed-assets' | 'inventory' | 'stock-vouchers'>(() =>
+    storeActiveTab === 'smacc-inventory' ? 'inventory' : 'fixed-assets'
+  );
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (storeActiveTab === 'smacc-inventory') {
+      setActiveTab('inventory');
+    } else if (storeActiveTab === 'smacc-inventory-assets') {
+      setActiveTab('fixed-assets');
+    }
+  }, [storeActiveTab]);
 
   // Real Database State
   const [assets, setAssets] = useState<FixedAsset[]>([]);
@@ -105,10 +199,10 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
     name: '',
     category: 'وسائل النقل والسيارات',
     purchaseDate: new Date().toISOString().slice(0, 10),
-    cost: '85000',
+    cost: '0',
     depreciationRate: '20',
     accumulatedDepreciation: '0',
-    bookValue: '85000',
+    bookValue: '0',
   });
 
   // New Item State
@@ -117,9 +211,9 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
     name: '',
     category: defaultItemCategory,
     unit: defaultItemUnit,
-    costPrice: '10000',
-    salePrice: '15000',
-    currentStock: 10,
+    costPrice: '0',
+    salePrice: '0',
+    currentStock: 0,
     status: 'متوفر',
   });
 
@@ -133,50 +227,81 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
     reason: '',
   });
 
-  // Load Data on Mount & Unify with KAS WMS Live Source of Truth
+  // Load Data on Mount & Unify with Scoped WMS Source of Truth (keeping standalone KAS isolated unless activeCompanyId === 'KAS')
   useEffect(() => {
+    const targetWmsCompanies: WmsCompanyId[] =
+      activeCompanyId === 'all' ? ['SAF', 'YAQ', 'TOP', 'DAR'] : [wmsCompanyId];
     wmsEngineService.setActiveCompany(wmsCompanyId);
-    const wmsState = wmsEngineService.getState(wmsCompanyId);
-    const wmsItemsMapped: InventoryItem[] = wmsState.items.map((it) => {
-      const stock = wmsEngineService.getItemStockSummary(it.id);
-      const cat = wmsState.categories.find((c) => c.id === it.categoryId);
-      return {
-        id: it.id,
-        sku: it.sku,
-        name: it.nameAr,
-        category: cat?.nameAr || 'أصناف المستودع المركزي (WMS)',
-        unit: it.baseUom,
-        costPrice: it.avgUnitCost || 0,
-        salePrice: Number(((it.avgUnitCost || 0) * 1.25).toFixed(2)),
-        currentStock: stock.onHand,
-        status: stock.onHand > 0 ? 'متوفر' : 'منتهي المخزون',
-      };
-    });
-    const wmsVouchersMapped: StockVoucher[] = wmsState.vouchers.slice(0, 80).map((v) => ({
-      id: v.id,
-      voucherNo: v.voucherNo,
-      type: v.voucherType === 'GRN' || v.voucherType === 'SRN' ? 'إضافة' : 'صرف',
-      date: v.voucherDate,
-      item: v.lines[0]?.itemName || v.voucherNo,
-      qty: v.totalQtyBase,
-      reason: v.beneficiaryEntity || v.supplierName || v.notes || 'حركة مستودع موحّدة (WMS)',
-    }));
 
-    realErpDataStore.getRecords<FixedAsset>('fixed_assets', INITIAL_ASSETS).then(data => setAssets(scopeAssets(data)));
-    realErpDataStore.getRecords<InventoryItem>('inventory_items', INITIAL_ITEMS).then(raw => {
-      const legacyScoped = scopeItems(raw);
-      const existingSkus = new Set(legacyScoped.map((x) => x.sku));
-      const merged = [...legacyScoped, ...wmsItemsMapped.filter((w) => !existingSkus.has(w.sku))];
-      setItems(merged);
-      if (merged.length > 0 && !newStockVoucher.item) {
-        setNewStockVoucher(prev => ({ ...prev, item: merged[0].name }));
-      }
-    });
-    realErpDataStore.getRecords<StockVoucher>('stock_vouchers', INITIAL_VOUCHERS).then(data => {
-      const legacyV = scopeVouchers(data);
-      const existingNos = new Set(legacyV.map((x) => x.voucherNo));
-      setVouchers([...wmsVouchersMapped.filter((w) => !existingNos.has(w.voucherNo)), ...legacyV]);
-    });
+    const wmsItemsMapped: InventoryItem[] = [];
+    const wmsVouchersMapped: StockVoucher[] = [];
+
+    for (const cid of targetWmsCompanies) {
+      wmsEngineService.setActiveCompany(cid);
+      const wmsState = wmsEngineService.getState(cid);
+      wmsState.items.forEach((it) => {
+        const stock = wmsEngineService.getItemStockSummary(it.id);
+        const cat = wmsState.categories.find((c) => c.id === it.categoryId);
+        const avgCost = Number(it.avgUnitCost) || 0;
+        const salePrice = Number((avgCost * 1.25).toFixed(2));
+        const onHand = Number(stock.onHand) || 0;
+        wmsItemsMapped.push(
+          normalizeInventoryItemRecord(
+            {
+              id: it.id,
+              company_id: cid,
+              sku: it.sku,
+              code: it.sku,
+              name: it.nameAr,
+              category: cat?.nameAr || 'أصناف المستودع المركزي (WMS)',
+              unit: it.baseUom,
+              costPrice: avgCost,
+              salePrice,
+              unitPrice: salePrice || avgCost,
+              currentStock: onHand,
+              qty: onHand,
+              status: onHand > 0 ? 'متوفر' : 'منتهي المخزون',
+            },
+            cid
+          )
+        );
+      });
+      wmsState.vouchers.slice(0, 40).forEach((v) => {
+        wmsVouchersMapped.push({
+          id: v.id,
+          company_id: cid,
+          voucherNo: v.voucherNo,
+          type: v.voucherType === 'GRN' || v.voucherType === 'SRN' ? 'إضافة' : 'صرف',
+          date: v.voucherDate,
+          item: v.lines[0]?.itemName || v.voucherNo,
+          qty: Number(v.totalQtyBase) || 0,
+          reason: v.beneficiaryEntity || v.supplierName || v.notes || 'حركة مستودع موحّدة (WMS)',
+        });
+      });
+    }
+    wmsEngineService.setActiveCompany(wmsCompanyId);
+
+    realErpDataStore
+      .getRecords<FixedAsset>('fixed_assets', INITIAL_ASSETS, activeCompanyId)
+      .then((data) => setAssets(scopeAssets(data)));
+    realErpDataStore
+      .getRecords<InventoryItem>('inventory_items', INITIAL_ITEMS, activeCompanyId)
+      .then((raw) => {
+        const legacyScoped = scopeItems(raw);
+        const existingSkus = new Set(legacyScoped.map((x) => x.sku));
+        const merged = [...legacyScoped, ...wmsItemsMapped.filter((w) => !existingSkus.has(w.sku))];
+        setItems(merged);
+        if (merged.length > 0 && !newStockVoucher.item) {
+          setNewStockVoucher((prev) => ({ ...prev, item: merged[0].name }));
+        }
+      });
+    realErpDataStore
+      .getRecords<StockVoucher>('stock_vouchers', INITIAL_VOUCHERS, activeCompanyId)
+      .then((data) => {
+        const legacyV = scopeVouchers(data);
+        const existingNos = new Set(legacyV.map((x) => x.voucherNo));
+        setVouchers([...wmsVouchersMapped.filter((w) => !existingNos.has(w.voucherNo)), ...legacyV]);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCompanyId, wmsCompanyId]);
 
@@ -223,18 +348,25 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
     const accDep = Number(newAsset.accumulatedDepreciation) || 0;
     const assetCode = newAsset.code.trim() || `AST-00${assets.length + 1}`;
 
-    const assetRecord: FixedAsset = {
-      id: `AST-${Date.now().toString().slice(-4)}`,
-      code: assetCode,
-      name: newAsset.name.trim(),
-      category: newAsset.category,
-      purchaseDate: newAsset.purchaseDate || new Date().toISOString().slice(0, 10),
-      cost,
-      depreciationRate: depRate,
-      accumulatedDepreciation: accDep,
-      bookValue: Math.max(0, cost - accDep),
-      status: 'نشط'
-    };
+    const assetRecord = normalizeFixedAssetRecord(
+      {
+        id: `AST-${Date.now().toString().slice(-4)}`,
+        company_id: writeCompanyId,
+        code: assetCode,
+        name: newAsset.name.trim(),
+        category: newAsset.category,
+        purchaseDate: newAsset.purchaseDate || new Date().toISOString().slice(0, 10),
+        cost,
+        depreciationRate: depRate,
+        depRate,
+        accumulatedDepreciation: accDep,
+        accumulatedDep: accDep,
+        bookValue: Math.max(0, cost - accDep),
+        netBookValue: Math.max(0, cost - accDep),
+        status: 'نشط',
+      },
+      writeCompanyId
+    );
 
     const updated = await realErpDataStore.addRecord<FixedAsset>('fixed_assets', assetRecord, INITIAL_ASSETS);
     setAssets(scopeAssets(updated));
@@ -244,10 +376,10 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
       name: '',
       category: 'وسائل النقل والسيارات',
       purchaseDate: new Date().toISOString().slice(0, 10),
-      cost: '85000',
+      cost: '0',
       depreciationRate: '20',
       accumulatedDepreciation: '0',
-      bookValue: '85000',
+      bookValue: '0',
     });
 
     addNotification({
@@ -264,17 +396,26 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
     const currentStock = Number(newItem.currentStock) || 0;
     const skuCode = newItem.sku.trim() || `INV-10${items.length + 1}`;
 
-    const itemRecord: InventoryItem = {
-      id: `INV-${Date.now().toString().slice(-4)}`,
-      sku: skuCode,
-      name: newItem.name.trim(),
-      category: newItem.category,
-      unit: newItem.unit,
-      costPrice: Number(newItem.costPrice) || 0,
-      salePrice: Number(newItem.salePrice) || 0,
-      currentStock,
-      status: currentStock > 0 ? 'متوفر' : 'منتهي المخزون'
-    };
+    const costVal = Number(newItem.costPrice) || 0;
+    const saleVal = Number(newItem.salePrice) || 0;
+    const itemRecord = normalizeInventoryItemRecord(
+      {
+        id: `INV-${Date.now().toString().slice(-4)}`,
+        company_id: writeCompanyId,
+        sku: skuCode,
+        code: skuCode,
+        name: newItem.name.trim(),
+        category: newItem.category,
+        unit: newItem.unit,
+        costPrice: costVal,
+        salePrice: saleVal,
+        unitPrice: saleVal || costVal,
+        currentStock,
+        qty: currentStock,
+        status: currentStock > 0 ? 'متوفر' : 'منتهي المخزون',
+      },
+      writeCompanyId
+    );
 
     const updated = await realErpDataStore.addRecord<InventoryItem>('inventory_items', itemRecord, INITIAL_ITEMS);
     try {
@@ -314,9 +455,9 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
       name: '',
       category: defaultItemCategory,
       unit: defaultItemUnit,
-      costPrice: '10000',
-      salePrice: '15000',
-      currentStock: 10,
+      costPrice: '0',
+      salePrice: '0',
+      currentStock: 0,
       status: 'متوفر',
     });
 
@@ -335,6 +476,7 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
 
     const voucherRecord: StockVoucher = {
       id: `STK-${Date.now().toString().slice(-4)}`,
+      company_id: writeCompanyId,
       voucherNo,
       type: newStockVoucher.type,
       date: newStockVoucher.date || new Date().toISOString().slice(0, 10),
@@ -380,9 +522,21 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
     const matchingItem = items.find(it => it.name === selectedItemName || it.sku === selectedItemName);
     if (matchingItem) {
       const newStock = newStockVoucher.type === 'إضافة'
-        ? matchingItem.currentStock + qty
-        : Math.max(0, matchingItem.currentStock - qty);
-      const updatedItems = items.map(it => it.id === matchingItem.id ? { ...it, currentStock: newStock, status: newStock > 0 ? 'متوفر' : 'منتهي المخزون' } : it);
+        ? (Number(matchingItem.currentStock) || 0) + qty
+        : Math.max(0, (Number(matchingItem.currentStock) || 0) - qty);
+      const updatedItems = items.map(it =>
+        it.id === matchingItem.id
+          ? normalizeInventoryItemRecord(
+              {
+                ...it,
+                currentStock: newStock,
+                qty: newStock,
+                status: newStock > 0 ? 'متوفر' : 'منتهي المخزون',
+              },
+              writeCompanyId
+            )
+          : it
+      );
       setItems(updatedItems);
       await realErpDataStore.importRealRecordsBatch('inventory_items', updatedItems);
     }
@@ -404,7 +558,7 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
     });
   };
 
-  // Automated Depreciation Calculation with Journal Integration
+  // Automated Depreciation Calculation with Canonical GL Journal Integration (IAS 16)
   const handleCalculateDepreciation = async () => {
     if (assets.length === 0) {
       addNotification({
@@ -415,43 +569,169 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
       return;
     }
 
-    let totalMonthlyDep = 0;
-    const updatedAssets = assets.map(a => {
-      const monthly = Math.round(((a.cost * a.depreciationRate) / 100) / 12);
-      totalMonthlyDep += monthly;
-      const newAcc = a.accumulatedDepreciation + monthly;
-      return {
-        ...a,
-        accumulatedDepreciation: newAcc,
-        bookValue: Math.max(0, a.cost - newAcc)
-      };
+    let fleetDep = 0;
+    let otherPpeDep = 0;
+    const candidateAssets = assets.map((a) => {
+      const cost = Number(a.cost) || 0;
+      const rate = Number(a.depreciationRate ?? a.depRate ?? 20) || 20;
+      const prevAcc = Number(a.accumulatedDepreciation ?? a.accumulatedDep ?? 0) || 0;
+      const remaining = Math.max(0, cost - prevAcc);
+      const rawMonthly = Math.round((((cost * rate) / 100) / 12) * 100) / 100;
+      const monthly = Math.min(remaining, rawMonthly);
+      const isFleet = /نقل|سيار|حافل|مركب|باص/i.test(String(a.category || a.name || ''));
+      if (isFleet) fleetDep += monthly;
+      else otherPpeDep += monthly;
+      const newAcc = Math.round((prevAcc + monthly) * 100) / 100;
+      const newBv = Math.max(0, Math.round((cost - newAcc) * 100) / 100);
+      return normalizeFixedAssetRecord(
+        {
+          ...a,
+          company_id: a.company_id || writeCompanyId,
+          depreciationRate: rate,
+          depRate: rate,
+          accumulatedDepreciation: newAcc,
+          accumulatedDep: newAcc,
+          bookValue: newBv,
+          netBookValue: newBv,
+        },
+        writeCompanyId
+      );
     });
 
-    setAssets(updatedAssets);
-    await realErpDataStore.importRealRecordsBatch('fixed_assets', updatedAssets);
+    fleetDep = Math.round(fleetDep * 100) / 100;
+    otherPpeDep = Math.round(otherPpeDep * 100) / 100;
+    const totalMonthlyDep = Math.round((fleetDep + otherPpeDep) * 100) / 100;
 
-    // Record double entry in journals
-    const jv = {
-      id: `JV-${Date.now().toString().slice(-6)}`,
-      journal_number: `JV-DEP-${Date.now().toString().slice(-4)}`,
-      date: new Date().toISOString().slice(0, 10),
-      description: `قيد إهلاك شهري دوري للأصول الثابتة (عدد ${assets.length} أصل)`,
-      debit: totalMonthlyDep,
-      credit: totalMonthlyDep,
-      status: 'مرحل',
-      lines: [
-        { account_code: '5104', account_name: 'مصروف إهلاك الأصول الثابتة', debit: totalMonthlyDep, credit: 0 },
-        { account_code: '1209', account_name: 'مجمع إهلاك الأصول الثابتة', debit: 0, credit: totalMonthlyDep }
-      ]
-    };
-    await realErpDataStore.addRecord('journals', jv);
+    if (totalMonthlyDep <= 0) {
+      addNotification({
+        title: 'الأصول مهلكة بالكامل',
+        message: 'جميع الأصول المسجلة مهلكة دفترياً بالكامل ولا يوجد قسط إهلاك متبقٍ.',
+        type: 'info',
+      });
+      return;
+    }
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const depLines: Array<{
+      accountCode: string;
+      accountName: string;
+      debit: number;
+      credit: number;
+      description: string;
+    }> = [
+      {
+        accountCode: '540201',
+        accountName: 'مصروف إهلاك السيارات والمباني والأثاث وأجهزة التقنية (IAS 16)',
+        debit: totalMonthlyDep,
+        credit: 0,
+        description: `قسط الإهلاك الشهري لعدد (${assets.length}) أصل ثابت`,
+      },
+    ];
+    if (fleetDep > 0) {
+      depLines.push({
+        accountCode: '120401',
+        accountName: 'مجمع إهلاك أسطول السيارات والحافلات',
+        debit: 0,
+        credit: fleetDep,
+        description: 'مجمع إهلاك وسائل النقل والمركبات',
+      });
+    }
+    if (otherPpeDep > 0) {
+      depLines.push({
+        accountCode: '120402',
+        accountName: 'مجمع إهلاك المباني والأثاث وأجهزة التقنية',
+        debit: 0,
+        credit: otherPpeDep,
+        description: 'مجمع إهلاك المباني والأثاث والمعدات التقنية',
+      });
+    }
+
+    const jeRes = journalEngine.createJournalEntry(writeCompanyId, {
+      entryDate: todayIso,
+      entryType: 'ADJUSTMENT',
+      sourceModule: 'FIXED_ASSETS_DEPRECIATION',
+      sourceReference: `DEP-${writeCompanyId}-${todayIso}`,
+      description: `قيد إهلاك شهري دوري للأصول الثابتة (عدد ${assets.length} أصل — IAS 16)`,
+      createdBy: 'محرك الأصول الثابتة والإهلاك',
+      lines: depLines,
+      autoPost: true,
+    });
+
+    if (jeRes.error || !jeRes.entry) {
+      addNotification({
+        title: 'رفض ترحيل قيد الإهلاك',
+        message: jeRes.error || 'تعذر ترحيل قيد الإهلاك في الفترة المالية المحددة.',
+        type: 'error',
+      });
+      return;
+    }
+
+    setAssets(candidateAssets);
+    await realErpDataStore.importRealRecordsBatch('fixed_assets', candidateAssets);
+
+    await realErpDataStore.addRecord('company_journal_entries', {
+      id: jeRes.entry.id,
+      company_id: writeCompanyId,
+      entry_number: jeRes.entry.entryNumber,
+      ref_no: jeRes.entry.entryNumber,
+      entry_date: jeRes.entry.entryDate,
+      date: jeRes.entry.entryDate,
+      description: jeRes.entry.description,
+      total_debit: jeRes.entry.totalDebit,
+      total_credit: jeRes.entry.totalCredit,
+      status: 'POSTED',
+      lines: jeRes.entry.lines,
+      _autoJournalPosted: true,
+      created_at: jeRes.entry.createdAt,
+    });
 
     addNotification({
       title: 'احتساب الإهلاك الدوري وترحيل القيد',
-      message: `تم احتساب الإهلاك بقيمة (${totalMonthlyDep.toLocaleString()} ⃁) وتوليد قيد اليومية رقم (${jv.journal_number}) بنجاح.`,
+      message: `تم احتساب الإهلاك بقيمة (${totalMonthlyDep.toLocaleString()} ⃁) وترحيل قيد اليومية رقم (${jeRes.entry.entryNumber}) بنجاح.`,
       type: 'success',
     });
   };
+
+  const normalizedExportRows = useMemo(() => {
+    if (activeTab === 'fixed-assets') {
+      return filteredAssets.map((a) => ({
+        code: a.code || a.id,
+        name: a.name,
+        category: a.category,
+        quantity: 1,
+        unit_price: Number(a.bookValue ?? a.netBookValue ?? a.cost ?? 0) || 0,
+        total_value: Number(a.bookValue ?? a.netBookValue ?? a.cost ?? 0) || 0,
+        warehouse: 'سجل الأصول الثابتة',
+        status: a.status || 'نشط',
+      }));
+    }
+    if (activeTab === 'inventory') {
+      return filteredItems.map((it) => {
+        const qty = Number(it.currentStock ?? it.qty ?? 0) || 0;
+        const unitPrice = Number(it.salePrice ?? it.unitPrice ?? it.costPrice ?? 0) || 0;
+        return {
+          code: it.sku || it.code || it.id,
+          name: it.name,
+          category: it.category,
+          quantity: qty,
+          unit_price: unitPrice,
+          total_value: qty * unitPrice,
+          warehouse: 'المستودع الرئيسي',
+          status: it.status || 'متوفر',
+        };
+      });
+    }
+    return filteredVouchers.map((v) => ({
+      code: v.voucherNo || v.id,
+      name: v.item,
+      category: `إذن ${v.type}`,
+      quantity: Number(v.qty) || 0,
+      unit_price: 0,
+      total_value: 0,
+      warehouse: v.reason,
+      status: v.date,
+    }));
+  }, [activeTab, filteredAssets, filteredItems, filteredVouchers]);
 
   return (
     <div className="space-y-6">
@@ -502,7 +782,7 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
           </button>
           <ExportDropdown
             sectionKey="inventory_assets"
-            data={activeTab === 'fixed-assets' ? assets : activeTab === 'inventory' ? items : vouchers}
+            data={normalizedExportRows}
             customTitle="سجل الأصول والمستودعات والمخزون"
             variant="outline-dark"
             buttonLabel="تصدير كشوفات الأصول والمخزون (10 صيغ)"
@@ -609,17 +889,17 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
                         </td>
                         <td className="p-3.5 text-[#707070]">{asset.category}</td>
                         <td className="p-3.5 text-[#707070] font-mono">{asset.purchaseDate}</td>
-                        <td className="p-3.5 font-bold font-mono text-[#141414]">{asset.cost.toLocaleString()} ⃁</td>
-                        <td className="p-3.5 text-[#141414] font-bold font-mono">{asset.depreciationRate}%</td>
-                        <td className="p-3.5 text-[#707070] font-mono">{asset.accumulatedDepreciation.toLocaleString()} ⃁</td>
-                        <td className="p-3.5 font-bold font-mono text-[#141414]">{asset.bookValue.toLocaleString()} ⃁</td>
+                        <td className="p-3.5 font-bold font-mono text-[#141414]">{(Number(asset.cost) || 0).toLocaleString()} ⃁</td>
+                        <td className="p-3.5 text-[#141414] font-bold font-mono">{Number(asset.depreciationRate ?? asset.depRate ?? 20)}%</td>
+                        <td className="p-3.5 text-[#707070] font-mono">{(Number(asset.accumulatedDepreciation ?? asset.accumulatedDep) || 0).toLocaleString()} ⃁</td>
+                        <td className="p-3.5 font-bold font-mono text-[#141414]">{(Number(asset.bookValue ?? asset.netBookValue) || 0).toLocaleString()} ⃁</td>
                         <td className="p-3.5 text-center">
                           <button
                             onClick={() => {
                               setSelectedAssetDetail(asset);
                               addNotification({
                                 title: `تفاصيل الأصل ${asset.code}`,
-                                message: `${asset.name} - التكلفة: ${asset.cost.toLocaleString()} ⃁ - القيمة الدفترية: ${asset.bookValue.toLocaleString()} ⃁ - نسبة الإهلاك: ${asset.depreciationRate}%.`,
+                                message: `${asset.name} - التكلفة: ${(Number(asset.cost) || 0).toLocaleString()} ⃁ - القيمة الدفترية: ${(Number(asset.bookValue ?? asset.netBookValue) || 0).toLocaleString()} ⃁ - نسبة الإهلاك: ${Number(asset.depreciationRate ?? asset.depRate ?? 20)}%.`,
                                 type: 'info',
                               });
                             }}
@@ -699,13 +979,13 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
                   ) : (
                     filteredItems.map(item => (
                       <tr key={item.id} className="hover:bg-[#f3f3f3] transition-colors">
-                        <td className="p-3.5 font-mono text-[#141414] font-bold">{item.sku}</td>
+                        <td className="p-3.5 font-mono text-[#141414] font-bold">{item.sku || item.code}</td>
                         <td className="p-3.5 font-bold text-[#141414]">{item.name}</td>
                         <td className="p-3.5 text-[#707070]">{item.category}</td>
                         <td className="p-3.5">{item.unit}</td>
-                        <td className="p-3.5 text-[#707070] font-mono">{item.costPrice.toLocaleString()} ⃁</td>
-                        <td className="p-3.5 font-bold font-mono text-[#141414]">{item.salePrice.toLocaleString()} ⃁</td>
-                        <td className="p-3.5 font-bold text-[#141414]">{item.currentStock} {item.unit}</td>
+                        <td className="p-3.5 text-[#707070] font-mono">{(Number(item.costPrice ?? item.unitPrice) || 0).toLocaleString()} ⃁</td>
+                        <td className="p-3.5 font-bold font-mono text-[#141414]">{(Number(item.salePrice ?? item.unitPrice) || 0).toLocaleString()} ⃁</td>
+                        <td className="p-3.5 font-bold text-[#141414]">{Number(item.currentStock ?? item.qty ?? 0)} {item.unit}</td>
                         <td className="p-3.5">
                           <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${item.currentStock > 0 ? 'bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]' : 'bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]'}`}>
                             {item.status}
@@ -1050,17 +1330,17 @@ export const SmaccInventoryAssetsPage: React.FC = () => {
               </div>
               <div className="p-3 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
                 <span className="text-[#707070] block">التكلفة الرأسمالية</span>
-                <strong className="text-[#141414] font-mono text-sm mt-0.5 block">{selectedAssetDetail.cost.toLocaleString()} ⃁</strong>
+                <strong className="text-[#141414] font-mono text-sm mt-0.5 block">{(Number(selectedAssetDetail.cost) || 0).toLocaleString()} ⃁</strong>
               </div>
               <div className="p-3 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0]">
-                <span className="text-[#707070] block">مجمع الإهلاك ({selectedAssetDetail.depreciationRate}% سنوياً)</span>
-                <strong className="text-[#141414] font-mono text-sm mt-0.5 block">{selectedAssetDetail.accumulatedDepreciation.toLocaleString()} ⃁</strong>
+                <span className="text-[#707070] block">مجمع الإهلاك ({Number(selectedAssetDetail.depreciationRate ?? selectedAssetDetail.depRate ?? 20)}% سنوياً)</span>
+                <strong className="text-[#141414] font-mono text-sm mt-0.5 block">{(Number(selectedAssetDetail.accumulatedDepreciation ?? selectedAssetDetail.accumulatedDep) || 0).toLocaleString()} ⃁</strong>
               </div>
             </div>
             <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] flex items-center justify-between">
               <div>
                 <span className="text-[#707070] block">صافي القيمة الدفترية الحالية (Net Book Value)</span>
-                <strong className="text-xl font-mono text-[#141414] mt-1 block">{selectedAssetDetail.bookValue.toLocaleString()} ⃁</strong>
+                <strong className="text-xl font-mono text-[#141414] mt-1 block">{(Number(selectedAssetDetail.bookValue ?? selectedAssetDetail.netBookValue) || 0).toLocaleString()} ⃁</strong>
               </div>
               <span className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] font-bold">
                 {selectedAssetDetail.status}

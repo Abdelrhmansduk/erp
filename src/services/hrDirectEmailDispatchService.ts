@@ -13,6 +13,20 @@ import {
   generateLiveSmtpMimeMessage,
 } from './reemHrEmailTemplatesEngine';
 import { realErpDataStore } from './realErpDataStore';
+import { isDummySupabase, isSupabaseConfigured, supabase } from './supabaseClient';
+
+async function resolveHrMailAuthHeaders(): Promise<Record<string, string>> {
+  if (!isSupabaseConfigured || isDummySupabase || import.meta.env?.MODE === 'test') {
+    return {};
+  }
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
 
 export type HrMailProviderType = 'microsoft_graph' | 'smtp' | 'resend' | 'none';
 
@@ -84,7 +98,7 @@ const DEFAULT_GATEWAY_STATUS: HrMailGatewayStatus = {
   activeProvider: 'none',
   fromEmail: REEM_HR_SIGNATORY.email,
   fromName: `${REEM_HR_SIGNATORY.signatureNameEn} - HR`,
-  mandatoryCc: REEM_HR_SIGNATORY.defaultCc[0] || 'Khalid@kas.sa',
+  mandatoryCc: '',
   smtpHost: 'smtp.office365.com',
   smtpPort: 587,
   smtpSecure: false,
@@ -223,9 +237,10 @@ export async function openOutlookDesktopWithFullDraft(
 ): Promise<{ opened: boolean; mode: 'eml_native' | 'mailto' }> {
   if (typeof fetch === 'function') {
     try {
+      const authHeaders = await resolveHrMailAuthHeaders();
       const res = await fetch('/api/hr-email-send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           action: 'open_desktop_draft',
           subject: composed.subject,
@@ -292,7 +307,11 @@ export async function getHrMailGatewayStatus(): Promise<HrMailGatewayStatus> {
     return DEFAULT_GATEWAY_STATUS;
   }
   try {
-    const res = await fetch('/api/hr-email-send', { method: 'GET' });
+    const authHeaders = await resolveHrMailAuthHeaders();
+    const res = await fetch('/api/hr-email-send', {
+      method: 'GET',
+      headers: { ...authHeaders },
+    });
     if (!res.ok) return DEFAULT_GATEWAY_STATUS;
     const data = await res.json();
     if (!data || typeof data !== 'object' || typeof data.fromEmail !== 'string') {
@@ -310,9 +329,10 @@ export async function saveHrMailGatewayConfig(config: HrMailGatewayConfigInput):
   errorAr?: string;
 }> {
   try {
+    const authHeaders = await resolveHrMailAuthHeaders();
     const res = await fetch('/api/hr-email-send', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({ action: 'configure', config }),
     });
     const data = await res.json().catch(() => ({}));
@@ -339,9 +359,10 @@ export async function verifyHrMailGatewayConfig(
   errorAr?: string;
 }> {
   try {
+    const authHeaders = await resolveHrMailAuthHeaders();
     const res = await fetch('/api/hr-email-send', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({ action: 'verify', config }),
     });
     const data = await res.json().catch(() => ({}));
@@ -514,9 +535,10 @@ export async function dispatchComposedHrEmailDirect(
 
   if (typeof fetch === 'function') {
     try {
+      const authHeaders = await resolveHrMailAuthHeaders();
       httpRes = await fetch('/api/hr-email-send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           subject: composed.subject,
           toEmails: composed.toEmails,

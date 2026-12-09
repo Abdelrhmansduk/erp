@@ -11,6 +11,7 @@
  */
 
 import { realErpDataStore } from './realErpDataStore';
+import { erpIndexedStorage } from './storage/erpIndexedStorage';
 
 export type LeaveReturnStatus =
   | 'PENDING_APPROVAL'
@@ -98,6 +99,13 @@ export const DEFAULT_HR_LEAVE_POLICY: HrLeavePolicyConfig = {
 };
 
 export function getHrLeavePolicy(): HrLeavePolicyConfig {
+  const cloudCached = erpIndexedStorage.getSync<Partial<HrLeavePolicyConfig> | null>(
+    LEAVE_POLICY_STORAGE_KEY,
+    null
+  );
+  if (cloudCached && typeof cloudCached === 'object') {
+    return { ...DEFAULT_HR_LEAVE_POLICY, ...cloudCached };
+  }
   try {
     if (typeof localStorage === 'undefined') return { ...DEFAULT_HR_LEAVE_POLICY };
     const raw = localStorage.getItem(LEAVE_POLICY_STORAGE_KEY);
@@ -119,9 +127,8 @@ export function saveHrLeavePolicy(next: Partial<HrLeavePolicyConfig>): HrLeavePo
     updatedAt: new Date().toISOString(),
   };
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(LEAVE_POLICY_STORAGE_KEY, JSON.stringify(merged));
-    }
+    // Write-through sync to both memoryCache and localStorage (and IDB/cloud in runtime)
+    erpIndexedStorage.setSync(LEAVE_POLICY_STORAGE_KEY, merged);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('erp-data-updated'));
     }
@@ -559,7 +566,11 @@ export function scanLeaveReturnAlerts(
   referenceDate: Date = new Date()
 ): LeaveReturnAlertItem[] {
   if (!Array.isArray(leaves) || leaves.length === 0) return [];
-  const todayIso = referenceDate.toISOString().slice(0, 10);
+  const safeRef =
+    referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+      ? referenceDate
+      : new Date();
+  const todayIso = safeRef.toISOString().slice(0, 10);
   const todayUtc = parseIsoDay(todayIso);
   if (!todayUtc) return [];
 

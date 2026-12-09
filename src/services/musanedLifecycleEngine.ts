@@ -5,6 +5,7 @@
  */
 
 import { domainEventBus } from './domainEventBus';
+import { journalEngine } from './accounting/journalEngine';
 
 export type MusanedContractStage =
   | 'new_order'                 // طلب استقدام جديد
@@ -65,7 +66,7 @@ export interface MusanedWebhookPayload {
   details: Record<string, any>;
 }
 
-class MusanedLifecycleEngine {
+export class MusanedLifecycleEngine {
   /**
    * Calculates legal refund according to Ministry of Human Resources (MHRSD) rules
    */
@@ -562,6 +563,724 @@ class MusanedLifecycleEngine {
       officeNetImpactSar,
     };
   }
+
+  /**
+   * 9. المسارات التخصصية الثلاثة لموظفي الاستقدام (Specialized Officer Role Tracks)
+   */
+  public static readonly ROLE_TRACK_DEFINITIONS: Record<
+    RecruitmentOfficerTrack,
+    {
+      id: RecruitmentOfficerTrack;
+      titleAr: string;
+      subtitleAr: string;
+      uiStages: RecruitmentUiStage[];
+    }
+  > = {
+    all: {
+      id: 'all',
+      titleAr: 'كل المسارات التشغيلية',
+      subtitleAr: 'عرض شامل لجميع مراحل دورة الاستقدام',
+      uiStages: ['عقود جديدة', 'مساند', 'تفويض', 'تفييز', 'تذكرة', 'وصول', 'مكتمل', 'مرتجع'],
+    },
+    sales_contracting: {
+      id: 'sales_contracting',
+      titleAr: 'مسار المبيعات والتعاقد',
+      subtitleAr: 'العملاء الجدد، اختيار السيرة الذاتية، إصدار عقد مساند، وتأكيد السداد',
+      uiStages: ['عقود جديدة', 'مساند'],
+    },
+    external_dispatch: {
+      id: 'external_dispatch',
+      titleAr: 'مسار المتابعة الخارجية والتفويج',
+      subtitleAr: 'تفويض إنجاز، الفحص الطبي، تفييز السفارة، وإصدار تذاكر الطيران',
+      uiStages: ['تفويض', 'تفييز', 'تذكرة'],
+    },
+    reception_warranty: {
+      id: 'reception_warranty',
+      titleAr: 'مسار الاستقبال والإيواء والضمان',
+      subtitleAr: 'استقبال المطار، دار الإيواء، تسليم OTP، ومتابعة تجربة الـ 90 يوماً',
+      uiStages: ['وصول', 'مكتمل', 'مرتجع'],
+    },
+  };
+
+  public resolveContractRoleTrack(uiStage: RecruitmentUiStage): Exclude<RecruitmentOfficerTrack, 'all'> {
+    if (uiStage === 'عقود جديدة' || uiStage === 'مساند') {
+      return 'sales_contracting';
+    }
+    if (uiStage === 'تفويض' || uiStage === 'تفييز' || uiStage === 'تذكرة') {
+      return 'external_dispatch';
+    }
+    return 'reception_warranty';
+  }
+
+  /**
+   * 10. محرك المهل الزمنية الفرعية القابلة للتخصيص لكل مرحلة (Customizable Micro-SLA Sub-Stage Engine)
+   * يقسّم سقف الـ 90 يوماً إلى مهل داخلية قابلة للتعديل والحفظ لاكتشاف التأخير مبكراً قبل إلغاء العقد.
+   */
+  public static readonly MICRO_SLA_STAGE_LIMITS: Record<
+    RecruitmentUiStage,
+    { maxStageDays: number; cumulativeTargetDays: number; actionHintAr: string }
+  > = {
+    'عقود جديدة': {
+      maxStageDays: 2,
+      cumulativeTargetDays: 2,
+      actionHintAr: 'تأكيد سداد مساند ورفع التفويض',
+    },
+    'مساند': {
+      maxStageDays: 2,
+      cumulativeTargetDays: 4,
+      actionHintAr: 'إصدار التفويض الإلكتروني للمكتب الخارجي عبر إنجاز',
+    },
+    'تفويض': {
+      maxStageDays: 14,
+      cumulativeTargetDays: 18,
+      actionHintAr: 'متابعة اجتياز الفحص الطبي وإرسال الجواز للسفارة',
+    },
+    'تفييز': {
+      maxStageDays: 15,
+      cumulativeTargetDays: 33,
+      actionHintAr: 'متابعة ختم التأشيرة وحجز تذكرة الطيران',
+    },
+    'تذكرة': {
+      maxStageDays: 14,
+      cumulativeTargetDays: 47,
+      actionHintAr: 'تأكيد موعد رحلة الوصول وإشعار الاستقبال والعميل',
+    },
+    'وصول': {
+      maxStageDays: 90,
+      cumulativeTargetDays: 90,
+      actionHintAr: 'متابعة فترة التجربة والضمان النظامي',
+    },
+    'مكتمل': {
+      maxStageDays: 0,
+      cumulativeTargetDays: 90,
+      actionHintAr: 'عقد مكتمل ومقفل نظامياً',
+    },
+    'مرتجع': {
+      maxStageDays: 5,
+      cumulativeTargetDays: 90,
+      actionHintAr: 'استكمال التسوية المالية الثلاثية وسند الاسترداد',
+    },
+  };
+
+  private customSlaSettings: MicroSlaCustomSettings = MusanedLifecycleEngine.getDefaultMicroSlaSettings();
+  private releasedEscrowContracts: Set<string> = new Set();
+
+  public resetEscrowReleaseLedger(): void {
+    this.releasedEscrowContracts.clear();
+  }
+
+  /**
+   * 14. التحرير المحاسبي التلقائي لمحفظة ضمان مساند عند إقفال العقد (90-Day Escrow Release to Bank)
+   * يقفل حساب مستحقات مساند المعلقة (110301) ويرحّل الصافي للبنك (110201) مع إثبات عمولة مساند (2.5% - 510401) وضريبة المدخلات (15% - 110801).
+   */
+  public releaseContractEscrowOnCompletion(params: {
+    contractNumber: string;
+    companyId?: string;
+    clientName: string;
+    baseAmountSar: number;
+    totalAmountWithVatSar?: number;
+    branchName?: string;
+    actorName?: string;
+    forceReprocess?: boolean;
+  }): EscrowReleaseAccountingResult {
+    const companyCode =
+      params.companyId && params.companyId !== 'all'
+        ? params.companyId.toUpperCase()
+        : 'SAF';
+    const dedupeKey = `${companyCode}:${params.contractNumber}`;
+
+    const rawGross =
+      typeof params.totalAmountWithVatSar === 'number' && params.totalAmountWithVatSar > 0
+        ? params.totalAmountWithVatSar
+        : Math.round((Number(params.baseAmountSar) || 0) * 1.15 * 100) / 100;
+
+    // Exact Halala arithmetic matching journalEngine MUSANED_ESCROW_RELEASE
+    const escrowHalalas = Math.round(Math.max(0, rawGross) * 100);
+    const feeHalalas = Math.round(escrowHalalas * 0.025);
+    const feeVatHalalas = Math.round(feeHalalas * 0.15);
+    const netBankHalalas = escrowHalalas - feeHalalas - feeVatHalalas;
+
+    const grossEscrowSar = escrowHalalas / 100;
+    const musanedPlatformFeeSar = feeHalalas / 100;
+    const feeInputVatSar = feeVatHalalas / 100;
+    const netBankReleasedSar = netBankHalalas / 100;
+
+    if (grossEscrowSar <= 0) {
+      return {
+        released: false,
+        alreadyReleased: false,
+        contractNumber: params.contractNumber,
+        companyId: companyCode,
+        grossEscrowSar: 0,
+        musanedPlatformFeeSar: 0,
+        feeInputVatSar: 0,
+        netBankReleasedSar: 0,
+        summaryAr: `لم يتم ترحيل قيد تحرير ضمان للعقد (${params.contractNumber}) لأن قيمة العقد تساوي صفراً.`,
+      };
+    }
+
+    if (this.releasedEscrowContracts.has(dedupeKey) && !params.forceReprocess) {
+      return {
+        released: false,
+        alreadyReleased: true,
+        contractNumber: params.contractNumber,
+        companyId: companyCode,
+        grossEscrowSar,
+        musanedPlatformFeeSar,
+        feeInputVatSar,
+        netBankReleasedSar,
+        summaryAr: `تم تحرير محفظة ضمان مساند للعقد (${params.contractNumber}) مسبقاً (منع تكرار القيد المحاسبي).`,
+      };
+    }
+
+    const description = `تحرير محفظة ضمان مساند بعد إتمام فترة التجربة (90 يوماً) للعقد #${params.contractNumber} - العميل (${params.clientName})`;
+    const postedEntry = journalEngine.autoPostOperationalTransaction({
+      companyId: companyCode,
+      transactionType: 'MUSANED_ESCROW_RELEASE',
+      referenceNumber: params.contractNumber,
+      partyName: params.clientName,
+      description,
+      amount: grossEscrowSar,
+      paymentChannel: 'BANK',
+      branchName: params.branchName || 'فرع الرياض الرئيسي',
+      costCenterCode: 'CC-OPS-01',
+      createdBy: params.actorName || 'محرك إقفال ضمان مساند الآلي',
+    });
+
+    this.releasedEscrowContracts.add(dedupeKey);
+
+    void domainEventBus.publishDomainEvent({
+      companyId: companyCode,
+      aggregateType: 'MUSANED_CONTRACT',
+      aggregateId: params.contractNumber,
+      eventType: 'ESCROW_RELEASED',
+      payload: {
+        contractNumber: params.contractNumber,
+        clientName: params.clientName,
+        journalEntryId: postedEntry.id,
+        journalEntryNumber: postedEntry.entryNumber,
+        grossEscrowSar,
+        musanedPlatformFeeSar,
+        feeInputVatSar,
+        netBankReleasedSar,
+        releasedAt: new Date().toISOString(),
+      },
+    });
+
+    return {
+      released: true,
+      alreadyReleased: false,
+      contractNumber: params.contractNumber,
+      companyId: companyCode,
+      journalEntryId: postedEntry.id,
+      journalEntryNumber: postedEntry.entryNumber,
+      grossEscrowSar,
+      musanedPlatformFeeSar,
+      feeInputVatSar,
+      netBankReleasedSar,
+      summaryAr: `تم إقفال حساب الضمان (110301) بمبلغ ${grossEscrowSar.toLocaleString()} ⃁ وتحويل صافي ${netBankReleasedSar.toLocaleString()} ⃁ للبنك (بعد عمولة مساند ${musanedPlatformFeeSar.toLocaleString()} ⃁ وضريبة المدخلات ${feeInputVatSar.toLocaleString()} ⃁).`,
+    };
+  }
+
+  public static getDefaultMicroSlaSettings(): MicroSlaCustomSettings {
+    return {
+      stageMaxDays: {
+        'عقود جديدة': 2,
+        'مساند': 2,
+        'تفويض': 14,
+        'تفييز': 15,
+        'تذكرة': 14,
+        'وصول': 90,
+        'مكتمل': 0,
+        'مرتجع': 5,
+      },
+      delegationAlertHours: 24,
+      earlyDelayAlertDays: 60,
+    };
+  }
+
+  public getMicroSlaSettings(): MicroSlaCustomSettings {
+    return {
+      stageMaxDays: { ...this.customSlaSettings.stageMaxDays },
+      delegationAlertHours: this.customSlaSettings.delegationAlertHours,
+      earlyDelayAlertDays: this.customSlaSettings.earlyDelayAlertDays,
+    };
+  }
+
+  public setMicroSlaSettings(partial: {
+    stageMaxDays?: Partial<Record<RecruitmentUiStage, number>>;
+    delegationAlertHours?: number;
+    earlyDelayAlertDays?: number;
+  }): MicroSlaCustomSettings {
+    const defaults = MusanedLifecycleEngine.getDefaultMicroSlaSettings();
+    const nextStageDays: Record<RecruitmentUiStage, number> = {
+      ...this.customSlaSettings.stageMaxDays,
+    };
+
+    if (partial.stageMaxDays) {
+      (Object.keys(defaults.stageMaxDays) as RecruitmentUiStage[]).forEach((stageKey) => {
+        const raw = partial.stageMaxDays?.[stageKey];
+        if (typeof raw === 'number' && Number.isFinite(raw)) {
+          nextStageDays[stageKey] =
+            stageKey === 'مكتمل' ? 0 : Math.max(1, Math.min(365, Math.round(raw)));
+        }
+      });
+    }
+
+    const delegationAlertHours =
+      typeof partial.delegationAlertHours === 'number' && Number.isFinite(partial.delegationAlertHours)
+        ? Math.max(1, Math.min(720, Math.round(partial.delegationAlertHours)))
+        : this.customSlaSettings.delegationAlertHours;
+
+    const earlyDelayAlertDays =
+      typeof partial.earlyDelayAlertDays === 'number' && Number.isFinite(partial.earlyDelayAlertDays)
+        ? Math.max(5, Math.min(180, Math.round(partial.earlyDelayAlertDays)))
+        : this.customSlaSettings.earlyDelayAlertDays;
+
+    this.customSlaSettings = {
+      stageMaxDays: nextStageDays,
+      delegationAlertHours,
+      earlyDelayAlertDays,
+    };
+    return this.getMicroSlaSettings();
+  }
+
+  public resetMicroSlaSettings(): MicroSlaCustomSettings {
+    this.customSlaSettings = MusanedLifecycleEngine.getDefaultMicroSlaSettings();
+    return this.getMicroSlaSettings();
+  }
+
+  public buildActiveMicroSlaLimits(
+    overrideStageDays?: Partial<Record<RecruitmentUiStage, number>>
+  ): Record<RecruitmentUiStage, { maxStageDays: number; cumulativeTargetDays: number; actionHintAr: string }> {
+    const mergedDays: Record<RecruitmentUiStage, number> = {
+      ...this.customSlaSettings.stageMaxDays,
+    };
+    if (overrideStageDays) {
+      (Object.keys(mergedDays) as RecruitmentUiStage[]).forEach((k) => {
+        const val = overrideStageDays[k];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          mergedDays[k] = k === 'مكتمل' ? 0 : Math.max(1, Math.min(365, Math.round(val)));
+        }
+      });
+    }
+
+    const pipelineOrder: RecruitmentUiStage[] = ['عقود جديدة', 'مساند', 'تفويض', 'تفييز', 'تذكرة'];
+    let runningCumulative = 0;
+    const result = {} as Record<
+      RecruitmentUiStage,
+      { maxStageDays: number; cumulativeTargetDays: number; actionHintAr: string }
+    >;
+
+    pipelineOrder.forEach((stg) => {
+      runningCumulative += mergedDays[stg];
+      result[stg] = {
+        maxStageDays: mergedDays[stg],
+        cumulativeTargetDays: runningCumulative,
+        actionHintAr: `${MusanedLifecycleEngine.MICRO_SLA_STAGE_LIMITS[stg].actionHintAr} (المهلة: ${mergedDays[stg]} يوم)`,
+      };
+    });
+
+    const warrantyDays = mergedDays['وصول'];
+    result['وصول'] = {
+      maxStageDays: warrantyDays,
+      cumulativeTargetDays: warrantyDays,
+      actionHintAr: `متابعة فترة التجربة والضمان النظامي (${warrantyDays} يوماً)`,
+    };
+    result['مكتمل'] = {
+      maxStageDays: 0,
+      cumulativeTargetDays: warrantyDays,
+      actionHintAr: MusanedLifecycleEngine.MICRO_SLA_STAGE_LIMITS['مكتمل'].actionHintAr,
+    };
+    result['مرتجع'] = {
+      maxStageDays: mergedDays['مرتجع'],
+      cumulativeTargetDays: warrantyDays,
+      actionHintAr: `${MusanedLifecycleEngine.MICRO_SLA_STAGE_LIMITS['مرتجع'].actionHintAr} (المهلة: ${mergedDays['مرتجع']} يوم)`,
+    };
+
+    return result;
+  }
+
+  public evaluateMicroSla(params: {
+    stage: RecruitmentUiStage;
+    createdAtIso?: string;
+    stageUpdatedAtIso?: string;
+    nowIso?: string;
+    overrideStageDays?: Partial<Record<RecruitmentUiStage, number>>;
+  }): MicroSlaEvaluation {
+    const nowMs = params.nowIso ? new Date(params.nowIso).getTime() : Date.now();
+    const createdMs = params.createdAtIso ? new Date(params.createdAtIso).getTime() : nowMs;
+    const stageStartMs = params.stageUpdatedAtIso
+      ? new Date(params.stageUpdatedAtIso).getTime()
+      : createdMs;
+
+    const safeTotalHours = Math.max(0, (nowMs - (Number.isNaN(createdMs) ? nowMs : createdMs)) / 3_600_000);
+    const safeStageHours = Math.max(0, (nowMs - (Number.isNaN(stageStartMs) ? nowMs : stageStartMs)) / 3_600_000);
+
+    const totalDaysElapsed = Math.floor(safeTotalHours / 24);
+    const stageDaysElapsed = params.stageUpdatedAtIso
+      ? Math.floor(safeStageHours / 24)
+      : totalDaysElapsed;
+
+    const activeLimits = this.buildActiveMicroSlaLimits(params.overrideStageDays);
+    const rule = activeLimits[params.stage] || activeLimits['عقود جديدة'];
+
+    if (params.stage === 'مكتمل') {
+      return {
+        stage: params.stage,
+        stageDaysElapsed: 0,
+        maxStageDays: 0,
+        totalDaysElapsed,
+        cumulativeTargetDays: rule.cumulativeTargetDays,
+        remainingStageDays: 0,
+        status: 'COMPLETED',
+        labelAr: 'مكتمل ضمن المهلة',
+        actionHintAr: rule.actionHintAr,
+      };
+    }
+
+    // When stageUpdatedAtIso is not stored separately, compare totalDaysElapsed against cumulativeTargetDays
+    const effectiveElapsed = params.stageUpdatedAtIso ? stageDaysElapsed : totalDaysElapsed;
+    const effectiveLimit = params.stageUpdatedAtIso ? rule.maxStageDays : rule.cumulativeTargetDays;
+    const remainingStageDays = effectiveLimit - effectiveElapsed;
+
+    let status: MicroSlaEvaluation['status'] = 'ON_TRACK';
+    let labelAr = `ضمن المهلة (متبقي ${Math.max(0, remainingStageDays)} يوم)`;
+
+    if (remainingStageDays < 0) {
+      status = 'OVERDUE';
+      labelAr = `متأخر بـ ${Math.abs(remainingStageDays)} يوم عن المهلة`;
+    } else if (remainingStageDays <= Math.max(1, Math.ceil(effectiveLimit * 0.25))) {
+      status = 'WARNING';
+      labelAr = `تنبيه مهلة (متبقي ${remainingStageDays} يوم)`;
+    }
+
+    return {
+      stage: params.stage,
+      stageDaysElapsed: effectiveElapsed,
+      maxStageDays: effectiveLimit,
+      totalDaysElapsed,
+      cumulativeTargetDays: rule.cumulativeTargetDays,
+      remainingStageDays,
+      status,
+      labelAr,
+      actionHintAr: rule.actionHintAr,
+    };
+  }
+
+  /**
+   * 11. قوالب إشعارات الواتساب التلقائية عند تغيّر مرحلة العقد (Automated WhatsApp Stage Templates)
+   */
+  public buildStageWhatsAppNotification(params: {
+    contractNumber: string;
+    musanedNumber?: string;
+    clientName: string;
+    clientPhone: string;
+    workerName: string;
+    nationality: string;
+    newStage: RecruitmentUiStage;
+    companyNameAr?: string;
+    flightNumber?: string;
+    arrivalCity?: string;
+  }): {
+    subjectAr: string;
+    messageAr: string;
+    stage: RecruitmentUiStage;
+  } {
+    const company = params.companyNameAr || 'مجموعة خالد السليم للاستقدام';
+    const msn = params.musanedNumber || params.contractNumber;
+    const city = params.arrivalCity || 'الرياض';
+
+    const templates: Record<RecruitmentUiStage, { subjectAr: string; messageAr: string }> = {
+      'عقود جديدة': {
+        subjectAr: `فتح ملف عقد استقدام #${params.contractNumber}`,
+        messageAr: `عميلنا الكريم ${params.clientName}، تم تسجيل طلب الاستقدام رقم (${params.contractNumber}) للعاملة (${params.workerName} - ${params.nationality}) لدى ${company}.`,
+      },
+      'مساند': {
+        subjectAr: `توثيق وسداد عقد مساند #${msn}`,
+        messageAr: `عميلنا الكريم ${params.clientName}، تم توثيق عقد مساند رقم (${msn}) وتأكيد السداد بنجاح. يجري الآن إصدار التفويض الإلكتروني للوكالة الخارجية خلال 48 ساعة.`,
+      },
+      'تفويض': {
+        subjectAr: `صدور التفويض الإلكتروني للعقد #${params.contractNumber}`,
+        messageAr: `عميلنا الكريم ${params.clientName}، نود إشعاركم بإتمام التفويض الإلكتروني للعقد (${params.contractNumber}) وبدء إجراءات الفحص الطبي للعاملة (${params.workerName}) في بلد الإرسال.`,
+      },
+      'تفييز': {
+        subjectAr: `تفييز جواز السفر من السفارة #${params.contractNumber}`,
+        messageAr: `عميلنا الكريم ${params.clientName}، تم اجتياز الفحص الطبي وتفييز جواز سفر العاملة (${params.workerName}) من السفارة السعودية بنجاح، وجارٍ حجز تذكرة الطيران.`,
+      },
+      'تذكرة': {
+        subjectAr: `تأكيد تذكرة السفر وموعد الوصول #${params.contractNumber}`,
+        messageAr: `عميلنا الكريم ${params.clientName}، تم إصدار تذكرة سفر العاملة (${params.workerName})${params.flightNumber ? ` على الرحلة (${params.flightNumber})` : ''} باتجاه مطار ${city}. سنوافيكم بإشعار الاستقبال فور الوصول.`,
+      },
+      'وصول': {
+        subjectAr: `وصول العاملة وبدء ضمان الـ 90 يوماً #${params.contractNumber}`,
+        messageAr: `عميلنا الكريم ${params.clientName}، الحمد لله على وصول العاملة (${params.workerName}) إلى مطار ${city}. بدأت الآن فترة التجربة والضمان النظامي (90 يوماً)، ويسعدنا تواصلكم لأي مساندة.`,
+      },
+      'مكتمل': {
+        subjectAr: `اكتمال فترة الضمان النظامية للعقد #${params.contractNumber}`,
+        messageAr: `عميلنا الكريم ${params.clientName}، نشكر ثقتكم بـ ${company}. اكتملت فترة الضمان النظامية (90 يوماً) للعقد (${params.contractNumber}) بنجاح مع استمرار سريان وثيقة التأمين طوال مدة العقد.`,
+      },
+      'مرتجع': {
+        subjectAr: `إشعار معالجة استرجاع وتسوية العقد #${params.contractNumber}`,
+        messageAr: `عميلنا الكريم ${params.clientName}، تم تسجيل طلب الاسترجاع للعقد (${params.contractNumber}) وإحالته لقسم التسويات المالية لاعتماد المبلغ المستحق وفق لائحة مساند.`,
+      },
+    };
+
+    const chosen = templates[params.newStage] || templates['عقود جديدة'];
+    return {
+      subjectAr: chosen.subjectAr,
+      messageAr: chosen.messageAr,
+      stage: params.newStage,
+    };
+  }
+
+  /**
+   * 12. محرك المكالمات التفقدية الاستباقية خلال فترة الـ 90 يوماً (اليوم 7، اليوم 45، اليوم 80)
+   * يتكامل مع المساعد الصوتي الذكي (فارس / نورة) لمنع تفاقم الملاحظات إلى شكاوى في مساند.
+   */
+  public evaluateProactiveCheckpoints(params: {
+    contractNumber: string;
+    clientName: string;
+    workerName: string;
+    daysPassedInProbation: number;
+    completedMilestones?: ProactiveMilestoneKey[];
+  }): ProactiveCheckinPlan {
+    const completed = new Set<ProactiveMilestoneKey>(params.completedMilestones || []);
+    const days = Math.max(0, Math.floor(params.daysPassedInProbation));
+
+    const milestones: Array<{
+      key: ProactiveMilestoneKey;
+      targetDay: number;
+      windowStart: number;
+      titleAr: string;
+      voiceScriptAr: string;
+    }> = [
+      {
+        key: 'DAY_7',
+        targetDay: 7,
+        windowStart: 5,
+        titleAr: 'مكالمة اليوم 7 (الاستقرار الأولي)',
+        voiceScriptAr: `السلام عليكم أستاذ ${params.clientName}، معك المساعد الصوتي من مجموعة خالد السليم للاستقدام. نطمئن على انتظام العاملة ${params.workerName} بعد مرور أسبوع من الوصول للتأكد من سلاسة التوجيه الأولي.`,
+      },
+      {
+        key: 'DAY_45',
+        targetDay: 45,
+        windowStart: 40,
+        titleAr: 'مكالمة اليوم 45 (منتصف فترة التجربة)',
+        voiceScriptAr: `السلام عليكم أستاذ ${params.clientName}، اتصال متابعة دوري في منتصف فترة الضمان النظامية للعقد ${params.contractNumber} للاطمئنان على مستوى أداء العاملة ${params.workerName} والتزامن مع تحويل الرواتب عبر مساند.`,
+      },
+      {
+        key: 'DAY_80',
+        targetDay: 80,
+        windowStart: 75,
+        titleAr: 'مكالمة اليوم 80 (ما قبل إقفال الضمان)',
+        voiceScriptAr: `السلام عليكم أستاذ ${params.clientName}، تبقى عشرة أيام على انتهاء فترة التجربة النظامية (90 يوماً) للعقد ${params.contractNumber}. نود التأكد من رضاكم التام قبل الإقفال النهائي للعقد وتفعيل تغطية وثيقة التأمين.`,
+      },
+    ];
+
+    const evaluated = milestones.map((m) => {
+      const isCompleted = completed.has(m.key);
+      let status: 'COMPLETED' | 'DUE_NOW' | 'UPCOMING' = 'UPCOMING';
+      if (isCompleted) {
+        status = 'COMPLETED';
+      } else if (days >= m.windowStart) {
+        status = 'DUE_NOW';
+      }
+      return {
+        key: m.key,
+        targetDay: m.targetDay,
+        titleAr: m.titleAr,
+        status,
+        voiceScriptAr: m.voiceScriptAr,
+      };
+    });
+
+    const nextDue =
+      evaluated.find((m) => m.status === 'DUE_NOW') ||
+      evaluated.find((m) => m.status === 'UPCOMING') ||
+      evaluated[evaluated.length - 1];
+
+    return {
+      contractNumber: params.contractNumber,
+      daysPassedInProbation: days,
+      milestones: evaluated,
+      activeCheckpoint: nextDue,
+      hasUrgentCallDue: evaluated.some((m) => m.status === 'DUE_NOW'),
+    };
+  }
+
+  /**
+   * 13. حاسبة شريط مهام اليوم العاجلة لموظف الاستقدام (Daily Officer Action Bar Aggregator)
+   */
+  public computeDailyOfficerActions<
+    T extends {
+      id: string;
+      contract_number: string;
+      stage: RecruitmentUiStage;
+      created_at?: string;
+      stage_updated_at?: string;
+      probation_days_elapsed?: number;
+    }
+  >(
+    contracts: T[],
+    nowIso?: string,
+    overrideSettings?: {
+      stageMaxDays?: Partial<Record<RecruitmentUiStage, number>>;
+      delegationAlertHours?: number;
+      earlyDelayAlertDays?: number;
+    }
+  ): DailyOfficerActionSummary {
+    const nowMs = nowIso ? new Date(nowIso).getTime() : Date.now();
+    const delegationAlertHours =
+      overrideSettings?.delegationAlertHours ?? this.customSlaSettings.delegationAlertHours;
+    const earlyDelayAlertDays =
+      overrideSettings?.earlyDelayAlertDays ?? this.customSlaSettings.earlyDelayAlertDays;
+    const warrantyLimitDays =
+      overrideSettings?.stageMaxDays?.['وصول'] ?? this.customSlaSettings.stageMaxDays['وصول'];
+
+    const pendingDelegationIds: string[] = [];
+    const delayedMicroSlaOr60dIds: string[] = [];
+    const arrivalsReadyIds: string[] = [];
+    const warrantyClosingWeekIds: string[] = [];
+
+    contracts.forEach((c, idx) => {
+      if (c.stage === 'مكتمل' || c.stage === 'مرتجع') return;
+
+      const createdMs = c.created_at ? new Date(c.created_at).getTime() : nowMs;
+      const elapsedHours = Number.isNaN(createdMs) ? 0 : Math.max(0, (nowMs - createdMs) / 3_600_000);
+      const elapsedDays = Math.floor(elapsedHours / 24);
+
+      // 1. Paid / New contracts waiting >= delegationAlertHours without delegation
+      if ((c.stage === 'عقود جديدة' || c.stage === 'مساند') && elapsedHours >= delegationAlertHours) {
+        pendingDelegationIds.push(c.id);
+      }
+
+      // 2. Contracts exceeding Micro-SLA or >= earlyDelayAlertDays without flight ticket
+      const sla = this.evaluateMicroSla({
+        stage: c.stage,
+        createdAtIso: c.created_at,
+        stageUpdatedAtIso: c.stage_updated_at,
+        nowIso,
+        overrideStageDays: overrideSettings?.stageMaxDays,
+      });
+      const preTicketStages: RecruitmentUiStage[] = ['عقود جديدة', 'مساند', 'تفويض', 'تفييز'];
+      if (
+        preTicketStages.includes(c.stage) &&
+        (elapsedDays >= earlyDelayAlertDays || sla.status === 'OVERDUE')
+      ) {
+        delayedMicroSlaOr60dIds.push(c.id);
+      }
+
+      // 3. Flights booked / imminent arrivals requiring airport & shelter coordination
+      if (c.stage === 'تذكرة') {
+        arrivalsReadyIds.push(c.id);
+      }
+
+      // 4. Contracts in probation approaching completion (last 15 days of warrantyLimitDays)
+      if (c.stage === 'وصول') {
+        const closingWindowStart = Math.max(1, warrantyLimitDays - 15);
+        const probDays =
+          typeof c.probation_days_elapsed === 'number'
+            ? c.probation_days_elapsed
+            : elapsedDays >= 0 && elapsedDays <= warrantyLimitDays
+            ? elapsedDays
+            : Math.min(Math.max(1, warrantyLimitDays - 2), 15 + idx * 20);
+        if (probDays >= closingWindowStart && probDays <= warrantyLimitDays) {
+          warrantyClosingWeekIds.push(c.id);
+        }
+      }
+    });
+
+    return {
+      pendingDelegationOver24hIds: pendingDelegationIds,
+      delayedOver60DaysOrMicroSlaIds: delayedMicroSlaOr60dIds,
+      arrivalsTodayAndTomorrowIds: arrivalsReadyIds,
+      warrantyClosingThisWeekIds: warrantyClosingWeekIds,
+      totalUrgentCount:
+        pendingDelegationIds.length +
+        delayedMicroSlaOr60dIds.length +
+        arrivalsReadyIds.length +
+        warrantyClosingWeekIds.length,
+    };
+  }
+}
+
+export interface MicroSlaCustomSettings {
+  stageMaxDays: Record<RecruitmentUiStage, number>;
+  delegationAlertHours: number;
+  earlyDelayAlertDays: number;
+}
+
+export type RecruitmentUiStage =
+  | 'عقود جديدة'
+  | 'مساند'
+  | 'تفويض'
+  | 'تفييز'
+  | 'تذكرة'
+  | 'وصول'
+  | 'مكتمل'
+  | 'مرتجع';
+
+export type RecruitmentOfficerTrack =
+  | 'all'
+  | 'sales_contracting'
+  | 'external_dispatch'
+  | 'reception_warranty';
+
+export type ProactiveMilestoneKey = 'DAY_7' | 'DAY_45' | 'DAY_80';
+
+export interface MicroSlaEvaluation {
+  stage: RecruitmentUiStage;
+  stageDaysElapsed: number;
+  maxStageDays: number;
+  totalDaysElapsed: number;
+  cumulativeTargetDays: number;
+  remainingStageDays: number;
+  status: 'ON_TRACK' | 'WARNING' | 'OVERDUE' | 'COMPLETED';
+  labelAr: string;
+  actionHintAr: string;
+}
+
+export interface ProactiveCheckinPlan {
+  contractNumber: string;
+  daysPassedInProbation: number;
+  milestones: Array<{
+    key: ProactiveMilestoneKey;
+    targetDay: number;
+    titleAr: string;
+    status: 'COMPLETED' | 'DUE_NOW' | 'UPCOMING';
+    voiceScriptAr: string;
+  }>;
+  activeCheckpoint: {
+    key: ProactiveMilestoneKey;
+    targetDay: number;
+    titleAr: string;
+    status: 'COMPLETED' | 'DUE_NOW' | 'UPCOMING';
+    voiceScriptAr: string;
+  };
+  hasUrgentCallDue: boolean;
+}
+
+export interface EscrowReleaseAccountingResult {
+  released: boolean;
+  alreadyReleased: boolean;
+  contractNumber: string;
+  companyId: string;
+  journalEntryId?: string;
+  journalEntryNumber?: string;
+  grossEscrowSar: number;
+  musanedPlatformFeeSar: number;
+  feeInputVatSar: number;
+  netBankReleasedSar: number;
+  summaryAr: string;
+}
+
+export interface DailyOfficerActionSummary {
+  pendingDelegationOver24hIds: string[];
+  delayedOver60DaysOrMicroSlaIds: string[];
+  arrivalsTodayAndTomorrowIds: string[];
+  warrantyClosingThisWeekIds: string[];
+  totalUrgentCount: number;
 }
 
 export const musanedLifecycleEngine = new MusanedLifecycleEngine();

@@ -65,11 +65,11 @@ export const KAS_EMAIL_NAMING_STANDARD = [
   { entityAr: 'السفير الماسي', suffix: 'safir', company_id: 'SAF' as KasCompanyCode, department_id: 'recruitment' as KasDepartmentId, defaultTab: 'recruitment-contracts' },
   { entityAr: 'التسويق', suffix: 'marketing', company_id: 'all' as KasCompanyCode, department_id: 'crm' as KasDepartmentId, defaultTab: 'crm-marketing-hub' },
   { entityAr: 'محاسب', suffix: 'acc', company_id: 'SAF' as KasCompanyCode, department_id: 'finance' as KasDepartmentId, defaultTab: 'smacc-accounting' },
-  { entityAr: 'المعرض', suffix: 'showroom', company_id: 'KAS' as KasCompanyCode, department_id: 'crm' as KasDepartmentId, defaultTab: 'kas-commercial' },
+  { entityAr: 'معرض السيارات', suffix: 'showroom', company_id: 'KAS' as KasCompanyCode, department_id: 'crm' as KasDepartmentId, defaultTab: 'kas-car-showroom' },
   { entityAr: 'مبيعات التفاويض', suffix: 'sales', company_id: 'SAF' as KasCompanyCode, department_id: 'recruitment' as KasDepartmentId, defaultTab: 'ingaz-delegations' },
   { entityAr: 'سكن', suffix: 'housing', company_id: 'DAR' as KasCompanyCode, department_id: 'shelter' as KasDepartmentId, defaultTab: 'shelter-suite' },
   { entityAr: 'ياقوت نجد', suffix: 'yaqoot', company_id: 'YAQ' as KasCompanyCode, department_id: 'rental' as KasDepartmentId, defaultTab: 'rent-contracts' },
-  { entityAr: 'الاميال', suffix: 'imal', company_id: 'KAS' as KasCompanyCode, department_id: 'crm' as KasDepartmentId, defaultTab: 'kas-commercial' },
+  { entityAr: 'الاميال', suffix: 'imal', company_id: 'KAS' as KasCompanyCode, department_id: 'crm' as KasDepartmentId, defaultTab: 'kas-imal' },
   { entityAr: 'دار الرواد', suffix: 'daralrowad', company_id: 'DAR' as KasCompanyCode, department_id: 'recruitment' as KasDepartmentId, defaultTab: 'recruitment-contracts' },
   { entityAr: 'سواق', suffix: 'driver', company_id: 'DAR' as KasCompanyCode, department_id: 'shelter' as KasDepartmentId, defaultTab: 'travel' },
   { entityAr: 'البرمجة', suffix: 'dev', company_id: 'all' as KasCompanyCode, department_id: 'executive' as KasDepartmentId, defaultTab: 'dashboard' },
@@ -858,7 +858,7 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'profile'],
   },
 
-  // ─── 8أ. القطاعات التجارية المنفصلة في كاس: الأميال والمعرض (.imal / .showroom) ──
+  // ─── 8أ. قطاع الأميال المستقل — شركة كاس للتجارة (.imal — منفصل عن معرض السيارات) ──
   {
     serial: 6,
     id: 'KAS-EMP-006',
@@ -869,11 +869,11 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     titleAr: 'مدير الاميال — شركة كاس للتجارة',
     company_id: 'KAS',
     department_id: 'crm',
-    defaultTab: 'kas-commercial',
+    defaultTab: 'kas-imal',
     defaultTabTitle: 'منظومة شركة كاس للتجارة — إدارة قطاع الأميال والعقود التجارية',
     branch: 'فرع الأميال - الرياض',
     suffixCode: 'imal',
-    allowedTabsOverride: ['kas-commercial', 'smacc-inventory', 'invoices', 'zatca', 'whatsapp-inbox', 'sent-messages', 'profile'],
+    allowedTabsOverride: ['kas-imal', 'smacc-inventory', 'invoices', 'zatca', 'whatsapp-inbox', 'sent-messages', 'profile'],
   },
   {
     serial: 25,
@@ -885,11 +885,11 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     titleAr: 'مبيعات الاميال — شركة كاس للتجارة',
     company_id: 'KAS',
     department_id: 'crm',
-    defaultTab: 'kas-commercial',
+    defaultTab: 'kas-imal',
     defaultTabTitle: 'منظومة شركة كاس للتجارة — مبيعات وعقود قطاع الأميال',
     branch: 'فرع الأميال - الرياض',
     suffixCode: 'imal',
-    allowedTabsOverride: ['kas-commercial', 'smacc-inventory', 'invoices', 'zatca', 'whatsapp-inbox', 'sent-messages', 'profile'],
+    allowedTabsOverride: ['kas-imal', 'smacc-inventory', 'invoices', 'zatca', 'whatsapp-inbox', 'sent-messages', 'profile'],
   },
   {
     serial: 25,
@@ -901,14 +901,14 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     titleAr: 'مبيعات الاميال — شركة كاس للتجارة',
     company_id: 'KAS',
     department_id: 'crm',
-    defaultTab: 'kas-commercial',
+    defaultTab: 'kas-imal',
     defaultTabTitle: 'منظومة شركة كاس للتجارة — مبيعات وعقود قطاع الأميال',
     branch: 'فرع الأميال - الرياض',
     suffixCode: 'imal',
-    allowedTabsOverride: ['kas-commercial', 'smacc-inventory', 'invoices', 'zatca', 'whatsapp-inbox', 'sent-messages', 'profile'],
+    allowedTabsOverride: ['kas-imal', 'smacc-inventory', 'invoices', 'zatca', 'whatsapp-inbox', 'sent-messages', 'profile'],
   },
 
-  // ─── 8ب. منظومة شركة كاس للتجارة والمنافسات المستقلة (.trade / .showroom -> KAS) ─
+  // ─── 8ب. منظومة شركة كاس للتجارة والمنافسات ومعرض السيارات المستقل (.trade / .showroom) ─
   {
     serial: 7,
     id: 'KAS-EMP-007',
@@ -923,7 +923,7 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     defaultTabTitle: 'منظومة شركة كاس للتجارة والمنافسات المستقلة',
     branch: 'المقر الرئيسي لشركة كاس للتجارة - الرياض',
     suffixCode: 'trade',
-    allowedTabsOverride: ['kas-suite', 'kas-exact-sheets', 'kas-replica-tables', 'kas-commercial', 'tenders-boq', 'kas-etmad', 'kas-warehouse', 'smacc-inventory', 'zatca', 'invoices', 'profile'],
+    allowedTabsOverride: ['kas-suite', 'kas-exact-sheets', 'kas-replica-tables', 'kas-car-showroom', 'kas-imal', 'kas-commercial', 'tenders-boq', 'kas-etmad', 'kas-warehouse', 'smacc-inventory', 'zatca', 'invoices', 'profile'],
   },
   {
     serial: 8,
@@ -932,14 +932,14 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     email: 'b.allaboudi.showroom@kas.sa',
     nameAr: 'باسل خالد محمد اللبودى',
     nameEn: 'Basel Khalid Mohammed Al-Laboudi',
-    titleAr: 'مسؤول المعرض — شركة كاس للتجارة',
+    titleAr: 'مسؤول معرض السيارات — شركة كاس للتجارة',
     company_id: 'KAS',
     department_id: 'crm',
-    defaultTab: 'kas-commercial',
-    defaultTabTitle: 'منظومة شركة كاس للتجارة — إدارة المعرض والمبيعات التجارية',
-    branch: 'المعرض التجاري الرئيسي - الرياض',
+    defaultTab: 'kas-car-showroom',
+    defaultTabTitle: 'منظومة شركة كاس للتجارة — إدارة معرض السيارات والمبيعات',
+    branch: 'معرض السيارات الرئيسي - الرياض',
     suffixCode: 'showroom',
-    allowedTabsOverride: ['kas-commercial', 'smacc-inventory', 'invoices', 'zatca', 'whatsapp-inbox', 'sent-messages', 'profile'],
+    allowedTabsOverride: ['kas-car-showroom', 'smacc-inventory', 'invoices', 'zatca', 'whatsapp-inbox', 'sent-messages', 'profile'],
   },
   {
     serial: 29,

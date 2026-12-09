@@ -41,16 +41,22 @@ export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps>
   const siteKey = getTurnstileSiteKey();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
+  const onTokenChangeRef = useRef(onTokenChange);
   const [status, setStatus] = useState<'idle' | 'ready' | 'verified' | 'error'>('idle');
+
+  useEffect(() => {
+    onTokenChangeRef.current = onTokenChange;
+  }, [onTokenChange]);
 
   useEffect(() => {
     if (!enabled || !siteKey) return;
 
     let cancelled = false;
+    let mountTimer: number | null = null;
+    let attachedScript: HTMLScriptElement | null = null;
 
-    const mountWidget = () => {
-      if (cancelled || !containerRef.current || !window.turnstile) return;
-      if (widgetIdRef.current) {
+    const removeCurrentWidget = () => {
+      if (widgetIdRef.current && window.turnstile) {
         try {
           window.turnstile.remove(widgetIdRef.current);
         } catch {
@@ -58,7 +64,15 @@ export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps>
         }
         widgetIdRef.current = null;
       }
+      if (containerRef.current) {
+        containerRef.current.innerHTML = '';
+      }
+    };
 
+    const mountWidget = () => {
+      if (cancelled || !containerRef.current || !window.turnstile || widgetIdRef.current) return;
+
+      containerRef.current.innerHTML = '';
       setStatus('ready');
       widgetIdRef.current = window.turnstile.render(containerRef.current, {
         sitekey: siteKey,
@@ -68,24 +82,42 @@ export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps>
         callback: (token: string) => {
           if (cancelled) return;
           setStatus('verified');
-          onTokenChange(token);
+          onTokenChangeRef.current(token);
         },
         'expired-callback': () => {
           if (cancelled) return;
           setStatus('ready');
-          onTokenChange('');
+          onTokenChangeRef.current('');
         },
         'error-callback': () => {
           if (cancelled) return;
           setStatus('error');
-          onTokenChange('');
+          onTokenChangeRef.current('');
         },
       });
     };
 
-    if (window.turnstile) {
-      mountWidget();
-    } else {
+    const onScriptLoad = () => {
+      if (!cancelled) {
+        mountWidget();
+      }
+    };
+
+    const onScriptError = () => {
+      if (!cancelled) {
+        setStatus('error');
+      }
+    };
+
+    // Defer initial render by one macrotask so React StrictMode's synchronous mount/unmount/remount
+    // cancels before spawning an orphaned Turnstile iframe that triggers unexpected postMessage warnings.
+    mountTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (window.turnstile) {
+        mountWidget();
+        return;
+      }
+
       let script = document.getElementById(TURNSTILE_SCRIPT_ID) as HTMLScriptElement | null;
       if (!script) {
         script = document.createElement('script');
@@ -95,38 +127,38 @@ export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps>
         script.defer = true;
         document.head.appendChild(script);
       }
-      const onLoad = () => mountWidget();
-      script.addEventListener('load', onLoad);
-      return () => {
-        cancelled = true;
-        script?.removeEventListener('load', onLoad);
-      };
-    }
+      attachedScript = script;
+      script.addEventListener('load', onScriptLoad);
+      script.addEventListener('error', onScriptError);
+      if (window.turnstile) {
+        mountWidget();
+      }
+    }, 0);
 
     return () => {
       cancelled = true;
-      if (widgetIdRef.current && window.turnstile) {
-        try {
-          window.turnstile.remove(widgetIdRef.current);
-        } catch {
-          // Ignore cleanup error
-        }
-        widgetIdRef.current = null;
+      if (mountTimer !== null) {
+        window.clearTimeout(mountTimer);
       }
+      if (attachedScript) {
+        attachedScript.removeEventListener('load', onScriptLoad);
+        attachedScript.removeEventListener('error', onScriptError);
+      }
+      removeCurrentWidget();
     };
-  }, [enabled, siteKey, onTokenChange]);
+  }, [enabled, siteKey]);
 
   useEffect(() => {
     if (resetSignal > 0 && widgetIdRef.current && window.turnstile) {
       try {
         window.turnstile.reset(widgetIdRef.current);
         setStatus('ready');
-        onTokenChange('');
+        onTokenChangeRef.current('');
       } catch {
         // Ignore reset error
       }
     }
-  }, [resetSignal, onTokenChange]);
+  }, [resetSignal]);
 
   if (!enabled) {
     return (

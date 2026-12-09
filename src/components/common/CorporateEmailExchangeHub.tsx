@@ -27,11 +27,15 @@ import {
 } from '../../services/reemHrEmailTemplatesEngine';
 import { authService } from '../../services/authService';
 import { realErpDataStore } from '../../services/realErpDataStore';
+import { supabase, isDummySupabase, isSupabaseRealtimeAvailable, hasActiveSupabaseAuthSession } from '../../services/supabaseClient';
 import { notificationPopupEngine } from '../../services/notificationPopupEngine';
 import { ExportDropdown } from './ExportDropdown';
 import { sanitizeHtmlMarkup } from '../../utils/securitySanitizers';
 
-export type EmailDirectionMode = 'INTERNAL_EMPLOYEES' | 'OUTBOUND_EXTERNAL';
+export type EmailDirectionMode =
+  | 'INTERNAL_EMPLOYEES'
+  | 'OUTBOUND_EXTERNAL'
+  | 'INBOUND_EXTERNAL';
 
 export interface CorporateMailboxMessageRecord {
   id: string;
@@ -160,13 +164,39 @@ export interface CorporateEmailExchangeHubProps {
 export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps> = ({
   companyId = 'SAF',
 }) => {
-  const activeEmployees = useMemo(
-    () =>
-      KAS_ALLOWED_EMPLOYEES.filter(
-        (emp) => !(emp.email.toLowerCase() in EXCLUDED_KAS_EMAILS)
-      ),
-    []
-  );
+  const [dbEmployees, setDbEmployees] = useState<
+    Array<{
+      id: string;
+      email: string;
+      nameAr: string;
+      nameEn: string;
+      titleAr: string;
+      department_id: KasDepartmentId;
+    }>
+  >([]);
+
+  const activeEmployees = useMemo(() => {
+    const base = KAS_ALLOWED_EMPLOYEES.filter(
+      (emp) => !(emp.email.toLowerCase() in EXCLUDED_KAS_EMAILS)
+    );
+    const seenEmails = new Set(base.map((e) => e.email.toLowerCase()));
+    const merged: Array<{
+      id: string;
+      email: string;
+      nameAr: string;
+      nameEn: string;
+      titleAr: string;
+      department_id: KasDepartmentId;
+    }> = [...base];
+    for (const d of dbEmployees) {
+      const lower = d.email.toLowerCase();
+      if (!seenEmails.has(lower) && !(lower in EXCLUDED_KAS_EMAILS)) {
+        seenEmails.add(lower);
+        merged.push(d);
+      }
+    }
+    return merged;
+  }, [dbEmployees]);
 
   const currentUser = authService.getCurrentUser();
   const defaultSenderEmp = useMemo(() => {
@@ -231,13 +261,70 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
   const loadMailboxHistory = useCallback(async () => {
     const rows = await realErpDataStore.getRecords<CorporateMailboxMessageRecord>(
       'corporate_internal_mailbox',
-      []
+      [],
+      'all'
     );
     setMailboxRecords(Array.isArray(rows) ? rows : []);
   }, []);
 
   useEffect(() => {
     void loadMailboxHistory();
+    void realErpDataStore
+      .getRecords<{ id: string | number } & Record<string, unknown>>('employees', [], 'all')
+      .then((rows) => {
+      if (!Array.isArray(rows)) return;
+      const mapped = rows
+        .map((r, idx) => {
+          const rawEmail = String(r.email || '').trim();
+          const codeFallback = String(r.employee_code || r.id || `emp${idx + 1}`)
+            .replace(/[^a-zA-Z0-9._-]/g, '')
+            .toLowerCase();
+          const email =
+            rawEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+              ? rawEmail
+              : `${codeFallback || `emp${idx + 1}`}@kas-erp.com`;
+          const deptRaw = String(r.department || '').toLowerCase();
+          const deptId: KasDepartmentId = deptRaw.includes('مالي') || deptRaw.includes('محاسب')
+            ? 'finance'
+            : deptRaw.includes('موارد') || deptRaw.includes('hr')
+            ? 'hr'
+            : deptRaw.includes('تأجير')
+            ? 'rental'
+            : deptRaw.includes('تسويق') || deptRaw.includes('مبيعات')
+            ? 'crm'
+            : deptRaw.includes('إيواء') || deptRaw.includes('سكن')
+            ? 'shelter'
+            : deptRaw.includes('تجار') || deptRaw.includes('منافس')
+            ? 'tenders'
+            : 'recruitment';
+          return {
+            id: String(r.id || `DB-EMP-${idx}`),
+            email,
+            nameAr: String(r.name || email),
+            nameEn: String(r.name_en || r.name || email),
+            titleAr: String(r.job_title || r.department || 'موظف المجموعة'),
+            department_id: deptId,
+          };
+        })
+        .filter((x) => Boolean(x.nameAr));
+      setDbEmployees(mapped);
+    });
+
+    if (isDummySupabase || !isSupabaseRealtimeAvailable() || !hasActiveSupabaseAuthSession()) return;
+    const channel = supabase
+      .channel('corporate-mailbox-live-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'corporate_internal_mailbox' },
+        () => {
+          void loadMailboxHistory();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   }, [loadMailboxHistory]);
 
   const filteredEmployees = useMemo(() => {
@@ -463,7 +550,7 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
       const record: CorporateMailboxMessageRecord = {
         id: `MAIL-${Date.now()}`,
         reference_no: refNo,
-        company_id: companyId || 'SAF',
+        company_id: direction === 'INTERNAL_EMPLOYEES' ? 'ALL' : companyId || 'SAF',
         direction,
         sender_name: selectedSenderObj?.nameAr || 'موظف المجموعة',
         sender_title: selectedSenderObj?.titleAr || '',
@@ -527,11 +614,57 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
 
   const myInboundMessages = useMemo(() => {
     const activeAddr = (selectedSenderObj?.email || '').toLowerCase();
-    return mailboxRecords.filter((m) =>
-      (m.to_emails || []).some((t) => t.toLowerCase() === activeAddr) ||
-      (m.cc_emails || []).some((c) => c.toLowerCase() === activeAddr)
+    const activeLocal = activeAddr.split('@')[0];
+    const verifiedAlias = activeLocal ? `${activeLocal}@kas-erp.com` : '';
+    const kasSaAlias = activeLocal ? `${activeLocal}@kas.sa` : '';
+    const matchesMe = (addr: string) => {
+      const clean = String(addr || '').trim().toLowerCase();
+      return (
+        clean === activeAddr ||
+        (verifiedAlias !== '' && clean === verifiedAlias) ||
+        (kasSaAlias !== '' && clean === kasSaAlias)
+      );
+    };
+    return mailboxRecords.filter(
+      (m) => (m.to_emails || []).some(matchesMe) || (m.cc_emails || []).some(matchesMe)
     );
   }, [mailboxRecords, selectedSenderObj]);
+
+  const handleReplyToMessage = useCallback(
+    (msg: CorporateMailboxMessageRecord) => {
+      const replyAddr = String(msg.sender_email || '').trim();
+      if (!replyAddr) return;
+      const isInternalColleague = activeEmployees.some(
+        (e) =>
+          e.email.toLowerCase() === replyAddr.toLowerCase() ||
+          e.email.split('@')[0].toLowerCase() === replyAddr.split('@')[0].toLowerCase() &&
+            (replyAddr.toLowerCase().endsWith('@kas.sa') ||
+              replyAddr.toLowerCase().endsWith('@kas-erp.com'))
+      );
+
+      if (isInternalColleague && msg.direction !== 'INBOUND_EXTERNAL') {
+        const matchedEmp = activeEmployees.find(
+          (e) =>
+            e.email.toLowerCase() === replyAddr.toLowerCase() ||
+            e.email.split('@')[0].toLowerCase() === replyAddr.split('@')[0].toLowerCase()
+        );
+        setDirection('INTERNAL_EMPLOYEES');
+        setSelectedInternalEmails([matchedEmp ? matchedEmp.email : replyAddr]);
+      } else {
+        setDirection('OUTBOUND_EXTERNAL');
+        setExternalEmails([replyAddr]);
+        setExternalRecipientName(msg.sender_name || replyAddr);
+      }
+
+      const cleanSubj = String(msg.subject || '').replace(/^(رد:\s*|Re:\s*)+/i, '').trim();
+      setSubject(`رد: ${cleanSubj}`);
+      setBodyText(
+        `\n\n--- رداً على رسالة ${msg.sender_name} (${new Date(msg.created_at).toLocaleString('ar-SA')}) ---\n${String(msg.body_text || '').slice(0, 600)}`
+      );
+      setViewMode('compose');
+    },
+    [activeEmployees]
+  );
 
   return (
     <div className="space-y-5" dir="rtl">
@@ -844,7 +977,7 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
                   onChange={(e) => setCcExecutive(e.target.checked)}
                   className="accent-[#141414]"
                 />
-                <span>نسخة للإدارة العليا (Khalid@kas.sa)</span>
+                <span>نسخة اختيارية للإدارة العليا (Khalid@kas.sa)</span>
               </label>
             </div>
 
@@ -956,10 +1089,10 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
           <div className="flex items-center justify-between flex-wrap gap-3">
             <div>
               <h3 className="text-base font-bold text-[#141414] m-0">
-                صندوق البريد الداخلي الوارد للموظف ({selectedSenderObj?.nameAr} — {selectedSenderObj?.email})
+                صندوق البريد الوارد للموظف — داخلي وخارجي ({selectedSenderObj?.nameAr} • {resendVerifiedFrom})
               </h3>
               <p className="text-xs text-[#707070] mt-1 mb-0">
-                يعرض كافة المراسلات الداخلية الواردة من الزملاء والإدارات الأخرى إلى هذا الحساب.
+                يعرض المراسلات الواردة من الزملاء داخلياً والرسائل أو الردود الواردة من الخارج إلى بريد الموظف <span className="font-mono">{resendVerifiedFrom}</span> مع إمكانية الرد المباشر.
               </p>
             </div>
             <button
@@ -984,17 +1117,54 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
                   className="rounded-[20px] bg-[#f3f3f3] border border-[#e0e0e0] p-4 space-y-2"
                 >
                   <div className="flex items-center justify-between flex-wrap gap-2">
-                    <span className="font-bold text-sm text-[#141414]">{msg.subject}</span>
-                    <span className="font-mono text-[11px] text-[#707070]">
-                      {msg.reference_no} • {new Date(msg.created_at).toLocaleString('ar-SA')}
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                          msg.direction === 'INBOUND_EXTERNAL'
+                            ? 'bg-[#ffffff] text-[#141414] border border-[#141414]'
+                            : 'bg-[#141414] text-[#ffffff]'
+                        }`}
+                      >
+                        {msg.direction === 'INBOUND_EXTERNAL'
+                          ? 'وارد خارجي إلى @kas-erp.com'
+                          : 'وارد داخلي من زميل'}
+                      </span>
+                      <span className="font-bold text-sm text-[#141414]">{msg.subject}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-[#707070]">
+                        {msg.reference_no} • {new Date(msg.created_at).toLocaleString('ar-SA')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleReplyToMessage(msg)}
+                        className="px-3 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-[#262626]"
+                      >
+                        <ArrowUpLeft className="w-3 h-3" />
+                        <span>رد مباشر</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="text-xs text-[#707070]">
-                    من: <strong className="text-[#141414]">{msg.sender_name}</strong> ({msg.sender_title}) —{' '}
+                    من: <strong className="text-[#141414]">{msg.sender_name}</strong>{' '}
+                    {msg.sender_title ? `(${msg.sender_title})` : ''} —{' '}
                     <span className="font-mono" dir="ltr">
                       {msg.sender_email}
                     </span>
                   </div>
+                  {Array.isArray(msg.attachment_names) && msg.attachment_names.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {msg.attachment_names.map((attName, i) => (
+                        <span
+                          key={`${attName}-${i}`}
+                          className="px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[11px] font-mono text-[#141414] inline-flex items-center gap-1"
+                        >
+                          <Paperclip className="w-3 h-3" />
+                          <span>{attName}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <p className="text-xs text-[#141414] bg-[#ffffff] p-3 rounded-[14px] border border-[#e0e0e0] m-0 whitespace-pre-line">
                     {msg.body_text}
                   </p>
@@ -1046,6 +1216,8 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
                         <span className="px-2.5 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[10px] font-bold">
                           {row.direction === 'INTERNAL_EMPLOYEES'
                             ? 'داخلي بين الموظفين'
+                            : row.direction === 'INBOUND_EXTERNAL'
+                            ? 'وارد من الخارج'
                             : 'صادر للخارج'}
                         </span>
                       </td>

@@ -54,21 +54,6 @@ const ENV_LABELS: Record<GovEnvironment, string> = {
   PRODUCTION: 'Production — الإنتاج',
 };
 
-/** Clearly-labelled illustrative samples used only for previewing when no live records exist. */
-const SAMPLE_RECORDS: Record<GovAgencyId, Record<string, any>> = {
-  musaned: { id: 'SAMPLE-C1', musaned_number: 'MSN-2026-000123', client_national_id: '1012345678', maid_passport: 'P1234567', amount: 15000 },
-  zatca: { id: 'SAMPLE-INV1', invoice_number: 'INV-2026-0001', seller_vat: '310928374100003', subtotal: 1000, vat_amount: 150, total_amount: 1150 },
-  mudad: { id: 'SAMPLE-E1', national_id: '1012345678', iban: 'SA0380000000608010167519', basic_salary: 3000, housing: 750, transport: 300, deductions: 100, gosi_deduction: 292.5, net_salary: 3657.5 },
-  qiwa: { id: 'SAMPLE-E1', national_id: '1012345678', job_title: 'محاسب', basic_salary: 3000 },
-  gosi: { id: 'SAMPLE-E1', national_id: '1012345678', is_saudi: true, basic_salary: 3000, housing: 750, join_date: '2026-01-01' },
-  muqeem: { id: 'SAMPLE-E2', is_saudi: false, iqama_number: '2012345678', passport_number: 'P7654321', iqama_expiry: '2027-06-01' },
-  enjaz: { id: 'SAMPLE-D1', visa_number: '1234567890', office_license: 'OFF-PH-0042', maid_passport: 'P1234567', medical_status: 'FIT' },
-  etimad: { id: 'SAMPLE-T1', tender_ref: 'ETM-2026-000123', boq_total: 250000, bank_guarantee_no: 'BG-2026-77' },
-  ejar: { id: 'SAMPLE-F1', ejar_contract_no: 'EJR-100234', balady_license_no: 'BLD-55421', salamah_certificate_no: 'SLM-9981', capacity: 40, occupied: 32 },
-  nafath: { id: 'SAMPLE-CL1', national_id: '1012345678', consent_signed: true },
-  najiz: { id: 'SAMPLE-CMP1', poa_number: 'POA-1447-3321', claim_amount: 5000 },
-};
-
 const STATUS_STYLES: Record<string, string> = {
   READY: 'bg-[#141414] text-white',
   PARTIAL: 'bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]',
@@ -117,8 +102,8 @@ const PreviewModal: React.FC<PreviewModalProps> = ({ agencyId, snapshot, environ
     const rc = resolveRecordCompany(r);
     return !rc || rc === companyId;
   });
-  const usingSample = live.length === 0;
-  const records = usingSample ? [{ ...SAMPLE_RECORDS[agencyId], company_id: companyId }] : live.slice(0, 50);
+  const hasNoLiveRecords = live.length === 0;
+  const records = live.slice(0, 50);
   const payload = useMemo(
     () => buildStandardPayload(agencyId, records, { companyId, environment }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,9 +157,9 @@ const PreviewModal: React.FC<PreviewModalProps> = ({ agencyId, snapshot, environ
           </select>
           <span className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[11px] font-semibold text-[#141414]">{environment}</span>
           <span className="px-3 py-1 rounded-full bg-[#f3f3f3] text-[11px] font-semibold text-[#141414]">{payload.recordCount} سجل</span>
-          {usingSample && (
+          {hasNoLiveRecords && (
             <span className="px-3 py-1 rounded-full bg-white border border-[#141414] text-[11px] font-semibold text-[#141414]">
-              عينة توضيحية — لا توجد سجلات حية
+              لا توجد سجلات حية مسجلة حالياً
             </span>
           )}
           <label className="mr-auto flex items-center gap-1.5 text-xs font-semibold text-[#141414] cursor-pointer">
@@ -219,12 +204,12 @@ const PreviewModal: React.FC<PreviewModalProps> = ({ agencyId, snapshot, environ
           </button>
           <button
             type="button"
-            disabled={!payload.valid || usingSample}
+            disabled={!payload.valid || hasNoLiveRecords}
             onClick={() => {
               onEnqueue(agencyId, companyId, records);
               onClose();
             }}
-            title={usingSample ? 'لا يمكن إرسال عينة توضيحية' : payload.valid ? 'إضافة إلى طابور الإرسال' : 'صحّح الأخطاء أولاً'}
+            title={hasNoLiveRecords ? 'لا توجد سجلات حية لإضافتها للطابور' : payload.valid ? 'إضافة إلى طابور الإرسال' : 'صحّح الأخطاء أولاً'}
             className="h-10 px-5 rounded-full bg-[#141414] hover:bg-[#262626] disabled:bg-[#adadad] disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" /> إضافة إلى الطابور

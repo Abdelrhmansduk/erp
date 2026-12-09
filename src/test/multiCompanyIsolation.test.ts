@@ -2,6 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { SIDEBAR_MENU } from '../data/sidebarMenu';
 import { NavItem } from '../types';
 import { KAS_DEPARTMENTS, KAS_BRANCHES } from '../components/kas/KasNavigationSidebar';
+import { getToolsForCompany } from '../services/aiToolRegistry';
+import { validateToolCall } from '../services/aiToolExecutor';
+import { classifyTargetSpecialists } from '../services/multiAgentOrchestratorService';
+import { evaluateAiPrivacyGuard, generateEmployeeDailyBriefing } from '../services/localAiService';
+import { dispatchVoiceCommand } from '../services/voiceCommandService';
 
 const isCompanyMatch = (item: NavItem, activeCompanyCode: string): boolean => {
   if (!item.exclusiveToCompany) return true;
@@ -87,5 +92,77 @@ describe('Multi-Company Isolation & KAS Standalone Security', () => {
     expect(deptIds).toContain('audit-security');
 
     expect(KAS_BRANCHES.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('strictly isolates KAS Trading tools, voice commands, Faris/Noura briefings, and AI agents exclusively to KAS', async () => {
+    const safToolIds = getToolsForCompany('SAF').map((t) => t.id);
+    const allToolIds = getToolsForCompany('all').map((t) => t.id);
+    const kasToolIds = getToolsForCompany('KAS').map((t) => t.id);
+
+    // KAS Trading tools NEVER appear outside KAS (neither in SAF/YAQ/TOP/DAR nor in Group 'all')
+    for (const kasTool of ['update_tender_status', 'generate_boq_pricing', 'search_etmad_tenders']) {
+      expect(safToolIds).not.toContain(kasTool);
+      expect(allToolIds).not.toContain(kasTool);
+      expect(kasToolIds).toContain(kasTool);
+      expect(validateToolCall({ id: kasTool, params: { query: 'صيانة' } }, 'SAF', 'u@kas.sa')).toBeNull();
+      expect(validateToolCall({ id: kasTool, params: { query: 'صيانة' } }, 'all', 'u@kas.sa')).toBeNull();
+    }
+
+    // Recruitment/Musaned/Shelter tools NEVER appear inside KAS Trading
+    for (const recTool of [
+      'create_recruitment_contract',
+      'create_rent_contract',
+      'create_candidate_cv',
+      'register_shelter_inmate',
+      'get_external_agency_scorecard',
+    ]) {
+      expect(kasToolIds).not.toContain(recTool);
+      expect(safToolIds).toContain(recTool);
+    }
+
+    // Multi-Agent Orchestrator NEVER selects agent-kas-tenders for 'all' or recruitment companies
+    const groupAllAgents = classifyTargetSpecialists('افحص منافسات اعتماد والسيولة البنكية', 'all');
+    expect(groupAllAgents.specialists).not.toContain('agent-kas-tenders');
+
+    const kasAgents = classifyTargetSpecialists('افحص منافسات اعتماد والسيولة البنكية', 'KAS');
+    expect(kasAgents.specialists).toContain('agent-kas-tenders');
+    expect(kasAgents.specialists).not.toContain('agent-recruitment-musaned');
+
+    // Privacy & Entity Guard blocks KAS Trading queries outside KAS and blocks Musaned/Shelter inside KAS
+    const blockedOutsideKas = evaluateAiPrivacyGuard(
+      'أعطني تفاصيل منافسات كاس ومستودعات كاس',
+      { email: 'a.salif.dev@kas.sa', department_id: 'executive', role: 'مطور النظام' },
+      'dashboard',
+      'SAF'
+    );
+    expect(blockedOutsideKas.allowed).toBe(false);
+
+    const blockedInsideKas = evaluateAiPrivacyGuard(
+      'أعطني عقود مساند ونزيلات الإيواء',
+      { email: 'f.alhassan.trade@kas.sa', department_id: 'tenders', company_id: 'KAS' },
+      'kas-suite',
+      'KAS'
+    );
+    expect(blockedInsideKas.allowed).toBe(false);
+
+    // KAS Daily Briefing shows commercial metrics only (zero Musaned / Shelter mentions)
+    const kasBriefing = generateEmployeeDailyBriefing(
+      { id: 'KAS', name: 'شركة كاس للتجارة والمنافسات' },
+      'faris'
+    );
+    expect(kasBriefing).toContain('كاس للتجارة');
+    expect(kasBriefing).not.toContain('عقد استقدام مساند');
+    expect(kasBriefing).not.toContain('نزيلة بمركز الإيواء');
+
+    // Voice commands block KAS Etimad tenders navigation/tools when active company is SAF
+    let navigated = '';
+    const blockedVoiceNav = await dispatchVoiceCommand(
+      'افتح منافسات كاس',
+      'faris',
+      { onNavigate: (k) => { navigated = k; } },
+      'SAF'
+    );
+    expect(blockedVoiceNav.isCommand).toBe(true);
+    expect(navigated).toBe('');
   });
 });

@@ -1658,7 +1658,7 @@ export const KasExactReplicaWorkbooksSection: React.FC<
         {/* Excel Formula Bar (`fx`) & Active Sheet Actions */}
         <div
           data-no-copy="true"
-          className="bg-[#f3f3f3] border-b border-black px-3 py-2 flex flex-col lg:flex-row lg:items-center justify-between gap-2"
+          className="bg-[#f3f3f3] border-b border-black px-3 py-2 flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-2"
         >
           <div className="flex items-center gap-2 flex-1 min-w-0">
             <span className="px-2.5 py-1 rounded bg-white border border-black font-mono text-xs font-extrabold text-black shrink-0 min-w-[54px] text-center">
@@ -1673,11 +1673,11 @@ export const KasExactReplicaWorkbooksSection: React.FC<
               dir="ltr"
               value={activeFormulaInfo.formulaText}
               aria-label="شريط المعادلات"
-              className="w-full px-3 py-1 rounded bg-white border border-[#bdbdbd] font-mono text-xs text-black outline-none"
+              className="flex-1 min-w-0 w-full px-3 py-1 rounded bg-white border border-[#bdbdbd] font-mono text-xs text-black outline-none"
             />
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
             {selectedBoqRowRange && (
               <button
                 type="button"

@@ -76,9 +76,9 @@ export const ClientsPage: React.FC = () => {
     }
 
     const newRecord = {
-      id: `CLI-2026-${String(242 + clients.length).padStart(4, '0')}`,
+      id: `CLI-${new Date().getFullYear()}-${String(clients.length + 1).padStart(4, '0')}`,
       company_id: activeCompanyId !== 'all' ? activeCompanyId : 'SAF',
-      client_no: `CLI-2026-${String(242 + clients.length).padStart(4, '0')}`,
+      client_no: `CLI-${new Date().getFullYear()}-${String(clients.length + 1).padStart(4, '0')}`,
       name: addForm.name,
       phone: addForm.phone,
       national_id: addForm.national_id,
@@ -243,14 +243,16 @@ export const ClientsPage: React.FC = () => {
         <div className="card-pricing-featured" style={{ padding: '24px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>إجمالي العملاء الموثقين</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            {clients.length > 0 ? clients.length : 241} عميلاً
+            {clients.length} عميلاً
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>مربوط بالدليل المحاسبي</span>
         </div>
 
         <div className="card-pistachio-band" style={{ padding: '24px', borderRadius: '16px' }}>
-          <span style={{ fontSize: '13px', color: '#141414', fontWeight: 550 }}>عملاء العقود السارية</span>
-          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>198 عميلاً</div>
+          <span style={{ fontSize: '13px', color: '#141414', fontWeight: 550 }}>العملاء النشطون المسجلون</span>
+          <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
+            {clients.filter((c: any) => c.status !== 'محظور' && c.status !== 'غير نشط').length} عميلاً
+          </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>استقدام وتأجير</span>
         </div>
 

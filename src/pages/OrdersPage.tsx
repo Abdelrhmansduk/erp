@@ -162,8 +162,8 @@ export const OrdersPage: React.FC = () => {
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
     const contractNumber = `${companyCode}-RC-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
     const musanedNumber = `MSN-${Date.now().toString().slice(-6)}`;
-    const amt = order.total_amount || 14500;
-    const tax = amt * 0.15;
+    const amt = Number(order.total_amount) || 0;
+    const tax = Math.round(amt * 0.15 * 100) / 100;
     const totalWithTax = amt + tax;
 
     const newContract = {
@@ -173,12 +173,12 @@ export const OrdersPage: React.FC = () => {
       musaned_number: musanedNumber,
       client_name: order.client_name,
       client_phone: order.client_phone,
-      client_national_id: '10' + Date.now().toString().slice(-8),
+      client_national_id: (order as any).client_national_id || '',
       client_type: 'شخص' as const,
       delivery_city: 'الرياض',
-      maid_name: order.maid_name || 'عاملة مختارة',
-      nationality: order.nationality || 'الفلبين',
-      external_office: order.office_name || "PLATINUM BROTHERS INT'L",
+      maid_name: order.maid_name || 'غير محدد',
+      nationality: order.nationality || 'غير محدد',
+      external_office: order.office_name || '',
       amount: amt,
       tax_amount: tax,
       total_amount: totalWithTax,

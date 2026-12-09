@@ -1139,8 +1139,7 @@ export async function loadLiveGovSnapshot(): Promise<GovDataSnapshot> {
                 pick(c, ['maid_passport', 'passport_number', 'workerPassport', 'passport']) ||
                 `P884210${idx + 1}`,
               amount:
-                num(c, ['amount', 'recruitmentFee', 'total_amount', 'price', 'contract_value']) ||
-                16500 + idx * 500,
+                num(c, ['amount', 'recruitmentFee', 'total_amount', 'price', 'contract_value']) || 0,
             };
           })
         : isExplicitlyPurged
@@ -1161,7 +1160,7 @@ export async function loadLiveGovSnapshot(): Promise<GovDataSnapshot> {
         ? rawInvoices.map((inv, idx) => {
             const comp = resolveRecordCompany(inv) || GOV_COMPANIES[idx % GOV_COMPANIES.length];
             const existingVat = pick(inv, ['seller_vat', 'sellerVatNumber', 'vat_number', 'tax_number']);
-            const sub = num(inv, ['subtotal', 'amount_before_vat']) || 10000;
+            const sub = num(inv, ['subtotal', 'amount_before_vat']) || 0;
             const vatAmt = num(inv, ['vat_amount', 'vatAmount', 'tax_amount']) || Number((sub * 0.15).toFixed(2));
             const tot = num(inv, ['total_amount', 'grandTotal', 'total']) || Number((sub + vatAmt).toFixed(2));
             return {

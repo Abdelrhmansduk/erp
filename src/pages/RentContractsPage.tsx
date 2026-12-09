@@ -131,7 +131,7 @@ export const RentContractsPage: React.FC = () => {
   const [maidName, setMaidName] = useState('');
   const [nationality, setNationality] = useState('إندونيسيا');
   const [durationMonths, setDurationMonths] = useState('1');
-  const [monthlyCost, setMonthlyCost] = useState('3000');
+  const [monthlyCost, setMonthlyCost] = useState('0');
   const [branch, setBranch] = useState('فرع الرياض الرئيسي');
 
   // Sub-modules state with realErpDataStore persistence
@@ -185,7 +185,7 @@ export const RentContractsPage: React.FC = () => {
     lic: '',
     lic_status: 'سارية',
     car: 'غير معين (متاح للتأجير)',
-    salary: '2200',
+    salary: '0',
   });
 
   const [maidForm, setMaidForm] = useState({
@@ -193,7 +193,7 @@ export const RentContractsPage: React.FC = () => {
     nat: 'إندونيسيا',
     pass: '',
     skill: 'عاملة منزلية شاملة وطبخ',
-    price: '3200',
+    price: '0',
   });
 
   const [packageForm, setPackageForm] = useState({
@@ -201,7 +201,7 @@ export const RentContractsPage: React.FC = () => {
     nationality: 'إندونيسيا',
     rent_type: 'شهري',
     duration: 'شهر واحد',
-    price_before_tax: '3000',
+    price_before_tax: '0',
     days_count: '30',
   });
 
@@ -224,7 +224,7 @@ export const RentContractsPage: React.FC = () => {
       lic_status: driverForm.lic_status,
       car: driverForm.car,
       client: 'غير معين (متاح للتأجير)',
-      salary: parseFloat(driverForm.salary) || 2200,
+      salary: parseFloat(driverForm.salary) || 0,
       status: 'متاح للتعاقد',
     };
 
@@ -237,7 +237,7 @@ export const RentContractsPage: React.FC = () => {
       lic: '',
       lic_status: 'سارية',
       car: 'غير معين (متاح للتأجير)',
-      salary: '2200',
+      salary: '0',
     });
 
     addNotification({
@@ -283,7 +283,7 @@ export const RentContractsPage: React.FC = () => {
       skill: maidForm.skill,
       client: 'متاح للتعاقد الفوري',
       end: '-',
-      price: parseFloat(maidForm.price) || 3000,
+      price: parseFloat(maidForm.price) || 0,
       status: 'متاح للتأجير',
     };
 
@@ -295,7 +295,7 @@ export const RentContractsPage: React.FC = () => {
       nat: 'إندونيسيا',
       pass: '',
       skill: 'عاملة منزلية شاملة وطبخ',
-      price: '3200',
+      price: '',
     });
 
     addNotification({
@@ -334,8 +334,8 @@ export const RentContractsPage: React.FC = () => {
     e.preventDefault();
     if (!packageForm.title) return;
 
-    const base = parseFloat(packageForm.price_before_tax) || 3000;
-    const pTax = base * 0.15;
+    const base = parseFloat(packageForm.price_before_tax) || 0;
+    const pTax = Math.round(base * 0.15 * 100) / 100;
     const pTotal = base + pTax;
 
     const newPkg: RentPackage = {
@@ -360,7 +360,7 @@ export const RentContractsPage: React.FC = () => {
       nationality: 'إندونيسيا',
       rent_type: 'شهري',
       duration: 'شهر واحد',
-      price_before_tax: '3000',
+      price_before_tax: '0',
       days_count: '30',
     });
 
@@ -394,9 +394,10 @@ export const RentContractsPage: React.FC = () => {
   };
 
   const months = parseInt(durationMonths) || 1;
-  const monthly = parseFloat(monthlyCost) || 3000;
-  const tax = monthly * months * 0.15;
-  const totalAmount = monthly * months + tax;
+  const monthly = parseFloat(monthlyCost) || 0;
+  const baseRentTotal = Math.round(monthly * months * 100) / 100;
+  const tax = Math.round(baseRentTotal * 0.15 * 100) / 100;
+  const totalAmount = Math.round((baseRentTotal + tax) * 100) / 100;
 
   const handleCreateContract = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -404,6 +405,37 @@ export const RentContractsPage: React.FC = () => {
 
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
     const contractNumber = `${companyCode}-RENT-${new Date().getFullYear()}-${String(rentContracts.length + 1).padStart(4, '0')}`;
+    const startDate = new Date().toISOString().slice(0, 10);
+
+    // 1. Single authoritative GL post via journalEngine (checks fiscal period lock & eliminates 2x double-posting)
+    let postedEntryNumber = '';
+    if (baseRentTotal > 0) {
+      const glRes = journalEngine.autoPostOperationalTransaction({
+        companyId: companyCode as any,
+        transactionType: 'RENT_CONTRACT',
+        referenceNumber: contractNumber,
+        partyName: clientName,
+        description: `إثبات إيراد عقد تأجير وتشغيل عمالة #${contractNumber} - العميل (${clientName})`,
+        amount: baseRentTotal,
+        taxAmount: tax,
+        amountIncludesVat: false,
+        vatRate: 0.15,
+        paymentChannel: 'BANK',
+        branchName: branch || 'فرع الرياض الرئيسي',
+        costCenterCode: 'CC-RENT-01',
+        createdBy: 'النظام المحاسبي الآلي',
+        entryDate: startDate,
+      });
+      if (glRes.error || !glRes.entry) {
+        addNotification({
+          title: 'رفض ترحيل القيد المحاسبي لعقد التأجير',
+          message: glRes.error || 'تعذر ترحيل قيد الإيراد والضريبة لعقد التأجير.',
+          type: 'error',
+        });
+        return;
+      }
+      postedEntryNumber = glRes.entry.entryNumber;
+    }
 
     const newRecord = {
       id: contractNumber,
@@ -414,7 +446,7 @@ export const RentContractsPage: React.FC = () => {
       client_national_id: clientNationalId,
       maid_name: maidName,
       nationality,
-      start_date: new Date().toISOString().slice(0, 10),
+      start_date: startDate,
       end_date: new Date(Date.now() + months * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
       duration_months: months,
       monthly_cost: monthly,
@@ -423,29 +455,16 @@ export const RentContractsPage: React.FC = () => {
       status: 'نشط' as const,
       payment_status: 'تم الدفع' as const,
       branch,
+      _autoJournalPosted: true,
     };
 
     await createItem.mutateAsync(newRecord);
 
-    // Synchronize rent contract revenue & 15% VAT with COA + IFRS Trial Balance
-    const baseRentAmount = Math.max(0, Number(totalAmount) - Number(tax));
-    journalEngine.autoPostOperationalTransaction({
-      companyId: companyCode as any,
-      transactionType: 'RENT_CONTRACT',
-      referenceNumber: contractNumber,
-      description: `إثبات إيراد عقد تأجير وتشغيل عمالة #${contractNumber} - العميل (${clientName})`,
-      amount: baseRentAmount > 0 ? baseRentAmount : Number(monthly) * Number(months),
-      amountIncludesVat: false,
-      vatRate: 0.15,
-      paymentChannel: 'BANK',
-      branchName: branch || 'فرع الرياض الرئيسي',
-      costCenterCode: 'CC-RENT-01',
-      createdBy: 'النظام المحاسبي الآلي',
-    });
-
     addNotification({
       title: 'إضافة عقد تأجير وترحيل القيد المحاسبي',
-      message: `تم إنشاء عقد التأجير #${contractNumber} للعميل (${clientName}) وترحيل قيد الإيراد والضريبة آلياً.`,
+      message: `تم إنشاء عقد التأجير #${contractNumber} للعميل (${clientName})${
+        postedEntryNumber ? ` وترحيل قيد الإيراد والضريبة #${postedEntryNumber}` : ''
+      } آلياً.`,
       type: 'success',
     });
     setShowAddModal(false);
@@ -558,7 +577,7 @@ export const RentContractsPage: React.FC = () => {
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>إجمالي عقود التأجير</span>
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            {rentContracts.length || 13} عقد
+            {rentContracts.length} عقد
           </div>
           <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>شهري وسنوي وخدمة معروف</span>
         </div>
@@ -567,7 +586,7 @@ export const RentContractsPage: React.FC = () => {
         <div className="card-pistachio-band" style={{ padding: '24px', borderRadius: '16px' }}>
           <span style={{ fontSize: '13px', color: '#141414', fontWeight: 550 }}>العقود النشطة ومسيرات الخدمة</span>
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            {rentContracts.filter(c => c.status === 'نشط').length || 4} نشط
+            {rentContracts.filter(c => String(c.status || '').includes('نشط')).length} نشط
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>عمالة منزلية وسائقين</span>
         </div>
@@ -576,7 +595,7 @@ export const RentContractsPage: React.FC = () => {
         <div className="card-pricing-featured" style={{ padding: '24px', borderRadius: '16px', background: '#141414', color: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#adadad', fontWeight: 550 }}>إجمالي المبيعات الشهرية المحققة</span>
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#ffffff', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            {((rentContracts.reduce((sum, c) => sum + (c.total_amount || 0), 0) || 128500) / 1000).toFixed(1)}k ⃁
+            {(rentContracts.reduce((sum, c) => sum + (Number(c.total_amount ?? 0) || 0), 0) / 1000).toFixed(1)}k ⃁
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>سداد آلي شامل الضريبة 15%</span>
         </div>
@@ -585,10 +604,19 @@ export const RentContractsPage: React.FC = () => {
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>نسبة الجاهزية والتسليم</span>
           <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            100%
+            {rentContracts.length > 0
+              ? `${Math.round((rentContracts.filter(c => String(c.status || '').includes('نشط') || c.status === 'تم التسليم' || c.status === 'مكتمل').length / rentContracts.length) * 100)}%`
+              : '0%'}
           </div>
           <div className="w-full h-1.5 bg-[#f3f3f3] rounded-full overflow-hidden mt-2">
-            <div className="w-full h-full bg-[#141414] rounded-full" />
+            <div
+              className="h-full bg-[#141414] rounded-full transition-all"
+              style={{
+                width: rentContracts.length > 0
+                  ? `${Math.round((rentContracts.filter(c => String(c.status || '').includes('نشط') || c.status === 'تم التسليم' || c.status === 'مكتمل').length / rentContracts.length) * 100)}%`
+                  : '0%',
+              }}
+            />
           </div>
           <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>تغطية تأمينية وبدائل فورية</span>
         </div>
@@ -597,17 +625,17 @@ export const RentContractsPage: React.FC = () => {
       {/* Sub Tabs Navigation */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-[#e0e0e0] pb-3">
         {[
-          { id: 'all', label: `جميع عقود التأجير (${rentContracts.length || 13})` },
-          { id: 'active', label: 'عقود نشطة (2)' },
-          { id: 'orders', label: 'طلبات وحجوزات الإيجار (3) ' },
-          { id: 'drivers', label: 'سائقين خاصين بنظام التأجير (4) ' },
-          { id: 'domestic', label: 'عاملات منزليات بنظام التأجير (6) ' },
-          { id: 'packages', label: `باقات التأجير (${MOCK_PACKAGES.length || 2})` },
-          { id: 'terms', label: 'بنود وشروط عقد الإيجار ' },
-          { id: 'sent', label: 'عقود مرسلة (1)' },
-          { id: 'locked', label: 'عقود موصدة (2)' },
-          { id: 'delivered', label: 'تم التسليم (0)' },
-          { id: 'completed', label: 'عقود مكتملة (7)' },
+          { id: 'all', label: `جميع عقود التأجير (${rentContracts.length})` },
+          { id: 'active', label: `عقود نشطة (${rentContracts.filter(c => String(c.status || '').includes('نشط')).length})` },
+          { id: 'orders', label: `طلبات وحجوزات الإيجار (${rentalOrders.length})` },
+          { id: 'drivers', label: `سائقين خاصين بنظام التأجير (${rentalDrivers.length})` },
+          { id: 'domestic', label: `عاملات منزليات بنظام التأجير (${rentalMaids.length})` },
+          { id: 'packages', label: `باقات التأجير (${rentPackages.length})` },
+          { id: 'terms', label: 'بنود وشروط عقد الإيجار' },
+          { id: 'sent', label: `عقود مرسلة (${rentContracts.filter(c => c.status === 'مرسل').length})` },
+          { id: 'locked', label: `عقود موصدة (${rentContracts.filter(c => c.status === 'موصد').length})` },
+          { id: 'delivered', label: `تم التسليم (${rentContracts.filter(c => c.status === 'تم التسليم').length})` },
+          { id: 'completed', label: `عقود مكتملة (${rentContracts.filter(c => c.status === 'مكتمل').length})` },
         ].map((tab) => {
           const isActive = activeTab === tab.id;
           return (
@@ -642,7 +670,7 @@ export const RentContractsPage: React.FC = () => {
             <h2 className="display-sm" style={{ fontSize: '18px', fontWeight: 330, color: '#141414', margin: 0 }}>
               طلبات وحجوزات عقود الإيجار الواردة
             </h2>
-            <span className="pill-tag-mint" style={{ fontSize: '11px' }}>3 طلبات جديدة</span>
+            <span className="pill-tag-mint" style={{ fontSize: '11px' }}>{rentalOrders.filter(o => o.status !== 'تم التحويل لعقد نشط').length} طلبات جديدة</span>
           </div>
 
           <div className="overflow-x-auto">
@@ -675,38 +703,72 @@ export const RentContractsPage: React.FC = () => {
                       <button
                         disabled={ord.status === 'تم التحويل لعقد نشط'}
                         onClick={async () => {
+                          const targetComp = activeCompanyId !== 'all' ? activeCompanyId : 'YAQ';
+                          const convMonths = parseInt(ord.dur) || 1;
+                          const monthlyRate = Number((ord as any).monthly_rate || ord.deposit || 0);
+                          const totalBeforeTax = Math.round(convMonths * monthlyRate * 100) / 100;
+                          const convTax = Math.round(totalBeforeTax * 0.15 * 100) / 100;
+                          const convTotal = Math.round((totalBeforeTax + convTax) * 100) / 100;
+                          const convContractNo = `${targetComp}-RENT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+                          const convStartDate = ord.date || new Date().toISOString().slice(0, 10);
+
+                          if (totalBeforeTax > 0) {
+                            const glRes = journalEngine.autoPostOperationalTransaction({
+                              companyId: targetComp as any,
+                              transactionType: 'RENT_CONTRACT',
+                              referenceNumber: convContractNo,
+                              partyName: ord.client,
+                              description: `إثبات عقد تأجير تشغيلي محول من حجز #${ord.id} — العميل (${ord.client})`,
+                              amount: totalBeforeTax,
+                              taxAmount: convTax,
+                              amountIncludesVat: false,
+                              vatRate: 0.15,
+                              paymentChannel: 'BANK',
+                              branchName: 'فرع الرياض الرئيسي',
+                              costCenterCode: 'CC-RENT-01',
+                              createdBy: 'النظام المحاسبي الآلي',
+                              entryDate: convStartDate,
+                            });
+                            if (glRes.error || !glRes.entry) {
+                              addNotification({
+                                title: 'رفض ترحيل قيد عقد الإيجار',
+                                message: glRes.error || 'تعذر ترحيل القيد المحاسبي لتحويل الحجز.',
+                                type: 'error',
+                              });
+                              return;
+                            }
+                          }
+
+                          await createItem.mutateAsync({
+                            id: convContractNo,
+                            company_id: targetComp,
+                            contract_number: convContractNo,
+                            contract_no: convContractNo,
+                            client_name: ord.client,
+                            client_phone: (ord as any).client_phone || '',
+                            client_national_id: (ord as any).client_national_id || '',
+                            maid_name: `كوادر (${ord.job})`,
+                            nationality: ord.nat,
+                            duration_months: convMonths,
+                            monthly_cost: monthlyRate,
+                            tax_amount: convTax,
+                            total_amount: convTotal,
+                            status: 'نشط' as const,
+                            payment_status: 'تم الدفع' as const,
+                            start_date: convStartDate,
+                            end_date: new Date(Date.now() + convMonths * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+                            branch: 'فرع الرياض الرئيسي',
+                            created_at: new Date().toISOString(),
+                            _autoJournalPosted: true,
+                          });
                           setRentalOrders(prev =>
                             prev.map(item =>
                               item.id === ord.id ? { ...item, status: 'تم التحويل لعقد نشط' } : item
                             )
                           );
-                          const months = parseInt(ord.dur) || 3;
-                          const monthlyRate = 3000;
-                          const totalBeforeTax = months * monthlyRate;
-                          const tax = Math.round(totalBeforeTax * 0.15);
-                          await createItem.mutateAsync({
-                            id: `RNT-${Date.now().toString().slice(-4)}`,
-                            company_id: activeCompanyId !== 'all' ? activeCompanyId : 'YAQ',
-                            contract_no: `RC-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-                            client_name: ord.client,
-                            client_phone: '0550001122',
-                            client_national_id: '1044556677',
-                            maid_name: `كوادر (${ord.job})`,
-                            nationality: ord.nat,
-                            duration_months: months,
-                            monthly_cost: monthlyRate,
-                            total_before_tax: totalBeforeTax,
-                            vat_amount: tax,
-                            total_with_tax: totalBeforeTax + tax,
-                            status: 'نشط - قيد التشغيل',
-                            start_date: ord.date,
-                            end_date: '2026-12-01',
-                            branch: 'فرع الرياض الرئيسي',
-                            created_at: new Date().toISOString(),
-                          });
                           addNotification({
                             title: 'تحويل الحجز لعقد إيجار رسمي',
-                            message: `تم تحويل الطلب #${ord.id} للعميل (${ord.client}) إلى عقد إيجار نشط وإدراجه في سجل العقود.`,
+                            message: `تم تحويل الطلب #${ord.id} للعميل (${ord.client}) إلى عقد إيجار نشط #${convContractNo} وإدراجه في سجل العقود.`,
                             type: 'success',
                           });
                         }}

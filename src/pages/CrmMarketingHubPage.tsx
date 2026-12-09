@@ -39,8 +39,11 @@ import { realErpDataStore } from '../services/realErpDataStore';
 import { ExportDropdown } from '../components/common/ExportDropdown';
 import { ExportPreviewModal } from '../components/common/ExportPreviewModal';
 import { CrmMarketingKpiDetailsModal, type CrmKpiDetailKind } from '../components/crm/CrmMarketingKpiDetailsModal';
+import { Client360DrawerModal } from '../components/crm/Client360DrawerModal';
+import { SmartMusanedContractExtractorModal } from '../components/musaned/SmartMusanedContractExtractorModal';
 import { CrmAiMarketingStudioTab } from '../components/crm/CrmAiMarketingStudioTab';
 import { CrmGroupWebsitesHubTab } from '../components/crm/CrmGroupWebsitesHubTab';
+import { CrmAiVoiceCenterTab } from '../components/crm/CrmAiVoiceCenterTab';
 import { DEFAULT_GROUP_WEBSITES, type CrmGroupWebsite } from '../services/crmGroupSitesService';
 import { BusinessIllustration } from '../components/common/BusinessIllustration';
 import { formatSaudiRiyal } from '../utils/saudiRiyal';
@@ -76,15 +79,27 @@ import {
   calculateReferralEconomics,
   validateReferralAntiFraud,
   preparePdplCompliantBroadcast,
+  convertWonLeadToClientAndContract,
+  qualifyLeadWithCvOrWaitlist,
+  dispatchPdplLeadWhatsAppAction,
 } from '../services/crmMarketingEngine';
 
-type HubTabId = 'overview' | 'campaigns' | 'pipeline' | 'studio' | 'referrals' | 'ai-studio' | 'group-sites';
+type HubTabId =
+  | 'overview'
+  | 'campaigns'
+  | 'pipeline'
+  | 'studio'
+  | 'referrals'
+  | 'ai-studio'
+  | 'group-sites'
+  | 'voice-center';
 
 function resolveInitialHubTab(storeTab: string): HubTabId {
   if (storeTab === 'marketing-campaigns') return 'campaigns';
   if (storeTab === 'crm-leads-pipeline') return 'pipeline';
   if (storeTab === 'marketing-studio') return 'studio';
   if (storeTab === 'crm-promos-referrals') return 'referrals';
+  if (storeTab === 'crm-ai-voice-center') return 'voice-center';
   return 'overview';
 }
 
@@ -92,7 +107,7 @@ export const CrmMarketingHubPage: React.FC = () => {
   useModalEscape();
   const { activeCompanyId } = useCompany();
   const storeActiveTab = useAppStore((s) => s.activeTab);
-  const { addNotification } = useAppStore();
+  const { addNotification, setActiveTab: setGlobalAppTab } = useAppStore();
   const currentUser = authService.getCurrentUser();
 
   const [activeTab, setActiveTab] = useState<HubTabId>(() => resolveInitialHubTab(storeActiveTab));
@@ -102,6 +117,8 @@ export const CrmMarketingHubPage: React.FC = () => {
   const [promoReferrals, setPromoReferrals] = useState<CrmPromoReferral[]>(DEFAULT_PROMO_REFERRALS);
   const [groupSites, setGroupSites] = useState<CrmGroupWebsite[]>(DEFAULT_GROUP_WEBSITES);
   const [kpiDetail, setKpiDetail] = useState<CrmKpiDetailKind | null>(null);
+  const [selected360Client, setSelected360Client] = useState<Record<string, unknown> | null>(null);
+  const [showContractExtractorModal, setShowContractExtractorModal] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
 
@@ -390,13 +407,13 @@ export const CrmMarketingHubPage: React.FC = () => {
       0
     );
     return calculateReferralEconomics({
-      customerLtvSar: 17500,
-      grossMarginPct: 24,
-      targetCacSar: campaignPortfolio.blendedCpaSar || 480,
-      invitationsSent: totalInv || 10,
-      conversionsCount: totalConv || 2,
-      rewardsPaidSar: totalRewards || 700,
-      referredRevenueSar: (totalConv || 2) * 16500,
+      customerLtvSar: 0,
+      grossMarginPct: 0,
+      targetCacSar: campaignPortfolio.blendedCpaSar || 0,
+      invitationsSent: totalInv,
+      conversionsCount: totalConv,
+      rewardsPaidSar: totalRewards,
+      referredRevenueSar: 0,
     });
   }, [scopedPromos, campaignPortfolio.blendedCpaSar]);
 
@@ -422,9 +439,9 @@ export const CrmMarketingHubPage: React.FC = () => {
       objective: 'conversions',
       service_type: campaignForm.service_type,
       budget_bucket: campaignForm.budget_bucket,
-      budget_sar: Number(campaignForm.budget_sar) || 5000,
+      budget_sar: Number(campaignForm.budget_sar) || 0,
       spent_sar: 0,
-      target_cpa_sar: Number(campaignForm.target_cpa_sar) || 500,
+      target_cpa_sar: Number(campaignForm.target_cpa_sar) || 0,
       impressions: 0,
       clicks: 0,
       leads_count: 0,
@@ -531,6 +548,24 @@ export const CrmMarketingHubPage: React.FC = () => {
     if (!leadForm.full_name.trim() || !leadForm.phone.trim()) return;
 
     const assigned = resolveAutoAssignedSalesRep(leadForm.company_id, leads.length);
+    const cleanDigits = leadForm.phone.replace(/\D/g, '').slice(-9);
+    const duplicateLead = leads.find(
+      (l) =>
+        l.company_id === assigned.resolvedCompanyId &&
+        l.stage !== 'won' &&
+        l.stage !== 'lost' &&
+        cleanDigits.length === 9 &&
+        l.phone.replace(/\D/g, '').slice(-9) === cleanDigits
+    );
+    if (duplicateLead) {
+      addNotification({
+        title: 'منع تكرار الفرصة البيعية النشطة',
+        message: `هذا الرقم مسجل بالفعل كفرصة نشطة باسم (${duplicateLead.full_name}) لدى (${duplicateLead.assigned_to_name}).`,
+        type: 'warning',
+      });
+      return;
+    }
+
     const matchedCamp = campaigns.find(
       (c) => c.company_id === assigned.resolvedCompanyId && c.platform === leadForm.source_platform
     );
@@ -550,7 +585,7 @@ export const CrmMarketingHubPage: React.FC = () => {
       utm_campaign: matchedCamp?.utm_campaign,
       stage: 'new',
       probability_pct: 10,
-      estimated_value_sar: Number(leadForm.estimated_value_sar) || 16500,
+      estimated_value_sar: Number(leadForm.estimated_value_sar) || 0,
       assigned_to_email: assigned.email,
       assigned_to_name: assigned.nameAr,
       captured_by_email: currentUser?.email || 'm.alkhader.marketing@kas.sa',
@@ -566,6 +601,17 @@ export const CrmMarketingHubPage: React.FC = () => {
     const next = [newLead, ...leads];
     setLeads(next);
     await persistCrmTable('crm_leads', next, [newLead]);
+
+    if (matchedCamp) {
+      const updatedCamp: CrmAdCampaign = {
+        ...matchedCamp,
+        leads_count: Number(matchedCamp.leads_count || 0) + 1,
+      };
+      const nextCamps = campaigns.map((c) => (c.id === matchedCamp.id ? updatedCamp : c));
+      setCampaigns(nextCamps);
+      await persistCrmTable('crm_marketing_campaigns', nextCamps, [updatedCamp]);
+    }
+
     setShowLeadModal(false);
     setLeadForm({ ...leadForm, full_name: '', phone: '', notes: '' });
 
@@ -579,6 +625,32 @@ export const CrmMarketingHubPage: React.FC = () => {
   const handleAdvanceLeadStage = async (lead: CrmLead, nextStage: LeadStage, lostReason?: string) => {
     const meta = LEAD_STAGE_META[nextStage];
     const nowIso = new Date().toISOString();
+
+    if (nextStage === 'won') {
+      const conversion = await convertWonLeadToClientAndContract({
+        lead,
+        actorName: currentUser?.full_name || 'معاذ عبدالكريم علي الخضر',
+        actorEmail: currentUser?.email || 'm.alkhader.marketing@kas.sa',
+      });
+
+      pushUndo();
+      const nextLeads = leads.map((l) => (l.id === lead.id ? conversion.updatedLead : l));
+      setLeads(nextLeads);
+      await persistCrmTable('crm_leads', nextLeads, [conversion.updatedLead]);
+
+      if (conversion.updatedCampaignId) {
+        await reloadData();
+      }
+
+      const cvNote = conversion.reservedCvCode ? ` وحجز السيرة #${conversion.reservedCvCode}` : '';
+      addNotification({
+        title: 'تحويل الفرصة الفائزة إلى عميل وعقد رسمي',
+        message: `تم قيد العميل (${lead.full_name}) وإصدار مسودة العقد #${conversion.contractNumber}${cvNote} وتحديث إيراد الحملة.`,
+        type: 'success',
+      });
+      return;
+    }
+
     const updatedLead: CrmLead = {
       ...lead,
       stage: nextStage,
@@ -586,29 +658,8 @@ export const CrmMarketingHubPage: React.FC = () => {
       first_response_at: lead.first_response_at || nowIso,
       last_activity_at: nowIso,
       lost_reason: nextStage === 'lost' ? lostReason || LOST_REASONS_CATALOG[0] : undefined,
-      retargeting_bucket: nextStage === 'won' ? 'converted_excluded' : lead.retargeting_bucket,
+      retargeting_bucket: lead.retargeting_bucket,
     };
-
-    // If Won, automatically create a linked Client record in `clients` with accounting code 11020x
-    if (nextStage === 'won' && !lead.converted_client_id) {
-      const clientCode = `CLI-MKT-${Date.now().toString().slice(-4)}`;
-      updatedLead.converted_client_id = clientCode;
-      await realErpDataStore.addRecord('clients', {
-        id: clientCode,
-        company_id: lead.company_id,
-        client_no: clientCode,
-        name: lead.full_name,
-        phone: lead.phone,
-        national_id: '',
-        account_code: `1102${Math.floor(10 + Math.random() * 89)}`,
-        client_activity: `عميل متعاقد (${lead.service_interest}) — مصدر: ${lead.source_platform}`,
-        last_activity: 'تحويل تلقائي من خط أنابيب التسويق والمبيعات',
-        added_by: currentUser?.full_name || 'معاذ عبدالكريم علي الخضر',
-        branch: `فرع ${lead.city}`,
-        type: lead.client_type,
-        status: 'نشط',
-      });
-    }
 
     pushUndo();
     const nextLeads = leads.map((l) => (l.id === lead.id ? updatedLead : l));
@@ -616,10 +667,94 @@ export const CrmMarketingHubPage: React.FC = () => {
     await persistCrmTable('crm_leads', nextLeads, [updatedLead]);
 
     addNotification({
-      title: nextStage === 'won' ? 'إغلاق العقد بنجاح وفتح حساب عميل' : 'تحديث مرحلة الفرصة البيعية',
+      title: 'تحديث مرحلة الفرصة البيعية',
       message: `انتقلت الفرصة (${lead.full_name}) إلى مرحلة (${meta.labelAr} — ${meta.probabilityPct}%).`,
       type: nextStage === 'lost' ? 'warning' : 'success',
     });
+  };
+
+  const handleQualifyLeadCvOrWaitlist = async (lead: CrmLead) => {
+    const res = await qualifyLeadWithCvOrWaitlist({ lead });
+    pushUndo();
+    const nextLeads = leads.map((l) => (l.id === lead.id ? res.updatedLead : l));
+    setLeads(nextLeads);
+    await persistCrmTable('crm_leads', nextLeads, [res.updatedLead]);
+
+    // Sync compliant CV / waitlist message to WhatsApp Inbox when permitted
+    await dispatchPdplLeadWhatsAppAction({
+      lead: res.updatedLead,
+      messageText: res.pdplSafeMessage,
+      isPromotional: res.outcome === 'matched',
+    });
+
+    addNotification({
+      title:
+        res.outcome === 'matched'
+          ? 'تأهيل الفرصة ومطابقة سيرة ذاتية محمية PDPL'
+          : 'إدراج العميل في قائمة الانتظار الذكية للسير',
+      message: res.pdplSafeMessage,
+      type: res.outcome === 'matched' ? 'success' : 'info',
+    });
+  };
+
+  const handleDispatchPdplWhatsApp = async (lead: CrmLead) => {
+    const template = `مرحباً {{customer_name}}، معكم ${lead.assigned_to_name} من مجموعة خالد السليم بخصوص طلبكم (${lead.service_interest}). يسعدنا خدمتكم وتزويدكم بالخيارات المعتمدة.`;
+    const res = await dispatchPdplLeadWhatsAppAction({
+      lead,
+      messageText: template,
+      isPromotional: true,
+    });
+
+    if (!res.sent) {
+      addNotification({
+        title: 'حجب الإرسال الترويجي وفق نظام PDPL',
+        message: res.reasonAr,
+        type: 'warning',
+      });
+      return;
+    }
+
+    pushUndo();
+    const nextLeads = leads.map((l) => (l.id === lead.id ? res.updatedLead : l));
+    setLeads(nextLeads);
+    await persistCrmTable('crm_leads', nextLeads, [res.updatedLead]);
+
+    addNotification({
+      title: 'توثيق تواصل واتساب وإيقاف مؤقت SLA',
+      message: res.reasonAr,
+      type: 'success',
+    });
+  };
+
+  const handleOpenLeadClient360 = async (lead: CrmLead) => {
+    const allClients = await realErpDataStore.getRecords<{ id: string | number } & Record<string, unknown>>('clients', []);
+    const cleanDigits = lead.phone.replace(/\D/g, '').slice(-9);
+    const matched =
+      allClients.find((c) => lead.converted_client_id && String(c.id) === lead.converted_client_id) ||
+      allClients.find(
+        (c) =>
+          cleanDigits.length === 9 &&
+          String(c.phone || '').replace(/\D/g, '').slice(-9) === cleanDigits
+      ) || {
+        id: lead.converted_client_id || lead.id,
+        company_id: lead.company_id,
+        name: lead.full_name,
+        phone: lead.phone,
+        branch: `فرع ${lead.city || 'الرياض'}`,
+        type: lead.client_type,
+        status: 'نشط',
+      };
+    setSelected360Client(matched);
+  };
+
+  const handleJumpToConvertedContract = (lead: CrmLead) => {
+    if (lead.converted_contract_type === 'rental') {
+      setGlobalAppTab('rent-contracts', 'عقود التأجير');
+    } else if (lead.converted_contract_type === 'kas_order') {
+      setGlobalAppTab('orders', 'الطلبات التجارية');
+    } else {
+      setGlobalAppTab('recruitment-contracts', 'عقود الاستقدام');
+    }
   };
 
   const handleCreateStudioTask = async (e: React.FormEvent) => {
@@ -775,9 +910,9 @@ export const CrmMarketingHubPage: React.FC = () => {
       referrer_name: promoForm.referrer_name || undefined,
       referrer_phone: promoForm.referrer_phone || undefined,
       discount_type: 'fixed_sar',
-      client_discount_value: Number(promoForm.client_discount_value) || 300,
+      client_discount_value: Number(promoForm.client_discount_value) || 0,
       referrer_reward_sar:
-        promoForm.program_kind === 'promo_coupon' ? 0 : Number(promoForm.referrer_reward_sar) || 300,
+        promoForm.program_kind === 'promo_coupon' ? 0 : Number(promoForm.referrer_reward_sar) || 0,
       applicable_service: promoForm.applicable_service,
       invitations_sent: 0,
       conversions_count: 0,
@@ -973,47 +1108,25 @@ export const CrmMarketingHubPage: React.FC = () => {
 
   return (
     <div className="space-y-6" dir="rtl">
-      {/* Cinematic Ink Header */}
-      <div
-        className="card-feature-cinematic"
-        style={{
-          background: '#141414',
-          borderRadius: '24px',
-          padding: '28px',
-          color: '#ffffff',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '16px',
-        }}
-      >
-        <div className="flex items-center gap-4">
-          <div className="hidden sm:block">
+      {/* Mobbin Clean Executive Header */}
+      <div className="p-5 sm:p-7 rounded-[24px] bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] flex items-center justify-between flex-wrap gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="hidden sm:block shrink-0">
             <BusinessIllustration type="crm-customer" size="sm" showBackground={false} />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap mb-1.5">
-              <span className="px-3 py-0.5 rounded-full text-[11px] font-bold bg-white text-[#141414]">
+              <span className="px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#ffffff] border border-[#e0e0e0] text-[#141414]">
                 CRM, PAID ADS & CREATIVE COMMAND
               </span>
               <span className="px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#0066ff] text-white">
                 مؤشر جودة القياس: {signalReadiness.score}/100 ({signalReadiness.verdict})
               </span>
             </div>
-            <h1
-              className="display-sm"
-              style={{
-                fontSize: '24px',
-                fontWeight: 650,
-                color: '#ffffff',
-                margin: 0,
-                letterSpacing: '0',
-              }}
-            >
+            <h1 className="text-lg sm:text-2xl font-bold text-[#141414] m-0 leading-snug">
               منظومة إدارة العملاء والتسويق والإعلانات الموحدة.
             </h1>
-            <p className="text-xs text-[#adadad] mt-1 mb-0">
+            <p className="text-xs text-[#707070] mt-1 mb-0 leading-relaxed">
               بوابة أ. معاذ عبدالكريم الخضر وفريق التسويق — إدارة حملات سناب شات وتيك توك وجوجل، خط أنابيب المبيعات المرجّح، واستوديو المحتوى المتوافق مع نظام PDPL السعودي
             </p>
           </div>
@@ -1023,28 +1136,37 @@ export const CrmMarketingHubPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowCampaignModal(true)}
-            className="px-4 py-2 rounded-full bg-white text-[#141414] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#f3f3f3] transition-colors"
+            className="px-4 py-2 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#262626] transition-colors cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             <span>حملة إعلانية جديدة</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowLeadModal(true)}
-            className="px-4 py-2 rounded-full border border-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white/10 transition-colors"
+            className="px-4 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] transition-colors cursor-pointer"
           >
-            <Users className="w-4 h-4" />
+            <Users className="w-4 h-4 shrink-0" />
             <span>+ فرصة بيعية (Lead)</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowStudioModal(true)}
-            className="px-4 py-2 rounded-full border border-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white/10 transition-colors"
+            className="px-4 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] transition-colors cursor-pointer"
           >
-            <Sparkles className="w-4 h-4" />
+            <Sparkles className="w-4 h-4 shrink-0" />
             <span>+ مهمة استوديو إعلاني</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowContractExtractorModal(true)}
+            className="px-4 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] transition-colors cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
+            <span>استخلاص وتوزيع عقد مساند (PDF)</span>
           </button>
 
           <button
@@ -1052,9 +1174,9 @@ export const CrmMarketingHubPage: React.FC = () => {
             disabled={undoStack.length === 0}
             onClick={() => void handleUndo()}
             title="تراجع عن آخر تعديل (Ctrl+Z)"
-            className="px-3.5 py-2 rounded-full border border-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+            className="px-3.5 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
-            <Undo2 className="w-3.5 h-3.5" />
+            <Undo2 className="w-3.5 h-3.5 shrink-0" />
             <span>تراجع ({undoStack.length})</span>
           </button>
 
@@ -1063,9 +1185,9 @@ export const CrmMarketingHubPage: React.FC = () => {
             disabled={redoStack.length === 0}
             onClick={() => void handleRedo()}
             title="إعادة (Ctrl+Y)"
-            className="px-3.5 py-2 rounded-full border border-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+            className="px-3.5 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
-            <Redo2 className="w-3.5 h-3.5" />
+            <Redo2 className="w-3.5 h-3.5 shrink-0" />
             <span>إعادة ({redoStack.length})</span>
           </button>
 
@@ -1073,9 +1195,9 @@ export const CrmMarketingHubPage: React.FC = () => {
             type="button"
             disabled={cloudSyncing}
             onClick={() => void handleSyncAllToCloud()}
-            className="px-3.5 py-2 rounded-full border border-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white/10 disabled:opacity-50 transition-colors"
+            className="px-3.5 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] disabled:opacity-50 transition-colors cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${cloudSyncing ? 'animate-spin' : ''}`} />
             <span>{cloudSyncing ? 'جارٍ المزامنة...' : 'مزامنة سحابية'}</span>
           </button>
 
@@ -1083,9 +1205,9 @@ export const CrmMarketingHubPage: React.FC = () => {
             type="button"
             onClick={() => setPreviewOpen(true)}
             disabled={activeExportMeta.rows.length === 0}
-            className="px-3.5 py-2 rounded-full border border-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white/10 disabled:opacity-40 transition-colors"
+            className="px-3.5 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] disabled:opacity-40 transition-colors cursor-pointer"
           >
-            <Eye className="w-3.5 h-3.5" />
+            <Eye className="w-3.5 h-3.5 shrink-0" />
             <span>معاينة</span>
           </button>
 
@@ -1093,7 +1215,7 @@ export const CrmMarketingHubPage: React.FC = () => {
             sectionKey={activeExportMeta.sectionKey}
             data={activeExportMeta.rows}
             customTitle={activeExportMeta.title}
-            variant="outline-dark"
+            variant="outline-light"
             buttonLabel="تصدير تقارير التسويق"
           />
         </div>
@@ -1171,6 +1293,7 @@ export const CrmMarketingHubPage: React.FC = () => {
           { id: 'referrals' as const, label: `٥. العروض وإعادة الاستهداف والإحالات (${scopedPromos.length})`, icon: Award },
           { id: 'ai-studio' as const, label: '٦. الذكاء الاصطناعي وتوليد المحتوى والتحليل', icon: Brain },
           { id: 'group-sites' as const, label: `٧. مواقع المجموعة والمنصة التحليلية (${groupSites.length})`, icon: Globe },
+          { id: 'voice-center' as const, label: '٨. مركز الاتصال الذكي للاستقدام', icon: PhoneCall },
         ].map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
@@ -1615,6 +1738,26 @@ export const CrmMarketingHubPage: React.FC = () => {
                             <span className="text-[#707070]">{lead.assigned_to_name.split(' ').slice(0, 2).join(' ')}</span>
                           </div>
 
+                          {(lead.reserved_cv_code || lead.waitlist_id || lead.converted_contract_id) && (
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {lead.reserved_cv_code && (
+                                <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[10px] font-mono font-semibold text-[#141414]">
+                                  سيرة: {lead.reserved_cv_code}
+                                </span>
+                              )}
+                              {lead.waitlist_id && !lead.reserved_cv_code && (
+                                <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[10px] font-mono text-[#707070]">
+                                  انتظار: {lead.waitlist_id}
+                                </span>
+                              )}
+                              {lead.converted_contract_id && (
+                                <span className="px-2 py-0.5 rounded-full bg-[#141414] text-white text-[10px] font-mono font-bold">
+                                  عقد: {lead.converted_contract_id}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
                           {stageKey === 'new' && (
                             <div className="text-[10px] font-semibold text-[#141414] bg-[#f3f3f3] px-2 py-1 rounded-xl flex items-center gap-1">
                               <Clock className="w-3 h-3" />
@@ -1626,40 +1769,73 @@ export const CrmMarketingHubPage: React.FC = () => {
                             </div>
                           )}
 
-                          <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#f0f0f0]">
-                            <a
-                              href={`https://wa.me/${lead.phone.replace(/[^0-9]/g, '')}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-2.5 py-1 rounded-full bg-[#f3f3f3] text-[10px] font-bold inline-flex items-center gap-1"
-                            >
-                              <PhoneCall className="w-3 h-3" />
-                              <span>واتساب</span>
-                            </a>
-
+                          <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#f0f0f0] flex-wrap">
                             <div className="flex items-center gap-1">
-                              {nextStage && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDispatchPdplWhatsApp(lead)}
+                                className="px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[10px] font-bold inline-flex items-center gap-1 text-[#141414]"
+                                title="توثيق رد واتساب متوافق مع المادة 25 PDPL وإغلاق مؤقت SLA"
+                              >
+                                <PhoneCall className="w-3 h-3" />
+                                <span>رد PDPL</span>
+                              </button>
+                              {stageKey !== 'won' && lead.company_id !== 'KAS' && (
                                 <button
                                   type="button"
-                                  onClick={() => handleAdvanceLeadStage(lead, nextStage)}
-                                  className="px-2.5 py-1 rounded-full bg-[#141414] text-white text-[10px] font-bold inline-flex items-center gap-0.5"
+                                  onClick={() => void handleQualifyLeadCvOrWaitlist(lead)}
+                                  className="px-2 py-1 rounded-full border border-[#e0e0e0] hover:bg-[#f3f3f3] text-[10px] font-semibold text-[#141414]"
+                                  title="مطابقة سيرة متاحة أو قيد في قائمة الانتظار الذكية"
                                 >
-                                  <span>ترقية</span>
-                                  <ArrowLeft className="w-2.5 h-2.5" />
+                                  تأهيل سيرة
                                 </button>
                               )}
-                              {stageKey !== 'won' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setLosingLead(lead);
-                                    setSelectedLostReason(LOST_REASONS_CATALOG[0]);
-                                  }}
-                                  className="px-2 py-1 rounded-full border border-[#e0e0e0] text-[#707070] hover:text-[#141414] text-[10px]"
-                                  title="تسجيل كفرصة خاسرة مع السبب"
-                                >
-                                  خسارة
-                                </button>
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              {stageKey === 'won' ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleOpenLeadClient360(lead)}
+                                    className="px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[10px] font-bold text-[#141414]"
+                                  >
+                                    ملف 360°
+                                  </button>
+                                  {lead.converted_contract_id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleJumpToConvertedContract(lead)}
+                                      className="px-2.5 py-1 rounded-full bg-[#141414] text-white text-[10px] font-bold"
+                                    >
+                                      فتح العقد
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  {nextStage && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleAdvanceLeadStage(lead, nextStage)}
+                                      className="px-2.5 py-1 rounded-full bg-[#141414] text-white text-[10px] font-bold inline-flex items-center gap-0.5"
+                                    >
+                                      <span>{nextStage === 'won' ? 'إبرام عقد' : 'ترقية'}</span>
+                                      <ArrowLeft className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLosingLead(lead);
+                                      setSelectedLostReason(LOST_REASONS_CATALOG[0]);
+                                    }}
+                                    className="px-2 py-1 rounded-full border border-[#e0e0e0] text-[#707070] hover:text-[#141414] text-[10px]"
+                                    title="تسجيل كفرصة خاسرة مع السبب"
+                                  >
+                                    خسارة
+                                  </button>
+                                </>
                               )}
                             </div>
                           </div>
@@ -2096,6 +2272,17 @@ export const CrmMarketingHubPage: React.FC = () => {
       )}
 
       {/* =====================================================================
+          TAB 8: AI RECRUITMENT VOICE CENTER (INBOUND + OUTBOUND + CV MATCHING)
+         ===================================================================== */}
+      {activeTab === 'voice-center' && (
+        <CrmAiVoiceCenterTab
+          activeCompanyId={activeCompanyId}
+          onWorkspaceMutated={reloadData}
+          onNotify={(title, message, type = 'info') => addNotification({ title, message, type })}
+        />
+      )}
+
+      {/* =====================================================================
           MODALS (Add Campaign, Add Lead, Add Studio Brief, Lost Reason, Promo)
          ===================================================================== */}
 
@@ -2135,11 +2322,16 @@ export const CrmMarketingHubPage: React.FC = () => {
                     onChange={(e) => setCampaignForm({ ...campaignForm, company_id: e.target.value as typeof campaignForm.company_id })}
                     className="w-full bg-[#f0f0f0] rounded-2xl py-2 px-3"
                   >
-                    <option value="SAF">السفير الماسي (SAF)</option>
-                    <option value="TOP">توباز للاستقدام (TOP)</option>
-                    <option value="YAQ">ياقوت نجد للتأجير (YAQ)</option>
-                    <option value="DAR">دار الرواد (DAR)</option>
-                    <option value="KAS">كاس للتجارة والمعرض (KAS)</option>
+                    {activeCompanyId.toUpperCase() === 'KAS' ? (
+                      <option value="KAS">كاس للتجارة والمعرض (KAS)</option>
+                    ) : (
+                      <>
+                        <option value="SAF">السفير الماسي (SAF)</option>
+                        <option value="TOP">توباز للاستقدام (TOP)</option>
+                        <option value="YAQ">ياقوت نجد للتأجير (YAQ)</option>
+                        <option value="DAR">دار الرواد (DAR)</option>
+                      </>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -2277,11 +2469,16 @@ export const CrmMarketingHubPage: React.FC = () => {
                     onChange={(e) => setLeadForm({ ...leadForm, company_id: e.target.value as typeof leadForm.company_id })}
                     className="w-full bg-[#f0f0f0] rounded-2xl py-2 px-3"
                   >
-                    <option value="SAF">السفير الماسي (SAF)</option>
-                    <option value="TOP">توباز (TOP)</option>
-                    <option value="YAQ">ياقوت نجد (YAQ)</option>
-                    <option value="DAR">دار الرواد (DAR)</option>
-                    <option value="KAS">كاس التجارية (KAS)</option>
+                    {activeCompanyId.toUpperCase() === 'KAS' ? (
+                      <option value="KAS">كاس التجارية (KAS)</option>
+                    ) : (
+                      <>
+                        <option value="SAF">السفير الماسي (SAF)</option>
+                        <option value="TOP">توباز (TOP)</option>
+                        <option value="YAQ">ياقوت نجد (YAQ)</option>
+                        <option value="DAR">دار الرواد (DAR)</option>
+                      </>
+                    )}
                   </select>
                 </div>
               </div>
@@ -2676,6 +2873,19 @@ export const CrmMarketingHubPage: React.FC = () => {
         onRedo={() => void handleRedo()}
         onJumpToTab={(t) => setActiveTab(t)}
         onClose={() => setKpiDetail(null)}
+      />
+
+      <Client360DrawerModal
+        client={selected360Client}
+        onClose={() => setSelected360Client(null)}
+      />
+
+      <SmartMusanedContractExtractorModal
+        isOpen={showContractExtractorModal}
+        onClose={() => setShowContractExtractorModal(false)}
+        onSynced={() => {
+          void reloadData();
+        }}
       />
 
       {previewOpen && (

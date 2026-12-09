@@ -370,10 +370,10 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
       });
       return;
     }
-    pushUndoSnapshot(entries);
     const debitAcc = entries.find((r) => r.seq === jeDebitSeq);
     const creditAcc = entries.find((r) => r.seq === jeCreditSeq);
-    const { updatedEntries } = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
+    const prevSnapshot = entries.map((r) => ({ ...r }));
+    const postRes = enterpriseAccountingSuiteService.postJournalToLiveTrialBalance(
       activeCompanyId,
       {
         description: jeDescription || 'قيد يومية محاسبي مباشر',
@@ -396,7 +396,16 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
         ],
       }
     );
-    setEntries(updatedEntries);
+    if (!postRes.ok || postRes.error) {
+      addNotification({
+        title: 'تعذر ترحيل قيد اليومية',
+        message: postRes.error || 'الفترة المالية مقفلة',
+        type: 'warning',
+      });
+      return;
+    }
+    pushUndoSnapshot(prevSnapshot);
+    setEntries(postRes.updatedEntries);
     setShowJournalModal(false);
     addNotification({
       title: 'تم ترحيل قيد اليومية بنجاح',
@@ -1511,8 +1520,8 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
         { label: '= الربح قبل الفوائد والضرائب والإهلاك (EBITDA)', code: 'EBITDA', ref: 'IFRS 18', val: is.ebitda, comp: Math.round(is.ebitda * 0.84) },
         { label: '7. مصروف الإهلاك والإطفاء للأصول الثابتة وحق الاستخدام', code: 'R-10', ref: 'IAS 16 / IFRS 16', val: -is.depreciationAmortization, comp: -Math.round(is.depreciationAmortization * 0.95) },
         { label: '= الربح التشغيلي (Operating Profit / EBIT)', code: 'EBIT', ref: 'IFRS 18', val: is.operatingProfit, comp: Math.round(is.operatingProfit * 0.83) },
-        { label: '8. إيرادات التمويل والودائع البنكية', code: 'R-07', ref: 'IFRS 9', val: is.financeIncome, comp: Math.round(is.financeIncome * 0.8) },
-        { label: '9. تكاليف التمويل والفوائد البنكية وعقود الإيجار', code: 'R-08', ref: 'IFRS 9 / IFRS 16', val: -is.financeCosts, comp: -Math.round(is.financeCosts * 0.9) },
+        { label: '8. إيرادات التمويل والودائع البنكية', code: 'R-08', ref: 'IAS 1.82 / IFRS 9', val: is.financeIncome, comp: Math.round(is.financeIncome * 0.8) },
+        { label: '9. تكاليف التمويل والفوائد البنكية وعقود الإيجار', code: 'R-07', ref: 'IAS 1.82(b) / IFRS 16', val: -is.financeCosts, comp: -Math.round(is.financeCosts * 0.9) },
         { label: '= الربح قبل الزكاة وضريبة الدخل (EBT)', code: 'EBT', ref: 'IAS 1 / IFRS 18', val: is.profitBeforeZakat, comp: Math.round(is.profitBeforeZakat * 0.82) },
         { label: '10. مصروف الزكاة الشرعية وضريبة الدخل', code: 'R-09', ref: 'IAS 12 / SOCPA', val: -is.zakatAndTaxExpense, comp: -Math.round(is.zakatAndTaxExpense * 0.85) },
         { label: '=== صافي ربح السنة (Net Profit) ===', code: 'NET', ref: 'IAS 1.81A', val: is.netProfit, comp: Math.round(is.netProfit * 0.82) },
@@ -1585,7 +1594,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
             : 'الإيرادات من العقود مع العملاء (استقدام ومساند وتشغيل)',
           category: 'إيرادات',
           actual: inc.revenues,
-          defaultBudget: Math.round(inc.revenues * 1.15) || 2500000,
+          defaultBudget: Math.round(inc.revenues * 1.15),
           defaultCostCenter: isKasTrade ? 'المعرض التجاري وقطاع الأميال' : 'مركز تكلفة الاستقدام ومساند',
         },
         {
@@ -1595,21 +1604,22 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
             : 'تكلفة الإيرادات المباشرة (الوكلاء، التذاكر، التأشيرات، الإيواء)',
           category: 'مصروفات',
           actual: inc.costOfRevenues,
-          defaultBudget: Math.round(inc.costOfRevenues * 0.92) || 1200000,
+          defaultBudget: Math.round(inc.costOfRevenues * 0.92),
           defaultCostCenter: isKasTrade ? 'مستودعات كاس والتوريدات' : 'مركز تكلفة التشغيل والإيواء',
         },
-        { code: 'R-03', nameAr: 'مصروفات البيع والتسويق وعمولات المبيعات', category: 'مصروفات', actual: inc.sellingMarketingExp, defaultBudget: Math.round(inc.sellingMarketingExp * 0.95) || 180000, defaultCostCenter: 'مركز تكلفة التسويق والمبيعات' },
-        { code: 'R-04', nameAr: 'المصروفات العمومية والإدارية والرواتب والإيجارات', category: 'مصروفات', actual: inc.generalAdminExp, defaultBudget: Math.round(inc.generalAdminExp * 0.94) || 450000, defaultCostCenter: 'مركز تكلفة الإدارة العامة والموارد البشرية' },
-        { code: 'R-05', nameAr: 'مخصص الخسائر الائتمانية المتوقعة (IFRS 9 ECL)', category: 'مصروفات', actual: inc.otherExpenses, defaultBudget: Math.round(inc.otherExpenses * 0.9) || 35000, defaultCostCenter: 'الإدارة المالية والتحصيل' },
-        { code: 'R-06', nameAr: 'الإيرادات التشغيلية الأخرى والتعويضات', category: 'إيرادات', actual: inc.otherIncome, defaultBudget: Math.round(inc.otherIncome * 1.1) || 60000, defaultCostCenter: 'الإدارة العامة' },
-        { code: 'R-08', nameAr: 'تكاليف التمويل والعمولات البنكية وفوائد عقود الإيجار', category: 'مصروفات', actual: inc.financeCosts, defaultBudget: Math.round(inc.financeCosts * 0.9) || 40000, defaultCostCenter: 'الإدارة المالية والخزينة' },
-        { code: 'R-09', nameAr: 'مصروف الزكاة الشرعية وضريبة الدخل', category: 'مصروفات', actual: inc.zakatAndTaxExpense, defaultBudget: Math.round(inc.zakatAndTaxExpense) || 55000, defaultCostCenter: 'الإدارة المالية والزكاة' },
+        { code: 'R-03', nameAr: 'مصروفات البيع والتسويق وعمولات المبيعات', category: 'مصروفات', actual: inc.sellingMarketingExp, defaultBudget: Math.round(inc.sellingMarketingExp * 0.95), defaultCostCenter: 'مركز تكلفة التسويق والمبيعات' },
+        { code: 'R-04', nameAr: 'المصروفات العمومية والإدارية والرواتب والإيجارات', category: 'مصروفات', actual: inc.generalAdminExp, defaultBudget: Math.round(inc.generalAdminExp * 0.94), defaultCostCenter: 'مركز تكلفة الإدارة العامة والموارد البشرية' },
+        { code: 'R-05', nameAr: 'الإيرادات التشغيلية الأخرى والتعويضات', category: 'إيرادات', actual: inc.otherIncome, defaultBudget: Math.round(inc.otherIncome * 1.1), defaultCostCenter: 'الإدارة العامة' },
+        { code: 'R-06', nameAr: 'المصروفات التشغيلية الأخرى وخسائر الانخفاض', category: 'مصروفات', actual: inc.otherExpenses, defaultBudget: Math.round(inc.otherExpenses * 0.9), defaultCostCenter: 'الإدارة المالية والتحصيل' },
+        { code: 'R-07', nameAr: 'تكاليف التمويل والعمولات البنكية وفوائد عقود الإيجار', category: 'مصروفات', actual: inc.financeCosts, defaultBudget: Math.round(inc.financeCosts * 0.9), defaultCostCenter: 'الإدارة المالية والخزينة' },
+        { code: 'R-08', nameAr: 'إيرادات التمويل وعوائد الودائع والصكوك', category: 'إيرادات', actual: inc.financeIncome, defaultBudget: Math.round(inc.financeIncome * 1.1), defaultCostCenter: 'الإدارة المالية والخزينة' },
+        { code: 'R-09', nameAr: 'مصروف الزكاة الشرعية وضريبة الدخل', category: 'مصروفات', actual: inc.zakatAndTaxExpense, defaultBudget: Math.round(inc.zakatAndTaxExpense), defaultCostCenter: 'الإدارة المالية والزكاة' },
         {
           code: 'R-10',
           nameAr: 'مصروف الإهلاك والإطفاء للأصول الثابتة (IAS 16)',
           category: 'مصروفات',
           actual: inc.depreciationAmortization,
-          defaultBudget: Math.round(inc.depreciationAmortization) || 85000,
+          defaultBudget: Math.round(inc.depreciationAmortization),
           defaultCostCenter: isKasTrade ? 'المعارض والمستودعات وأسطول التوزيع' : 'مركز تكلفة الأصول والإيواء',
         },
       ];
@@ -2301,7 +2311,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
             { label: 'الإيرادات (IFRS 15)', val: fmt(engine.incomeStatement.revenues), sub: 'صافي المبيعات والعقود' },
             { label: 'مجمل الربح', val: fmt(engine.incomeStatement.grossProfit), sub: `هامش ${engine.incomeStatement.revenues > 0 ? ((engine.incomeStatement.grossProfit / engine.incomeStatement.revenues) * 100).toFixed(1) : 0}%` },
             { label: 'صافي ربح السنة', val: fmt(engine.incomeStatement.netProfit), sub: `EBITDA: ${fmt(engine.incomeStatement.ebitda)}` },
-            { label: 'إجمالي الأصول (IAS 1)', val: fmt(engine.balanceSheet.current.totalAssets), sub: engine.closingDiff <= settings.roundingTolerance ? '✔ المركز المالي متزن' : '✖ يوجد فرق توازن' },
+            { label: 'إجمالي الأصول (IAS 1)', val: fmt(engine.balanceSheet.current.totalAssets), sub: engine.closingDiff <= settings.roundingTolerance ? '[متزن] المركز المالي متزن' : '[تنبيه] يوجد فرق توازن' },
             { label: 'إجمالي حقوق الملكية', val: fmt(engine.balanceSheet.current.totalEquity), sub: `ROE: ${engine.ratios.find((r) => r.id === 'roe')?.formattedValue || '0%'}` },
             { label: 'نسبة التداول (السيولة)', val: engine.ratios.find((r) => r.id === 'current-ratio')?.formattedValue || '0x', sub: `الأخطاء الجوهرية: ${engine.diagnostics.criticalErrorsCount} | التنبيهات: ${engine.diagnostics.warningsCount}` },
           ].map((kpi, idx) => (
@@ -2739,10 +2749,10 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                 <span className="font-semibold text-[#141414]">التصنيف الائتماني للاستمرارية:</span>
                 <span className="font-bold text-[#141414]">
                   {engine.advancedMetrics.altmanZScore >= 2.6
-                    ? '✔ منطقة الأمان المالي العالي (Safe Zone)'
+                    ? 'منطقة الأمان المالي العالي (Safe Zone)'
                     : engine.advancedMetrics.altmanZScore >= 1.1
-                    ? '⚠ المنطقة الرمادية (Grey Zone - تتطلب مراقبة)'
-                    : '✖ منطقة الخطر المالي (Distress Zone)'}
+                    ? 'المنطقة الرمادية (Grey Zone - تتطلب مراقبة)'
+                    : 'منطقة الخطر المالي (Distress Zone)'}
                 </span>
               </div>
             </div>
@@ -3013,10 +3023,10 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                           }`}
                         >
                           {ratio.evaluation === 'ممتاز / جيد'
-                            ? '✔ ممتاز / جيد'
+                            ? 'ممتاز / جيد'
                             : ratio.evaluation === 'مقبول'
-                            ? '⚠ مقبول'
-                            : '✖ ضعيف'}
+                            ? 'مقبول'
+                            : 'ضعيف'}
                         </span>
                       </td>
                       <td className="p-3 max-w-md">
@@ -3301,8 +3311,8 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                   </button>
                   <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#141414] text-[#ffffff]">
                     {Math.abs(engine.balanceSheet.current.diff) <= settings.roundingTolerance
-                      ? '✔ متزنة تماماً: الأصول = حقوق الملكية + الالتزامات'
-                      : `✖ فرق التوازن: ${fmt(engine.balanceSheet.current.diff)}`}
+                      ? 'متزنة تماماً: الأصول = حقوق الملكية + الالتزامات'
+                      : `فرق التوازن: ${fmt(engine.balanceSheet.current.diff)}`}
                   </span>
                 </div>
               </div>
@@ -4007,7 +4017,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                   </p>
                 </div>
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
-                  ✔ مطابق لقائمة المركز المالي ({fmt(engine.equityChanges.closing.total)})
+                  مطابق لقائمة المركز المالي ({fmt(engine.equityChanges.closing.total)})
                 </span>
               </div>
 
@@ -4070,7 +4080,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                 </div>
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]">
                   {Math.abs(engine.cashFlow.diff) <= settings.roundingTolerance
-                    ? '✔ مطابق لرصيد النقد في ميزان المراجعة (الفرق = 0)'
+                    ? 'مطابق لرصيد النقد في ميزان المراجعة (الفرق = 0)'
                     : `فرق المطابقة: ${fmt(engine.cashFlow.diff)}`}
                 </span>
               </div>
@@ -4256,7 +4266,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                   </div>
                   <div className="text-[11px] text-[#141414] font-semibold mt-1">
                     {Math.abs(consolidatedReport.summaryKpis.balanceSheetDiff) <= 1
-                      ? '✔ المركز المالي الموحد متزن تماماً (الفرق = 0.00 ⃁)'
+                      ? 'المركز المالي الموحد متزن تماماً (الفرق = 0.00 ⃁)'
                       : `فرق التوازن: ${fmt(consolidatedReport.summaryKpis.balanceSheetDiff)}`}
                   </div>
                 </div>
@@ -4337,7 +4347,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                     </p>
                   </div>
                   <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#141414] text-[#ffffff]">
-                    ✔ مطابق لمعيار IFRS 10.B86
+                    مطابق لمعيار IFRS 10.B86
                   </span>
                 </div>
 
@@ -4608,8 +4618,8 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
 
               <span className="text-[11px] font-bold text-[#141414]">
                 {engine.closingDiff <= settings.roundingTolerance
-                  ? '✔ الرصيد النهائي متزن (مدين = دائن)'
-                  : `✖ فرق توازن الرصيد النهائي: ${fmt(engine.closingDiff)}`}
+                  ? 'الرصيد النهائي متزن (مدين = دائن)'
+                  : `فرق توازن الرصيد النهائي: ${fmt(engine.closingDiff)}`}
               </span>
             </div>
           </div>
@@ -4975,7 +4985,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                       </td>
                     )}
                     <td colSpan={2} className="p-3 text-xs">
-                      {engine.closingDiff <= settings.roundingTolerance ? '✔ الميزان متزن' : `فرق: ${fmt(engine.closingDiff)}`}
+                      {engine.closingDiff <= settings.roundingTolerance ? 'الميزان متزن' : `فرق: ${fmt(engine.closingDiff)}`}
                     </td>
                   </tr>
                 </tfoot>
@@ -5091,7 +5101,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
                               : 'bg-[#f3f3f3] text-[#141414] border border-[#141414]'
                           }`}
                         >
-                          {c.status === 'سليم' ? '✔ سليم' : c.status === 'تنبيه' ? '⚠ تنبيه' : '✖ خطأ'}
+                          {c.status === 'سليم' ? '[سليم]' : c.status === 'تنبيه' ? '[تنبيه]' : '[خطأ]'}
                         </span>
                       </td>
                       <td className="p-3 text-[#707070] max-w-xs">{c.meaning}</td>
@@ -5131,7 +5141,7 @@ export const IfrsFinancialEngineWorkspace: React.FC<IfrsFinancialEngineWorkspace
             </div>
             {engine.diagnostics.accountErrors.length === 0 ? (
               <div className="p-6 text-center text-xs font-bold text-[#141414]">
-                ✔ لا توجد أي أخطاء أو ملاحظات على مستوى الحسابات الـ {engine.rows.length} — كافة الحسابات مصنفة ومتزنة ومطابقة لطبيعتها.
+                لا توجد أي أخطاء أو ملاحظات على مستوى الحسابات الـ {engine.rows.length} — كافة الحسابات مصنفة ومتزنة ومطابقة لطبيعتها.
               </div>
             ) : (
               <div className="overflow-x-auto">

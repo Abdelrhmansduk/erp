@@ -105,6 +105,7 @@ const DEPARTMENT_QUICK_TABS: Record<DepartmentId, Array<{ key: string; label: st
   ],
   hr: [
     { key: 'employees', label: 'شؤون الموظفين والرواتب' },
+    { key: 'employee-housing', label: 'إدارة سكن الموظفين' },
     { key: 'welcome-screens', label: 'شاشات العرض بالشبكة (TV)' },
     { key: 'hr-welcome-signage', label: 'الترحيب والمباشرة' },
     { key: 'employee-salaries', label: 'مسيرات الرواتب WPS' },
@@ -493,6 +494,8 @@ export const DepartmentModuleBanner: React.FC<DepartmentModuleBannerProps> = ({
       return { sectionKey: 'employee_monitoring', storeTable: 'attendances' };
     if (t.includes('branch-department'))
       return { sectionKey: 'branch_departments', storeTable: '' };
+    if (t.includes('employee-housing') || t.includes('staff-housing'))
+      return { sectionKey: 'hr_housing_assignments', storeTable: 'hr_housing_assignments' };
     if (t.includes('employee')) return { sectionKey: 'employees', storeTable: 'employees' };
     if (t.includes('complaint')) return { sectionKey: 'complaints', storeTable: 'complaints' };
     if (t.includes('whatsapp')) return { sectionKey: 'whatsapp_inbox', storeTable: '' };

@@ -766,7 +766,7 @@ export const KasMonafasatSpreadsheetView: React.FC<Props> = ({ onConvertToBOQ })
               placeholder="ابحث برقم المنافسة، الرقم المرجعي، اسم المنافسة، الجهة الحكومية، المسؤول، المدينة..."
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              className="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] text-xs sm:text-sm text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]/20 font-semibold"
+              className="w-full pl-9 pr-10 py-2.5 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] text-xs sm:text-sm text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]/20 font-semibold"
             />
             {searchQuery && (
               <button

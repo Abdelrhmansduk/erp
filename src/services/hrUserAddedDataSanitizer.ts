@@ -49,10 +49,10 @@ const KNOWN_DEMO_EMPLOYEE_NATIONAL_IDS = new Set<string>([
   '1039485761', // سهام الشاذلي (seed)
   '1077283940', // إبراهيم الشمري (seed)
   '1066283910', // سارة خالد (seed)
-  '1098231456', // أحمد محمود السعيد (SMACC mock)
-  '1087654321', // فهد عبد الله العتيبي (SMACC mock)
-  '1023456789', // سارة خالد الدوسري (SMACC mock)
-  '1034567890', // مريم العنزي (SMACC mock)
+  '1098231456', // أحمد محمود السعيد (legacy mock)
+  '1087654321', // فهد عبد الله العتيبي (legacy mock)
+  '1023456789', // سارة خالد الدوسري (legacy mock)
+  '1034567890', // مريم العنزي (legacy mock)
 ]);
 
 /** Map of table keys -> exact built-in demo/mock record IDs to strip */

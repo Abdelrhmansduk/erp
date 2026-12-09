@@ -25,6 +25,8 @@ import {
   BellRing,
   ArrowLeftRight,
   RefreshCw,
+  Home,
+  Wrench,
 } from 'lucide-react';
 import { useAuthContext } from '../contexts/AuthContext';
 import {
@@ -93,6 +95,13 @@ import {
   syncEmployeeLeaveBalanceAcrossTables,
 } from '../services/hrLeaveLifecycleService';
 import { maskNationalId } from '../utils/pdplMasking';
+import {
+  employeeMatchesAssignment,
+  type HousingProperty,
+  type HousingRoom,
+  type HousingAssignment,
+  type HousingMaintenanceTicket,
+} from '../services/employeeHousingEngine';
 
 interface CustodyItem {
   id: string;
@@ -190,6 +199,17 @@ export const EmployeeSelfServicePage: React.FC = () => {
   const [publicHolidays, setPublicHolidays] = useState<SaudiPublicHoliday[]>(
     DEFAULT_SAUDI_PUBLIC_HOLIDAYS
   );
+  const [housingProperties, setHousingProperties] = useState<HousingProperty[]>([]);
+  const [housingRooms, setHousingRooms] = useState<HousingRoom[]>([]);
+  const [housingAssignments, setHousingAssignments] = useState<HousingAssignment[]>([]);
+  const [housingTickets, setHousingTickets] = useState<HousingMaintenanceTicket[]>([]);
+  const [showHousingTicketModal, setShowHousingTicketModal] = useState<boolean>(false);
+  const [housingTicketCategory, setHousingTicketCategory] =
+    useState<HousingMaintenanceTicket['category']>('تكييف');
+  const [housingTicketPriority, setHousingTicketPriority] =
+    useState<HousingMaintenanceTicket['priority']>('متوسطة');
+  const [housingTicketTitle, setHousingTicketTitle] = useState<string>('');
+  const [housingTicketDesc, setHousingTicketDesc] = useState<string>('');
 
   // EWA Withdrawal Form State
   const [ewaRequestAmount, setEwaRequestAmount] = useState<string>('1000');
@@ -429,6 +449,17 @@ export const EmployeeSelfServicePage: React.FC = () => {
     );
     setCompanyCirculars(Array.isArray(circulars) ? circulars : []);
 
+    const [hProps, hRooms, hAsgs, hTickets] = await Promise.all([
+      realErpDataStore.getRecords<HousingProperty>('hr_housing_properties', []).catch(() => []),
+      realErpDataStore.getRecords<HousingRoom>('hr_housing_rooms', []).catch(() => []),
+      realErpDataStore.getRecords<HousingAssignment>('hr_housing_assignments', []).catch(() => []),
+      realErpDataStore.getRecords<HousingMaintenanceTicket>('hr_housing_maintenance_tickets', []).catch(() => []),
+    ]);
+    setHousingProperties(Array.isArray(hProps) ? hProps : []);
+    setHousingRooms(Array.isArray(hRooms) ? hRooms : []);
+    setHousingAssignments(Array.isArray(hAsgs) ? hAsgs : []);
+    setHousingTickets(Array.isArray(hTickets) ? hTickets : []);
+
     const userNameMatch = (user?.full_name || '').trim();
     const userIdMatch = String(user?.id || '').trim();
     const matchedLocal = emps.find(
@@ -550,6 +581,22 @@ export const EmployeeSelfServicePage: React.FC = () => {
       }),
     [custodies, currentEmployeeProfile.id, currentEmployeeProfile.name]
   );
+
+  const myHousingContext = useMemo(() => {
+    const activeAssignment = housingAssignments.find(
+      (a) => a.status === 'نشط' && employeeMatchesAssignment(a, currentEmployeeProfile)
+    );
+    if (!activeAssignment) return null;
+    const property = housingProperties.find((p) => p.id === activeAssignment.property_id);
+    const room = housingRooms.find((r) => r.id === activeAssignment.room_id);
+    const myTickets = housingTickets.filter(
+      (t) =>
+        t.room_id === activeAssignment.room_id ||
+        t.reported_by_employee_id === currentEmployeeProfile.id ||
+        t.reported_by_name === currentEmployeeProfile.name
+    );
+    return { assignment: activeAssignment, property, room, myTickets };
+  }, [housingAssignments, housingProperties, housingRooms, housingTickets, currentEmployeeProfile]);
 
   const myApprovedLeaves = useMemo(
     () =>
@@ -800,6 +847,41 @@ export const EmployeeSelfServicePage: React.FC = () => {
       category: 'hr',
       title: 'تم توثيق قراءة التعميم الإداري والإقرار به',
       message: `تم تسجيل إقرارك الإلكتروني على التعميم (${target.title}).`,
+    });
+  };
+
+  const handleCreateEssHousingTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!myHousingContext || !housingTicketTitle.trim()) return;
+    const nowIso = new Date().toISOString();
+    const ticket: HousingMaintenanceTicket = {
+      id: `HSE-MNT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      company_id: myHousingContext.assignment.company_id || currentEmployeeProfile.company_id || 'SAF',
+      ticket_no: `MNT-${String(housingTickets.length + 101).padStart(4, '0')}`,
+      property_id: myHousingContext.assignment.property_id,
+      room_id: myHousingContext.assignment.room_id,
+      reported_by_employee_id: currentEmployeeProfile.id,
+      reported_by_name: currentEmployeeProfile.name,
+      category: housingTicketCategory,
+      priority: housingTicketPriority,
+      title_ar: housingTicketTitle.trim(),
+      description_ar: housingTicketDesc.trim() || undefined,
+      estimated_cost_sar: 0,
+      actual_cost_sar: 0,
+      status: 'جديد',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    await realErpDataStore.addRecord('hr_housing_maintenance_tickets', ticket);
+    setHousingTickets((prev) => [ticket, ...prev]);
+    setHousingTicketTitle('');
+    setHousingTicketDesc('');
+    setShowHousingTicketModal(false);
+    addNotification({
+      type: 'success',
+      category: 'hr',
+      title: 'تم رفع بلاغ صيانة السكن بنجاح',
+      message: `تم تسجيل البلاغ رقم (${ticket.ticket_no}) لغرفة (${myHousingContext.room?.room_number || '-'}) وإشعار مشرف السكن.`,
     });
   };
 
@@ -2591,6 +2673,96 @@ export const EmployeeSelfServicePage: React.FC = () => {
               )}
             </div>
           </div>
+
+          {myHousingContext && (
+            <div className="rounded-[24px] bg-[#ffffff] border border-[#e0e0e0] p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-[14px] bg-[#f3f3f3] border border-[#e0e0e0] flex items-center justify-center">
+                    <Home className="w-5 h-5 text-[#141414]" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-[#141414] m-0">
+                      سكن الموظفين المخصص لي
+                    </h2>
+                    <p className="text-xs text-[#707070] m-0">
+                      {myHousingContext.property?.name_ar || 'مقر السكن المؤسسي'} —{' '}
+                      {myHousingContext.property?.city || 'الرياض'}
+                      {myHousingContext.property?.is_same_building_as_office
+                        ? ' (ضمن نفس مبنى المقر/العمل)'
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowHousingTicketModal(true)}
+                  className="px-4 py-2 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>طلب صيانة سكنية</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0]">
+                  <span className="text-[11px] text-[#707070] block">رقم الغرفة / السرير</span>
+                  <strong className="text-[#141414] font-mono">
+                    {myHousingContext.room?.room_number || '-'} /{' '}
+                    {myHousingContext.assignment.bed_label || '-'}
+                  </strong>
+                </div>
+                <div className="p-3 rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0]">
+                  <span className="text-[11px] text-[#707070] block">بطاقة الدخول / المفتاح</span>
+                  <strong className="text-[#141414] font-mono">
+                    {myHousingContext.assignment.key_card_no || 'مفعل'}
+                  </strong>
+                </div>
+                <div className="p-3 rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0]">
+                  <span className="text-[11px] text-[#707070] block">تاريخ التسكين</span>
+                  <strong className="text-[#141414] font-mono">
+                    {myHousingContext.assignment.check_in_date}
+                  </strong>
+                </div>
+                <div className="p-3 rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0]">
+                  <span className="text-[11px] text-[#707070] block">معالجة البدل السكني</span>
+                  <strong className="text-[#141414]">
+                    {myHousingContext.assignment.allowance_mode === 'REPLACE_ALLOWANCE'
+                      ? 'عوض عن بدل السكن'
+                      : myHousingContext.assignment.allowance_mode === 'MONTHLY_DEDUCTION'
+                      ? `استقطاع ${myHousingContext.assignment.monthly_deduction_sar} ⃁`
+                      : 'ميزة مجانية من الشركة'}
+                  </strong>
+                </div>
+              </div>
+
+              {myHousingContext.myTickets.length > 0 && (
+                <div className="pt-2 border-t border-[#e0e0e0] space-y-2">
+                  <div className="text-xs font-bold text-[#141414]">
+                    أحدث بلاغات الصيانة الخاصة بسكني ({myHousingContext.myTickets.length})
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {myHousingContext.myTickets.slice(0, 4).map((tk) => (
+                      <div
+                        key={tk.id}
+                        className="p-2.5 rounded-[14px] bg-[#f3f3f3] border border-[#e0e0e0] flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#141414] truncate">{tk.title_ar}</div>
+                          <div className="text-[10px] text-[#707070] font-mono">
+                            {tk.ticket_no} • {tk.category} • {tk.priority}
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-[10px] font-bold shrink-0">
+                          {tk.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -3799,6 +3971,119 @@ export const EmployeeSelfServicePage: React.FC = () => {
             void loadEssData();
           }}
         />
+      )}
+
+      {showHousingTicketModal && myHousingContext && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          dir="rtl"
+        >
+          <div className="w-full max-w-lg rounded-[24px] bg-[#ffffff] border border-[#e0e0e0] p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#e0e0e0] pb-3">
+              <div>
+                <h3 className="text-base font-bold text-[#141414] m-0">
+                  رفع بلاغ صيانة لسكن الموظفين
+                </h3>
+                <p className="text-xs text-[#707070] m-0">
+                  {myHousingContext.property?.name_ar} — غرفة{' '}
+                  {myHousingContext.room?.room_number || '-'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHousingTicketModal(false)}
+                className="w-8 h-8 rounded-full bg-[#f3f3f3] text-[#141414] font-bold flex items-center justify-center cursor-pointer"
+                aria-label="إغلاق نافذة بلاغ الصيانة"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateEssHousingTicket} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-[#141414] mb-1">تصنيف الصيانة</label>
+                  <select
+                    aria-label="تصنيف الصيانة"
+                    value={housingTicketCategory}
+                    onChange={(e) =>
+                      setHousingTicketCategory(
+                        e.target.value as HousingMaintenanceTicket['category']
+                      )
+                    }
+                    className="w-full rounded-[16px] bg-[#f0f0f0] px-3 py-2.5 text-[#141414]"
+                  >
+                    <option value="تكييف">تكييف وتبريد</option>
+                    <option value="سباكة">سباكة ومياه</option>
+                    <option value="كهرباء">كهرباء وإنارة</option>
+                    <option value="أثاث">أثاث وتجهيزات</option>
+                    <option value="نظافة">نظافة ومكافحة</option>
+                    <option value="أمن وسلامة">أمن وسلامة</option>
+                    <option value="إنترنت">إنترنت وشبكة</option>
+                    <option value="أخرى">أخرى</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-[#141414] mb-1">مستوى الأولوية</label>
+                  <select
+                    aria-label="مستوى الأولوية"
+                    value={housingTicketPriority}
+                    onChange={(e) =>
+                      setHousingTicketPriority(
+                        e.target.value as HousingMaintenanceTicket['priority']
+                      )
+                    }
+                    className="w-full rounded-[16px] bg-[#f0f0f0] px-3 py-2.5 text-[#141414]"
+                  >
+                    <option value="منخفضة">منخفضة</option>
+                    <option value="متوسطة">متوسطة</option>
+                    <option value="مرتفعة">مرتفعة</option>
+                    <option value="عاجلة">عاجلة</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#141414] mb-1">عنوان البلاغ *</label>
+                <input
+                  type="text"
+                  required
+                  value={housingTicketTitle}
+                  onChange={(e) => setHousingTicketTitle(e.target.value)}
+                  placeholder="مثال: ضعف تبريد المكيف أو تسريب مياه في الحمام..."
+                  className="w-full rounded-[16px] bg-[#f0f0f0] px-3.5 py-2.5 text-[#141414]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#141414] mb-1">وصف إضافي وموقع العطل</label>
+                <textarea
+                  rows={3}
+                  value={housingTicketDesc}
+                  onChange={(e) => setHousingTicketDesc(e.target.value)}
+                  placeholder="اذكر تفاصيل العطل أو الوقت المناسب لدخول فريق الصيانة..."
+                  className="w-full rounded-[16px] bg-[#f0f0f0] px-3.5 py-2.5 text-[#141414]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowHousingTicketModal(false)}
+                  className="px-4 py-2 rounded-full bg-[#f3f3f3] text-[#141414] font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="px-6 py-2.5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] font-bold cursor-pointer"
+                >
+                  إرسال البلاغ لإدارة السكن
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

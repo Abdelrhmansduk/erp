@@ -480,14 +480,14 @@ export function resolveAvatarArchetype(params: {
     return 'saudi-executive';
   }
 
-  // Finance & SMACC Accounting
+  // Finance & Unified Accounting (KAS Finance ERP)
   if (
     dept === 'finance' ||
     dept.includes('مالي') ||
     dept.includes('محاسب') ||
     role.includes('محاسب') ||
     role.includes('مالي') ||
-    role.includes('سماك')
+    role.includes('النظام المالي')
   ) {
     return 'finance-cfo';
   }

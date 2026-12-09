@@ -23,6 +23,7 @@ import { PwaInstallPrompt } from './components/common/PwaInstallPrompt';
 import { useModuleVisibility } from './hooks/useModuleVisibility';
 import { ExecutiveWelcomeScreen } from './components/auth/ExecutiveWelcomeScreen';
 import { CloudflareEntryGate } from './components/auth/CloudflareEntryGate';
+import { CloudSyncSessionActivationBanner } from './components/auth/CloudSyncSessionActivationBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { employeeMonitoringService } from './services/employeeMonitoringService';
 import { backgroundExecutionService } from './services/backgroundExecutionService';
@@ -71,6 +72,8 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
 // Dynamic Lazy Imports for Enterprise Modules
 const DashboardPage = lazyWithRetry(() => import('./pages/DashboardPage').then(m => ({ default: m.DashboardPage })));
 const GroupCommandCenterPage = lazyWithRetry(() => import('./pages/GroupCommandCenterPage').then(m => ({ default: m.GroupCommandCenterPage })));
+const MultiAgentOrchestratorPage = lazyWithRetry(() => import('./pages/MultiAgentOrchestratorPage').then(m => ({ default: m.MultiAgentOrchestratorPage })));
+const ExecutiveInterviewSchedulerPage = lazyWithRetry(() => import('./pages/ExecutiveInterviewSchedulerPage').then(m => ({ default: m.ExecutiveInterviewSchedulerPage })));
 const CompanySelectorPortal = lazyWithRetry(() => import('./components/portal/CompanySelectorPortal').then(m => ({ default: m.CompanySelectorPortal })));
 const EnterpriseATSPipelinePage = lazyWithRetry(() => import('./pages/EnterpriseATSPipelinePage').then(m => ({ default: m.EnterpriseATSPipelinePage })));
 const ExternalOfficesAgentsPage = lazyWithRetry(() => import('./pages/ExternalOfficesAgentsPage').then(m => ({ default: m.ExternalOfficesAgentsPage })));
@@ -85,7 +88,9 @@ const CreateCVPage = lazyWithRetry(() => import('./pages/CreateCVPage').then(m =
 const CVsBankPage = lazyWithRetry(() => import('./pages/CVsBankPage').then(m => ({ default: m.CVsBankPage })));
 const OrdersPage = lazyWithRetry(() => import('./pages/OrdersPage').then(m => ({ default: m.OrdersPage })));
 const ShelterPage = lazyWithRetry(() => import('./pages/ShelterPage').then(m => ({ default: m.ShelterPage })));
+import { resolvePortalContextFromHostname } from './config/kasErpDomainConfig';
 const ShelterSuitePortalPage = lazyWithRetry(() => import('./pages/ShelterSuitePortalPage').then(m => ({ default: m.ShelterSuitePortalPage })));
+const EwaaStandalonePortalPage = lazyWithRetry(() => import('./pages/EwaaStandalonePortalPage').then(m => ({ default: m.EwaaStandalonePortalPage })));
 const SponsorshipTransferPage = lazyWithRetry(() => import('./pages/SponsorshipTransferPage').then(m => ({ default: m.SponsorshipTransferPage })));
 const TravelPage = lazyWithRetry(() => import('./pages/TravelPage').then(m => ({ default: m.TravelPage })));
 const ComplaintsPage = lazyWithRetry(() => import('./pages/ComplaintsPage').then(m => ({ default: m.ComplaintsPage })));
@@ -95,6 +100,7 @@ const FinancePage = lazyWithRetry(() => import('./pages/FinancePage').then(m => 
 const ClientsPage = lazyWithRetry(() => import('./pages/ClientsPage').then(m => ({ default: m.ClientsPage })));
 const CrmMarketingHubPage = lazyWithRetry(() => import('./pages/CrmMarketingHubPage').then(m => ({ default: m.CrmMarketingHubPage })));
 const HRPage = lazyWithRetry(() => import('./pages/HRPage').then(m => ({ default: m.HRPage })));
+const EmployeeHousingPage = lazyWithRetry(() => import('./pages/EmployeeHousingPage').then(m => ({ default: m.EmployeeHousingPage })));
 const ReportsPage = lazyWithRetry(() => import('./pages/ReportsPage').then(m => ({ default: m.ReportsPage })));
 const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
 const UsersPage = lazyWithRetry(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
@@ -129,6 +135,8 @@ const KasExactReplicaTablesPage = lazyWithRetry(() => import('./pages/KasExactRe
 const KasWarehouseManagementPage = lazyWithRetry(() => import('./pages/KasWarehouseManagementPage').then(m => ({ default: m.KasWarehouseManagementPage })));
 const KasEtimadCloudPage = lazyWithRetry(() => import('./pages/KasEtimadCloudPage').then(m => ({ default: m.KasEtimadCloudPage })));
 const KasSuitePortalPage = lazyWithRetry(() => import('./pages/KasSuitePortalPage').then(m => ({ default: m.KasSuitePortalPage })));
+const KasCarShowroomPage = lazyWithRetry(() => import('./pages/KasCommercialDivisionsPage').then(m => ({ default: m.KasCarShowroomPage })));
+const KasImalDivisionPage = lazyWithRetry(() => import('./pages/KasCommercialDivisionsPage').then(m => ({ default: m.KasImalDivisionPage })));
 const KasCommercialDivisionsPage = lazyWithRetry(() => import('./pages/KasCommercialDivisionsPage').then(m => ({ default: m.KasCommercialDivisionsPage })));
 const EmployeeSelfServicePage = lazyWithRetry(() => import('./pages/EmployeeSelfServicePage').then(m => ({ default: m.EmployeeSelfServicePage })));
 const IdentityAccessManagementPage = lazyWithRetry(() => import('./pages/IdentityAccessManagementPage').then(m => ({ default: m.IdentityAccessManagementPage })));
@@ -143,6 +151,11 @@ const GoogleAccountBindingModal = lazyWithRetry(() => import('./components/auth/
 const BiometricCameraAttendanceGateModal = lazyWithRetry(() =>
   import('./components/auth/BiometricCameraAttendanceGateModal').then((m) => ({
     default: m.BiometricCameraAttendanceGateModal,
+  }))
+);
+const DeskQrPhoneScanPage = lazyWithRetry(() =>
+  import('./components/auth/DeskQrPhoneScanPage').then((m) => ({
+    default: m.DeskQrPhoneScanPage,
   }))
 );
 
@@ -422,19 +435,21 @@ const MainContent: React.FC = () => {
     setActiveTab(href, title || href);
   };
 
-  // Keep the latest auth flag available to long-lived event listeners.
+  // Keep the latest auth flag & tab selector available to long-lived event listeners.
   const isAuthenticatedRef = useRef(isAuthenticated);
   isAuthenticatedRef.current = isAuthenticated;
+  const handleSelectTabRef = useRef(handleSelectTab);
+  handleSelectTabRef.current = handleSelectTab;
 
   useEffect(() => {
-    const handleNav = (e: any) => {
-      if (e.detail?.tab) {
-        handleSelectTab(e.detail.tab, e.detail.title || e.detail.tab);
+    const handleNav = (e: Event) => {
+      const detail = (e as CustomEvent<{ tab?: string; title?: string }>).detail;
+      if (detail?.tab) {
+        handleSelectTabRef.current(detail.tab, detail.title || detail.tab);
       }
     };
     window.addEventListener('alsulaim_navigate', handleNav);
     return () => window.removeEventListener('alsulaim_navigate', handleNav);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Initialize Global Clickstream, Rage Click & Activity Telemetry (authenticated users only)
@@ -590,6 +605,10 @@ const MainContent: React.FC = () => {
       case 'government-hub':
       case 'gov-integration-hub':
         return <GovIntegrationHubPage />;
+
+      case 'multi-agent-orchestrator':
+      case 'multi-agent-hub':
+        return <MultiAgentOrchestratorPage />;
 
       case 'rent-contracts':
       case 'create-rent':
@@ -822,6 +841,12 @@ const MainContent: React.FC = () => {
       case 'hr-arrears-b2b':
       case 'hr-cards-rollover':
       case 'hr-workflows-pulse':
+        return <HRPage />;
+
+      case 'executive-interview-scheduler':
+      case 'executive-interviews':
+        return <ExecutiveInterviewSchedulerPage />;
+
       case 'hr-interview-scheduler':
       case 'interview-scheduler':
       case 'hr-interviews':
@@ -833,6 +858,11 @@ const MainContent: React.FC = () => {
       case 'hr-pro-hub':
       case 'hr':
         return <HRPage />;
+
+      case 'employee-housing':
+      case 'hr-employee-housing':
+      case 'staff-housing':
+        return <EmployeeHousingPage />;
 
       case 'reports':
       case 'reports-hub':
@@ -949,6 +979,12 @@ const MainContent: React.FC = () => {
       case 'warehouse-wms':
         return <KasWarehouseManagementPage />;
 
+      case 'kas-car-showroom':
+        return <KasCarShowroomPage />;
+
+      case 'kas-imal':
+        return <KasImalDivisionPage />;
+
       case 'kas-commercial':
         return <KasCommercialDivisionsPage />;
 
@@ -981,6 +1017,10 @@ const MainContent: React.FC = () => {
       case 'clients-portal':
         return <ClientPortalPage />;
 
+      case 'ewaa-portal':
+      case 'housing-portal':
+        return <EwaaStandalonePortalPage onLogout={handleLogout} />;
+
       case 'foreign-agency-portal':
       case 'agency-portal':
       case 'agent-portal':
@@ -995,22 +1035,33 @@ const MainContent: React.FC = () => {
     }
   };
 
+  const normalizedPathname =
+    typeof window !== 'undefined'
+      ? window.location.pathname.replace(/\/+$/, '') || '/'
+      : '/';
+
   const isPublicCareerPortal =
     typeof window !== 'undefined' &&
-    (window.location.pathname === '/careers' ||
+    (normalizedPathname === '/careers' ||
       new URLSearchParams(window.location.search).get('portal') === 'careers');
+
+  const isStandaloneEwaaHostname =
+    typeof window !== 'undefined' &&
+    resolvePortalContextFromHostname(window.location.hostname).mode === 'EWAA_PORTAL';
 
   if (isPublicCareerPortal) {
     return (
-      <Suspense fallback={<PageFallback />}>
-        <PublicCareerPortalView
-          onExitToErp={() => {
-            if (typeof window !== 'undefined') {
-              window.location.assign(window.location.origin + '/');
-            }
-          }}
-        />
-      </Suspense>
+      <ErrorBoundary resetKey="public-careers">
+        <Suspense fallback={<PageFallback />}>
+          <PublicCareerPortalView
+            onExitToErp={() => {
+              if (typeof window !== 'undefined') {
+                window.location.assign(window.location.origin + '/');
+              }
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -1018,28 +1069,32 @@ const MainContent: React.FC = () => {
     <>
       {flowState === 'landing' && (
         <div key="flow-landing" className="erp-flow-stage">
-          <Suspense fallback={<PageFallback />}>
-            <LandingPage onSelectCompany={(companyId: string) => {
-              navigateToCompanyLogin(companyId);
-            }} />
-          </Suspense>
+          <ErrorBoundary resetKey="flow-landing">
+            <Suspense fallback={<PageFallback />}>
+              <LandingPage onSelectCompany={(companyId: string) => {
+                navigateToCompanyLogin(companyId);
+              }} />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       )}
 
       {flowState === 'login' && (
         <div key="flow-login" className="erp-flow-stage">
-          <Suspense fallback={<PageFallback />}>
-            <LoginPage onLoginSuccess={(targetTab?: string, targetTitle?: string) => {
-              if (targetTab) {
-                useAppStore.setState({
-                  activeTab: targetTab,
-                  activeTabTitle: targetTitle || targetTab,
-                });
-              }
-              void import('./pages/AppLauncherPage');
-              setFlowState('welcome');
-            }} />
-          </Suspense>
+          <ErrorBoundary resetKey="flow-login">
+            <Suspense fallback={<PageFallback />}>
+              <LoginPage onLoginSuccess={(targetTab?: string, targetTitle?: string) => {
+                if (targetTab) {
+                  useAppStore.setState({
+                    activeTab: targetTab,
+                    activeTabTitle: targetTitle || targetTab,
+                  });
+                }
+                void import('./pages/AppLauncherPage');
+                setFlowState('welcome');
+              }} />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       )}
 
@@ -1052,32 +1107,104 @@ const MainContent: React.FC = () => {
         />
       )}
 
-      {flowState === 'launcher' && (
-        <div key="flow-launcher" className="erp-flow-stage">
-          <Suspense fallback={<PageFallback />}>
-            <AppLauncherPage onSelectApp={handleSelectTab} />
-          </Suspense>
-        </div>
-      )}
+      {isStandaloneEwaaHostname && (flowState === 'launcher' || flowState === 'workspace') ? (
+        <div key="flow-ewaa-standalone" className="erp-flow-stage">
+          <ErrorBoundary resetKey={`flow-ewaa-standalone-${activeTab}`}>
+            <Suspense fallback={<PageFallback />}>
+              {(() => {
+                const activeEwaaUser = user || authService.getCurrentUser();
+                if (authLoading && !activeEwaaUser) {
+                  return <PageFallback />;
+                }
+                const userCompany = String(activeEwaaUser?.company_id || '')
+                  .trim()
+                  .toUpperCase();
+                const isAuthorizedEwaa =
+                  Boolean(activeEwaaUser) &&
+                  !authService.isExternalAgency(activeEwaaUser) &&
+                  (userCompany !== 'KAS' || authService.isAdmin(activeEwaaUser)) &&
+                  ((authService.isTabAuthorizedForUser(activeEwaaUser, 'shelter') &&
+                    !isHrefBlocked('shelter')) ||
+                    (authService.isTabAuthorizedForUser(activeEwaaUser, 'shelter-suite') &&
+                      !isHrefBlocked('shelter-suite')) ||
+                    (authService.isTabAuthorizedForUser(activeEwaaUser, 'ewaa-operations') &&
+                      !isHrefBlocked('ewaa-operations')));
 
-      {flowState === 'workspace' && (
+                if (!isAuthorizedEwaa) {
+                  const scope = resolveDepartmentAndCompany(
+                    activeEwaaUser?.email || activeEwaaUser?.username || '',
+                    activeEwaaUser?.role,
+                    activeEwaaUser?.company_id,
+                    activeEwaaUser?.department_id
+                  );
+                  const deptMeta = CORPORATE_DEPARTMENTS[scope.departmentId as DepartmentId];
+                  return (
+                    <div
+                      className="max-w-md mx-auto mt-16 text-center bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-8"
+                      dir="rtl"
+                    >
+                      <div className="text-sm font-bold text-[#141414]">
+                        عزل الصلاحيات المؤسسي (RBAC) — بوابة الإيواء المستقلة
+                      </div>
+                      <p className="text-xs text-[#707070] mt-2 mb-5 leading-relaxed">
+                        حسابك مصرح له بالعمل ضمن ({deptMeta?.nameAr || 'قسمك المعتمد'}) ولا يملك صلاحية الدخول إلى بوابة عمليات الإيواء المستقلة.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleLogout()}
+                        className="h-10 px-5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        تسجيل الخروج والعودة للبوابة الرئيسية
+                      </button>
+                    </div>
+                  );
+                }
+
+                return <EwaaStandalonePortalPage onLogout={handleLogout} />;
+              })()}
+            </Suspense>
+          </ErrorBoundary>
+        </div>
+      ) : (
         <>
-          <AppShell
-            activeTab={activeTab}
-            activeTabTitle={activeTabTitle}
-            onSelectTab={handleSelectTab}
-            onOpenAppLauncher={() => setFlowState('launcher')}
-            onLogout={handleLogout}
-          >
-            <ErrorBoundary resetKey={activeTab}>
-              <Suspense fallback={<PageFallback />}>
-                {renderPage()}
+          {flowState === 'launcher' && (
+            <div key="flow-launcher" className="erp-flow-stage">
+              <ErrorBoundary resetKey="flow-launcher">
+                <Suspense fallback={<PageFallback />}>
+                  <AppLauncherPage onSelectApp={handleSelectTab} />
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          )}
+
+          {flowState === 'workspace' && (
+            <ErrorBoundary resetKey="flow-workspace">
+              <AppShell
+                activeTab={activeTab}
+                activeTabTitle={activeTabTitle}
+                onSelectTab={handleSelectTab}
+                onOpenAppLauncher={() => setFlowState('launcher')}
+                onLogout={handleLogout}
+              >
+                {!showLegalModal &&
+                  (user || authService.getCurrentUser()) &&
+                  !authService.isExternalAgency(user || authService.getCurrentUser()) && (
+                    <CloudSyncSessionActivationBanner
+                      email={(user || authService.getCurrentUser())!.email}
+                      fullName={(user || authService.getCurrentUser())!.full_name}
+                    />
+                  )}
+                <ErrorBoundary resetKey={activeTab}>
+                  <Suspense fallback={<PageFallback />}>
+                    {renderPage()}
+                  </Suspense>
+                </ErrorBoundary>
+              </AppShell>
+              <Suspense fallback={null}>
+                <QuickSearchModal onNavigate={handleSelectTab} />
               </Suspense>
             </ErrorBoundary>
-          </AppShell>
-          <Suspense fallback={null}>
-            <QuickSearchModal onNavigate={handleSelectTab} />
-          </Suspense>
+          )}
         </>
       )}
 
@@ -1181,24 +1308,59 @@ const MainContent: React.FC = () => {
 export const App: React.FC = () => {
   const signageParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const deskQrParam = signageParams?.get('desk_qr');
   const signageScreen = signageParams?.get('signage_screen');
   const signageCompany = signageParams?.get('company') || undefined;
+  const normalizedAppPathname =
+    typeof window !== 'undefined'
+      ? window.location.pathname.replace(/\/+$/, '') || '/'
+      : '/';
   const biometricNetworkConsole =
     (typeof window !== 'undefined' &&
-      (window.location.pathname === '/biometrics-lan' ||
-        window.location.pathname.startsWith('/iclock/cdata'))) ||
+      (normalizedAppPathname === '/biometrics-lan' ||
+        normalizedAppPathname.startsWith('/iclock/cdata'))) ||
     Boolean(signageParams?.get('biometric_network'));
+
+  if (deskQrParam) {
+    return (
+      <LanguageProvider>
+        <ErrorBoundary resetKey={`desk-qr-${deskQrParam}`}>
+          <Suspense fallback={<PageFallback />}>
+            <DeskQrPhoneScanPage
+              deskQrParam={deskQrParam}
+              onOpenPortal={() => {
+                if (typeof window !== 'undefined') {
+                  let hasSession = false;
+                  try {
+                    hasSession =
+                      window.sessionStorage?.getItem('ALSULAIM_SESSION_AUTHENTICATED_V2') === 'true';
+                  } catch {
+                    hasSession = false;
+                  }
+                  window.location.assign(
+                    `${window.location.origin}${hasSession ? '/launcher' : '/login'}`
+                  );
+                }
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      </LanguageProvider>
+    );
+  }
 
   if (signageScreen) {
     return (
       <LanguageProvider>
-        <Suspense fallback={<PageFallback />}>
-          <CorporateDigitalSignagePlayer
-            screenId={signageScreen}
-            companyCode={signageCompany}
-            standaloneMode
-          />
-        </Suspense>
+        <ErrorBoundary resetKey={`signage-${signageScreen}`}>
+          <Suspense fallback={<PageFallback />}>
+            <CorporateDigitalSignagePlayer
+              screenId={signageScreen}
+              companyCode={signageCompany}
+              standaloneMode
+            />
+          </Suspense>
+        </ErrorBoundary>
       </LanguageProvider>
     );
   }
@@ -1206,18 +1368,20 @@ export const App: React.FC = () => {
   if (biometricNetworkConsole) {
     return (
       <LanguageProvider>
-        <Suspense fallback={<PageFallback />}>
-          <NetworkBiometricDevicesHub
-            companyId={signageCompany || 'SAF'}
-            standaloneMode
-            onEnterErpWorkspace={() => {
-              if (typeof window !== 'undefined') {
-                window.location.assign(window.location.origin + '/');
-              }
-            }}
-          />
-          <UniversalNotificationToaster onNavigate={() => {}} />
-        </Suspense>
+        <ErrorBoundary resetKey="biometrics-lan">
+          <Suspense fallback={<PageFallback />}>
+            <NetworkBiometricDevicesHub
+              companyId={signageCompany || 'SAF'}
+              standaloneMode
+              onEnterErpWorkspace={() => {
+                if (typeof window !== 'undefined') {
+                  window.location.assign(window.location.origin + '/');
+                }
+              }}
+            />
+            <UniversalNotificationToaster onNavigate={() => {}} />
+          </Suspense>
+        </ErrorBoundary>
       </LanguageProvider>
     );
   }

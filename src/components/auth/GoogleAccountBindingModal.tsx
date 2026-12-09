@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, AlertCircle, ShieldCheck, X, Sparkles, Loader2, Mail } from 'lucide-react';
 import {
   authService,
@@ -33,6 +33,15 @@ export const GoogleAccountBindingModal: React.FC<GoogleAccountBindingModalProps>
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [approvedBinding, setApprovedBinding] = useState<ApprovedGoogleAccountBinding | null>(null);
+  const approveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (approveTimerRef.current !== null) {
+        window.clearTimeout(approveTimerRef.current);
+      }
+    };
+  }, []);
 
   const compKey = (user.company_id || 'ALL').toUpperCase();
   const companyNameAr =
@@ -69,7 +78,9 @@ export const GoogleAccountBindingModal: React.FC<GoogleAccountBindingModalProps>
         'تم اعتماد حساب Google بنجاح',
         `تم ربط حساب (${bindRes.data.googleEmail}) بملفك الوظيفي (${user.email}). يمكنك تسجيل الدخول عبر Google من المرة القادمة.`
       );
-      setTimeout(() => {
+      if (approveTimerRef.current !== null) window.clearTimeout(approveTimerRef.current);
+      approveTimerRef.current = window.setTimeout(() => {
+        approveTimerRef.current = null;
         onApproved(bindRes.data!);
       }, 900);
     } catch (err: any) {
@@ -116,7 +127,9 @@ export const GoogleAccountBindingModal: React.FC<GoogleAccountBindingModalProps>
       'تم اعتماد حساب Google الشخصي',
       `تم ربط (${bindRes.data.googleEmail}) بحسابك (${user.email}) لتسجيل الدخول منه بدءاً من المرة الثانية.`
     );
-    setTimeout(() => {
+    if (approveTimerRef.current !== null) window.clearTimeout(approveTimerRef.current);
+    approveTimerRef.current = window.setTimeout(() => {
+      approveTimerRef.current = null;
       onApproved(bindRes.data!);
     }, 900);
   };
@@ -127,12 +140,12 @@ export const GoogleAccountBindingModal: React.FC<GoogleAccountBindingModalProps>
       aria-modal="true"
       aria-labelledby="google-binding-modal-title"
       dir="rtl"
-      className="fixed inset-0 z-50 bg-[#141414]/65 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#141414]/65 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onRemindLater}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 sm:p-7 space-y-5 text-right"
+        className="bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] max-w-lg w-full max-h-[90vh] max-h-[90dvh] overflow-y-auto p-6 sm:p-7 space-y-5 text-right"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[#f0f0f0] pb-4">

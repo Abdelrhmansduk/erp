@@ -16,6 +16,9 @@ import { BusinessIllustration } from '../components/common/BusinessIllustration'
 import { CorporateAvatar } from '../components/common/CorporateAvatar';
 
 export interface CostCenterAllocationItem {
+  code: string;
+  name: string;
+  percent: number;
   costCenterCode: string;
   costCenterName: string;
   percentage: number;
@@ -82,8 +85,8 @@ const KAS_DEFAULT_COST_CENTERS: CostCenterRecord[] = [
     id: 'kas-cc-1',
     company_id: 'KAS',
     code: 'CC-KAS-SHW',
-    name: 'المعرض التجاري الرئيسي — الرياض',
-    manager_name: 'بلال اللبودي',
+    name: 'معرض السيارات الرئيسي — الرياض',
+    manager_name: 'باسل خالد اللبودى',
     budget: 0,
     actual_spent: 0,
     created_at: new Date().toISOString(),
@@ -158,16 +161,25 @@ export const CostCentersPage: React.FC = () => {
     const loadLiveCostCenterSources = async () => {
       try {
         const [hrEmps, legacyEmps, storeJvs, finJvs] = await Promise.all([
-          typeof (realErpDataStore as any).getCompanyRecords === 'function'
-            ? (realErpDataStore as any).getCompanyRecords('hr_employees', companyCode)
-            : realErpDataStore.getRecords('hr_employees'),
-          realErpDataStore.getRecords('employees'),
-          realErpDataStore.getRecords('company_journal_entries'),
-          realErpDataStore.getRecords('finance_journals'),
+          realErpDataStore.getRecords('hr_employees', [], activeCompanyId),
+          realErpDataStore.getRecords('employees', [], activeCompanyId),
+          realErpDataStore.getRecords('company_journal_entries', [], activeCompanyId),
+          realErpDataStore.getRecords('finance_journals', [], activeCompanyId),
         ]);
         if (!mounted) return;
+
+        const filterForActiveCompany = (rows: any[]) => {
+          const scoped = scopeRecordsForCompany(Array.isArray(rows) ? rows : [], activeCompanyId, []);
+          if (activeCompanyId === 'all') {
+            return scoped.filter((r) => String(r?.company_id || 'SAF').toUpperCase() !== 'KAS');
+          }
+          return scoped.filter(
+            (r) => String(r?.company_id || 'SAF').toUpperCase() === activeCompanyId.toUpperCase()
+          );
+        };
+
         const mergedMap = new Map<string, Record<string, any>>();
-        [...(Array.isArray(legacyEmps) ? legacyEmps : []), ...(Array.isArray(hrEmps) ? hrEmps : [])].forEach((emp: any) => {
+        [...filterForActiveCompany(legacyEmps), ...filterForActiveCompany(hrEmps)].forEach((emp: any) => {
           const key = String(emp?.id || emp?.employee_id || emp?.national_id || emp?.name || '');
           if (key) {
             mergedMap.set(key, { ...mergedMap.get(key), ...emp, id: emp.id || key });
@@ -175,12 +187,14 @@ export const CostCentersPage: React.FC = () => {
         });
         const empList = Array.from(mergedMap.values());
         setLiveEmployees(empList);
-        if (empList.length > 0 && !assignEmployeeId) {
-          setAssignEmployeeId(String(empList[0].id));
-        }
+        setAssignEmployeeId((prev) => {
+          if (empList.length === 0) return '';
+          if (prev && empList.some((e) => String(e.id) === prev)) return prev;
+          return String(empList[0].id);
+        });
         setLiveStoreJournals([
-          ...(Array.isArray(storeJvs) ? storeJvs : []),
-          ...(Array.isArray(finJvs) ? finJvs : []),
+          ...filterForActiveCompany(storeJvs),
+          ...filterForActiveCompany(finJvs),
         ]);
       } catch {
         // Fallback if store read fails
@@ -190,13 +204,9 @@ export const CostCentersPage: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [companyCode, refreshTick]);
+  }, [activeCompanyId, companyCode, refreshTick]);
 
   const engineJournals = useMemo(() => {
-    const anyEngine = journalEngine as any;
-    if (typeof anyEngine.getEntries === 'function') {
-      return anyEngine.getEntries(activeCompanyId);
-    }
     return journalEngine.getJournalsByCompany(activeCompanyId);
   }, [activeCompanyId, refreshTick, costCenters.length]);
 
@@ -206,6 +216,8 @@ export const CostCentersPage: React.FC = () => {
       {
         allocatedEmployees: AllocatedEmployeeSummary[];
         totalWeightedMonthlyCost: number;
+        totalWeightedGrossSalary: number;
+        totalWeightedIas19Accrual: number;
         totalPostedJournalsAmount: number;
         postedJournalItems: Array<{
           id: string;
@@ -218,40 +230,62 @@ export const CostCentersPage: React.FC = () => {
       }
     > = {};
 
-    costCenters.forEach((cc, ccIdx) => {
-      const allocatedEmployees: AllocatedEmployeeSummary[] = [];
+    // Pre-resolve primary department fallback per unassigned employee so an employee is NEVER assigned >100% or by modulo
+    const deptFallbackCenterByEmpId = new Map<string, string>();
+    liveEmployees.forEach((emp) => {
+      const hasExplicitAllocs =
+        Array.isArray(emp.cost_center_allocations) && emp.cost_center_allocations.length > 0;
+      const hasExplicitCode = Boolean(
+        String(emp.cost_center_code || '').trim() || String(emp.cost_center || '').trim()
+      );
+      if (hasExplicitAllocs || hasExplicitCode) return;
 
-      liveEmployees.forEach((emp, empIdx) => {
+      const deptStr = String(emp.department || emp.branch || emp.job_title || '');
+      if (!deptStr) return;
+      const matchedCc = costCenters.find(
+        (cc) =>
+          (cc.code.includes('OPS') &&
+            (deptStr.includes('استقدام') || deptStr.includes('عمليات') || deptStr.includes('مساند'))) ||
+          (cc.code.includes('RENT') &&
+            (deptStr.includes('تأجير') || deptStr.includes('تشغيل') || deptStr.includes('سائق'))) ||
+          (cc.code.includes('SHELTER') &&
+            (deptStr.includes('إيواء') || deptStr.includes('تغذية') || deptStr.includes('رعاية')))
+      );
+      if (matchedCc) {
+        deptFallbackCenterByEmpId.set(String(emp.id), matchedCc.code);
+      }
+    });
+
+    costCenters.forEach((cc) => {
+      const allocatedEmployees: AllocatedEmployeeSummary[] = [];
+      let sumWeightedGross = 0;
+      let sumWeightedIas19 = 0;
+
+      liveEmployees.forEach((emp) => {
         const rawAllocs: any[] = Array.isArray(emp.cost_center_allocations)
           ? emp.cost_center_allocations
           : [];
         let matchedPct = 0;
 
         if (rawAllocs.length > 0) {
-          const found = rawAllocs.find(
+          const matchingRows = rawAllocs.filter(
             (a) =>
               String(a.costCenterCode || a.code || '').toLowerCase() === cc.code.toLowerCase() ||
               String(a.costCenterName || a.name || '').trim() === cc.name.trim()
           );
-          if (found) {
-            matchedPct = Number(found.percentage ?? found.percent ?? 0);
+          if (matchingRows.length > 0) {
+            matchedPct = matchingRows.reduce(
+              (s, a) => s + (Number(a.percentage ?? a.percent ?? 0) || 0),
+              0
+            );
           }
         } else if (
           String(emp.cost_center_code || '').toLowerCase() === cc.code.toLowerCase() ||
           String(emp.cost_center || '').trim() === cc.name.trim()
         ) {
-          matchedPct = Number(emp.allocation_percent ?? 100);
-        } else {
-          // Deterministic department/branch fallback when employee has no explicit cost_center_allocations yet
-          const deptStr = String(emp.department || emp.branch || emp.job_title || '');
-          if (
-            (cc.code.includes('OPS') && (deptStr.includes('استقدام') || deptStr.includes('عمليات') || deptStr.includes('مساند'))) ||
-            (cc.code.includes('RENT') && (deptStr.includes('تأجير') || deptStr.includes('تشغيل') || deptStr.includes('سائق'))) ||
-            (cc.code.includes('SHELTER') && (deptStr.includes('إيواء') || deptStr.includes('تغذية') || deptStr.includes('رعاية'))) ||
-            (costCenters.length > 0 && empIdx % costCenters.length === ccIdx)
-          ) {
-            matchedPct = 100;
-          }
+          matchedPct = Math.min(100, Math.max(0, Number(emp.allocation_percent ?? 100) || 0));
+        } else if (deptFallbackCenterByEmpId.get(String(emp.id)) === cc.code) {
+          matchedPct = 100;
         }
 
         if (matchedPct > 0) {
@@ -265,10 +299,14 @@ export const CostCentersPage: React.FC = () => {
           const monthlyEosbAccrual = monthlyGrossSalary / 24;
           const monthlyLeaveAccrual = (monthlyGrossSalary * 21) / 360;
           const monthlyTicketAccrual = Number(emp.annual_ticket_amount ?? 2400) / 12;
-          const monthlyIas19Accrual = Math.round((monthlyEosbAccrual + monthlyLeaveAccrual + monthlyTicketAccrual) * 100) / 100;
+          const monthlyIas19Accrual =
+            Math.round((monthlyEosbAccrual + monthlyLeaveAccrual + monthlyTicketAccrual) * 100) / 100;
 
+          const weight = matchedPct / 100;
+          sumWeightedGross += monthlyGrossSalary * weight;
+          sumWeightedIas19 += monthlyIas19Accrual * weight;
           const weightedMonthlyCost =
-            Math.round(((monthlyGrossSalary + monthlyIas19Accrual) * (matchedPct / 100)) * 100) / 100;
+            Math.round((monthlyGrossSalary + monthlyIas19Accrual) * weight * 100) / 100;
 
           allocatedEmployees.push({
             employeeId: String(emp.id),
@@ -286,8 +324,11 @@ export const CostCentersPage: React.FC = () => {
 
       const totalWeightedMonthlyCost =
         Math.round(allocatedEmployees.reduce((sum, item) => sum + item.weightedMonthlyCost, 0) * 100) / 100;
+      const totalWeightedGrossSalary = Math.round(sumWeightedGross * 100) / 100;
+      const totalWeightedIas19Accrual =
+        Math.round((totalWeightedMonthlyCost - totalWeightedGrossSalary) * 100) / 100;
 
-      // Collect posted journal entries for this cost center from journalEngine + realErpDataStore
+      // Collect posted journal entries for this cost center (deduplicated across journalEngine + store)
       const postedJournalItems: Array<{
         id: string;
         entryNumber: string;
@@ -296,50 +337,100 @@ export const CostCentersPage: React.FC = () => {
         amount: number;
         sourceModule: string;
       }> = [];
-      const seenJournalIds = new Set<string>();
+      const seenJournalKeys = new Set<string>();
 
-      engineJournals.forEach((j: any) => {
-        const matchedLines = (Array.isArray(j.lines) ? j.lines : []).filter(
+      engineJournals
+        .filter((j: any) => !j.status || j.status === 'POSTED')
+        .forEach((j: any) => {
+          const allLines = Array.isArray(j.lines) ? j.lines : [];
+          const matchedLines = allLines.filter(
+            (l: any) =>
+              l.costCenterCode === cc.code ||
+              l.costCenterName === cc.name ||
+              (!l.costCenterCode && j.costCenterCode === cc.code)
+          );
+          if (matchedLines.length > 0) {
+            const expOrAssetDebit = matchedLines
+              .filter((l: any) => !String(l.accountCode || '').startsWith('4'))
+              .reduce((s: number, l: any) => s + (Number(l.debit || 0) - Number(l.credit || 0)), 0);
+            const revCredit = matchedLines
+              .filter((l: any) => String(l.accountCode || '').startsWith('4'))
+              .reduce((s: number, l: any) => s + (Number(l.credit || 0) - Number(l.debit || 0)), 0);
+            const lineDebitSum = matchedLines.reduce((s: number, l: any) => s + Number(l.debit || 0), 0);
+            const lineCreditSum = matchedLines.reduce((s: number, l: any) => s + Number(l.credit || 0), 0);
+            const amt =
+              Math.round(
+                (expOrAssetDebit > 0
+                  ? expOrAssetDebit
+                  : revCredit > 0
+                  ? revCredit
+                  : Math.max(lineDebitSum, lineCreditSum)) * 100
+              ) / 100;
+
+            const jId = String(j.id || j.entryNumber || '');
+            const entryNo = String(j.entryNumber || jId);
+            const srcRef = String(j.sourceReference || '');
+            const isDup =
+              (jId && seenJournalKeys.has(jId)) ||
+              (entryNo && seenJournalKeys.has(entryNo)) ||
+              (srcRef && seenJournalKeys.has(`ref:${srcRef}`));
+
+            if (!isDup && amt > 0) {
+              if (jId) seenJournalKeys.add(jId);
+              if (entryNo) seenJournalKeys.add(entryNo);
+              if (srcRef) seenJournalKeys.add(`ref:${srcRef}`);
+              postedJournalItems.push({
+                id: jId || entryNo,
+                entryNumber: entryNo,
+                entryDate: String(j.entryDate || new Date().toISOString().slice(0, 10)),
+                description: String(j.description || 'قيد يومية على مركز التكلفة'),
+                amount: amt,
+                sourceModule: String(j.sourceModule || 'JOURNAL_ENGINE'),
+              });
+            }
+          }
+        });
+
+      liveStoreJournals.forEach((sj: any) => {
+        const jId = String(sj.id || '');
+        const entryNo = String(sj.entry_number || sj.ref_no || jId);
+        const srcRef = String(sj.source_reference || '');
+        const isDup =
+          (jId && seenJournalKeys.has(jId)) ||
+          (entryNo && seenJournalKeys.has(entryNo)) ||
+          (srcRef && seenJournalKeys.has(`ref:${srcRef}`));
+        if (isDup) return;
+
+        const sjLines = Array.isArray(sj.lines) ? sj.lines : [];
+        const matchedLines = sjLines.filter(
           (l: any) =>
-            l.costCenterCode === cc.code ||
-            j.costCenterCode === cc.code ||
-            l.costCenterName === cc.name
+            (l.costCenterCode || l.cost_center_code) === cc.code ||
+            (l.costCenterName || l.cost_center_name) === cc.name
         );
+        const sjCc = String(sj.cost_center_code || sj.costCenterCode || '');
+        const headerMatches = sjCc === cc.code || String(sj.cost_center_name || '') === cc.name;
+
+        let amt = 0;
         if (matchedLines.length > 0) {
           const lineDebit = matchedLines.reduce((s: number, l: any) => s + Number(l.debit || 0), 0);
           const lineCredit = matchedLines.reduce((s: number, l: any) => s + Number(l.credit || 0), 0);
-          const amt = Math.max(lineDebit, lineCredit, Number(j.totalDebit || 0));
-          const jId = String(j.id || j.entryNumber);
-          if (!seenJournalIds.has(jId) && amt > 0) {
-            seenJournalIds.add(jId);
-            postedJournalItems.push({
-              id: jId,
-              entryNumber: String(j.entryNumber || jId),
-              entryDate: String(j.entryDate || new Date().toISOString().slice(0, 10)),
-              description: String(j.description || 'قيد يومية على مركز التكلفة'),
-              amount: amt,
-              sourceModule: String(j.sourceModule || 'JOURNAL_ENGINE'),
-            });
-          }
+          amt = Math.round(Math.max(lineDebit, lineCredit) * 100) / 100;
+        } else if (headerMatches && sjLines.length === 0) {
+          amt = Math.round((Number(sj.total_debit ?? sj.amount ?? 0) || 0) * 100) / 100;
         }
-      });
 
-      liveStoreJournals.forEach((sj: any) => {
-        const sjCc = String(sj.cost_center_code || sj.costCenterCode || '');
-        if (sjCc === cc.code || String(sj.cost_center_name || '') === cc.name) {
-          const jId = String(sj.id || sj.entry_number || '');
-          const amt = Number(sj.total_debit ?? sj.amount ?? 0);
-          if (jId && !seenJournalIds.has(jId) && amt > 0) {
-            seenJournalIds.add(jId);
-            postedJournalItems.push({
-              id: jId,
-              entryNumber: String(sj.entry_number || jId),
-              entryDate: String(sj.entry_date || sj.date || new Date().toISOString().slice(0, 10)),
-              description: String(sj.description || 'قيد محاسبي مرحل'),
-              amount: amt,
-              sourceModule: String(sj.source_module || 'HR_FINANCE'),
-            });
-          }
+        if ((jId || entryNo) && amt > 0) {
+          if (jId) seenJournalKeys.add(jId);
+          if (entryNo) seenJournalKeys.add(entryNo);
+          if (srcRef) seenJournalKeys.add(`ref:${srcRef}`);
+          postedJournalItems.push({
+            id: jId || entryNo,
+            entryNumber: entryNo,
+            entryDate: String(sj.entry_date || sj.date || new Date().toISOString().slice(0, 10)),
+            description: String(sj.description || 'قيد محاسبي مرحل'),
+            amount: amt,
+            sourceModule: String(sj.source_module || 'HR_FINANCE'),
+          });
         }
       });
 
@@ -349,6 +440,8 @@ export const CostCentersPage: React.FC = () => {
       map[cc.code] = {
         allocatedEmployees,
         totalWeightedMonthlyCost,
+        totalWeightedGrossSalary,
+        totalWeightedIas19Accrual,
         totalPostedJournalsAmount,
         postedJournalItems,
       };
@@ -362,32 +455,73 @@ export const CostCentersPage: React.FC = () => {
     employeeId: string,
     newPct: number
   ) => {
-    const cleanPct = Math.max(0, Math.min(100, Math.round(Number(newPct) || 0)));
+    const rawNumeric = Number(newPct);
+    if (!Number.isFinite(rawNumeric) || rawNumeric < 0 || rawNumeric > 100) {
+      addNotification({
+        title: 'نسبة التحميل غير صالحة',
+        message: 'يجب أن تكون نسبة تحميل مركز التكلفة بين 0% و 100%.',
+        type: 'warning',
+      });
+      return;
+    }
+    const cleanPct = Math.round(rawNumeric * 100) / 100;
     const emp = liveEmployees.find((e) => String(e.id) === String(employeeId));
     if (!emp) return;
 
     const existingAllocs: CostCenterAllocationItem[] = Array.isArray(emp.cost_center_allocations)
-      ? emp.cost_center_allocations.map((a: any) => ({
-          costCenterCode: String(a.costCenterCode || a.code || ''),
-          costCenterName: String(a.costCenterName || a.name || ''),
-          percentage: Number(a.percentage ?? a.percent ?? 0),
-        }))
-      : [
+      ? emp.cost_center_allocations
+          .map((a: any) => {
+            const cCode = String(a.costCenterCode || a.code || '').trim();
+            const cName = String(a.costCenterName || a.name || cCode).trim();
+            const pct = Number(a.percentage ?? a.percent ?? 0) || 0;
+            return {
+              code: cCode,
+              name: cName,
+              percent: pct,
+              costCenterCode: cCode,
+              costCenterName: cName,
+              percentage: pct,
+            };
+          })
+          .filter((a: CostCenterAllocationItem) => Boolean(a.code) && a.percent > 0)
+      : emp.cost_center_code
+      ? [
           {
-            costCenterCode: targetCc.code,
-            costCenterName: targetCc.name,
-            percentage: cleanPct,
+            code: String(emp.cost_center_code),
+            name: String(emp.cost_center || emp.cost_center_code),
+            percent: Number(emp.allocation_percent ?? 100) || 0,
+            costCenterCode: String(emp.cost_center_code),
+            costCenterName: String(emp.cost_center || emp.cost_center_code),
+            percentage: Number(emp.allocation_percent ?? 100) || 0,
           },
-        ];
+        ]
+      : [];
 
     const otherAllocs = existingAllocs.filter(
       (a) => a.costCenterCode.toLowerCase() !== targetCc.code.toLowerCase()
     );
+    const otherTotal = Math.round(
+      otherAllocs.reduce((sum, a) => sum + (Number(a.percentage) || 0), 0) * 100
+    ) / 100;
+
+    if (otherTotal + cleanPct > 100.001) {
+      const maxRemaining = Math.max(0, Math.round((100 - otherTotal) * 100) / 100);
+      addNotification({
+        title: 'تجاوز سقف التوزيع الكلي (100%)',
+        message: `إجمالي نسب تحميل الموظف (${emp.name || emp.full_name}) على المراكز الأخرى يبلغ (${otherTotal}%). الحد الأقصى المتاح لهذا المركز هو (${maxRemaining}%).`,
+        type: 'error',
+      });
+      return;
+    }
+
     const updatedAllocs: CostCenterAllocationItem[] =
       cleanPct > 0
         ? [
             ...otherAllocs,
             {
+              code: targetCc.code,
+              name: targetCc.name,
+              percent: cleanPct,
               costCenterCode: targetCc.code,
               costCenterName: targetCc.name,
               percentage: cleanPct,
@@ -395,10 +529,11 @@ export const CostCentersPage: React.FC = () => {
           ]
         : otherAllocs;
 
+    const primaryAlloc = updatedAllocs[0];
     const updatedFields = {
-      cost_center_code: targetCc.code,
-      cost_center: targetCc.name,
-      allocation_percent: cleanPct,
+      cost_center_code: primaryAlloc ? primaryAlloc.code : '',
+      cost_center: primaryAlloc ? primaryAlloc.name : '',
+      allocation_percent: updatedAllocs.reduce((s, a) => s + a.percent, 0),
       cost_center_allocations: updatedAllocs,
     };
 
@@ -412,7 +547,7 @@ export const CostCentersPage: React.FC = () => {
 
     addNotification({
       title: 'تحديث توزيع مركز التكلفة للموظف',
-      message: `تم اعتماد تحميل الموظف (${emp.name || emp.full_name}) بنسبة ${cleanPct}% على (${targetCc.name} - ${targetCc.code}) في قاعدة البيانات الحية.`,
+      message: `تم اعتماد تحميل الموظف (${emp.name || emp.full_name}) بنسبة ${cleanPct}% على (${targetCc.name} - ${targetCc.code}) بإجمالي توزيع (${updatedFields.allocation_percent}%).`,
       type: 'success',
     });
   };
@@ -423,11 +558,69 @@ export const CostCentersPage: React.FC = () => {
 
     const targetCompany = (activeCompanyId !== 'all' ? activeCompanyId : 'SAF') as any;
     const totalAmt = metrics.totalWeightedMonthlyCost;
+    const grossPart = Math.max(0, metrics.totalWeightedGrossSalary);
+    const ias19Part = Math.max(0, Math.round((totalAmt - grossPart) * 100) / 100);
+    const entryDate = new Date().toISOString().slice(0, 10);
     const refNo = `CC-HR-${targetCc.code}-${Date.now().toString().slice(-4)}`;
     const desc = `تحميل رواتب ومخصصات IAS 19 لعدد (${metrics.allocatedEmployees.length}) موظفين على ${targetCc.name} [${targetCc.code}]`;
 
+    const jvLines: Array<{
+      accountCode: string;
+      accountName: string;
+      description: string;
+      debit: number;
+      credit: number;
+      costCenterCode: string;
+      costCenterName: string;
+    }> = [];
+
+    if (grossPart > 0) {
+      jvLines.push(
+        {
+          accountCode: '530101',
+          accountName: 'الرواتب الأساسية وبدلات السكن والنقل للموظفين الإداريين',
+          description: `${desc} — الرواتب والبدلات`,
+          debit: grossPart,
+          credit: 0,
+          costCenterCode: targetCc.code,
+          costCenterName: targetCc.name,
+        },
+        {
+          accountCode: '210201',
+          accountName: 'الرواتب والأجور المستحقة وأمانات التأمينات الاجتماعية (WPS & GOSI)',
+          description: `${desc} — رواتب مستحقة`,
+          debit: 0,
+          credit: grossPart,
+          costCenterCode: targetCc.code,
+          costCenterName: targetCc.name,
+        }
+      );
+    }
+    if (ias19Part > 0) {
+      jvLines.push(
+        {
+          accountCode: '530102',
+          accountName: 'حصة الشركة في التأمينات الاجتماعية والتأمين الطبي ومكافأة نهاية الخدمة',
+          description: `${desc} — مخصصات IAS 19`,
+          debit: ias19Part,
+          credit: 0,
+          costCenterCode: targetCc.code,
+          costCenterName: targetCc.name,
+        },
+        {
+          accountCode: '220301',
+          accountName: 'مخصص مكافأة نهاية الخدمة للكادر الإداري والعمليات (تقييم اكتواري IAS 19)',
+          description: `${desc} — مخصص مكافأة نهاية الخدمة`,
+          debit: 0,
+          credit: ias19Part,
+          costCenterCode: targetCc.code,
+          costCenterName: targetCc.name,
+        }
+      );
+    }
+
     const res = journalEngine.createJournalEntry(targetCompany, {
-      entryDate: new Date().toISOString().slice(0, 10),
+      entryDate,
       entryType: 'AUTOMATIC',
       sourceModule: 'HR_COST_CENTER_ALLOCATION',
       sourceReference: refNo,
@@ -435,33 +628,25 @@ export const CostCentersPage: React.FC = () => {
       costCenterCode: targetCc.code,
       createdBy: 'محرك توزيع مراكز التكلفة وIAS 19',
       autoPost: true,
-      lines: [
-        {
-          accountCode: '530101',
-          accountName: 'رواتب وأجور ومخصصات الموارد البشرية (IAS 19)',
-          description: desc,
-          debit: totalAmt,
-          credit: 0,
-          costCenterCode: targetCc.code,
-          costCenterName: targetCc.name,
-        },
-        {
-          accountCode: '220101',
-          accountName: 'مخصصات ومستحقات الموظفين المتراكمة (IAS 19)',
-          description: desc,
-          debit: 0,
-          credit: totalAmt,
-          costCenterCode: targetCc.code,
-          costCenterName: targetCc.name,
-        },
-      ],
+      lines: jvLines,
     });
 
+    if (res.error || !res.entry) {
+      addNotification({
+        title: 'تعذر ترحيل قيد تحميل الكوادر (الفترة مقفلة)',
+        message: res.error || 'الفترة المحاسبية مقفلة مالياً — لم يتم تعديل مصروفات المركز.',
+        type: 'error',
+      });
+      return;
+    }
+
     await realErpDataStore.addRecord('company_journal_entries', {
-      id: res.entry?.id || `JV-CCHR-${Date.now()}`,
+      id: res.entry.id,
       company_id: targetCompany,
-      entry_number: res.entry?.entryNumber || refNo,
-      entry_date: new Date().toISOString().slice(0, 10),
+      entry_number: res.entry.entryNumber,
+      ref_no: res.entry.entryNumber,
+      entry_date: entryDate,
+      date: entryDate,
       entry_type: 'AUTOMATIC',
       source_module: 'HR_COST_CENTER_ALLOCATION',
       source_reference: refNo,
@@ -471,6 +656,8 @@ export const CostCentersPage: React.FC = () => {
       status: 'POSTED',
       cost_center_code: targetCc.code,
       cost_center_name: targetCc.name,
+      lines: res.entry.lines,
+      _autoJournalPosted: true,
       created_by: 'محرك توزيع مراكز التكلفة وIAS 19',
       created_at: new Date().toISOString(),
     });
@@ -485,7 +672,7 @@ export const CostCentersPage: React.FC = () => {
     setRefreshTick((t) => t + 1);
     addNotification({
       title: 'تم ترحيل قيد تحميل الكوادر ومخصصات IAS 19',
-      message: `تم ترحيل القيد (${res.entry?.entryNumber || refNo}) بقيمة ${totalAmt.toLocaleString()} ⃁ على مركز التكلفة (${targetCc.code}).`,
+      message: `تم ترحيل القيد (${res.entry.entryNumber}) بقيمة ${totalAmt.toLocaleString()} ⃁ على مركز التكلفة (${targetCc.code}).`,
       type: 'success',
     });
   };
@@ -494,10 +681,46 @@ export const CostCentersPage: React.FC = () => {
     e.preventDefault();
     if (!selectedCostCenterForExpense || !expenseAmount) return;
 
-    const amt = parseFloat(expenseAmount) || 0;
-    const newSpent = (selectedCostCenterForExpense.actual_spent || 0) + amt;
+    const amt = Math.round((parseFloat(expenseAmount) || 0) * 100) / 100;
+    if (amt <= 0) {
+      addNotification({
+        title: 'قيمة المصروف غير صالحة',
+        message: 'يرجى إدخال مبلغ مصروف أكبر من صفر.',
+        type: 'warning',
+      });
+      return;
+    }
 
-    // 1. Update cost center actual_spent
+    const entryDate = new Date().toISOString().slice(0, 10);
+    const targetCompany = (activeCompanyId !== 'all' ? activeCompanyId : 'SAF') as any;
+    const voucherId = `VOUCH-CC-${Date.now().toString().slice(-5)}`;
+    const voucherNo = `PAY-CC-${Date.now().toString().slice(-4)}`;
+    const jvDesc = `قيد مصروف مركز تكلفة (${selectedCostCenterForExpense.name}): ${expenseDescription || 'مصروفات تشغيلية'}`;
+
+    // 1. Post balanced double-entry Journal Entry via journalEngine FIRST and enforce period locks
+    const postedRes = journalEngine.autoPostOperationalTransaction({
+      companyId: targetCompany,
+      transactionType: 'COST_CENTER_EXPENSE',
+      referenceNumber: voucherNo,
+      entryDate,
+      description: jvDesc,
+      amount: amt,
+      paymentChannel: expensePaymentMethod.includes('نقد') ? 'CASH' : 'BANK',
+      costCenterCode: selectedCostCenterForExpense.code,
+      createdBy: 'إدارة مراكز التكلفة',
+    });
+
+    if (postedRes.error || !postedRes.entry) {
+      addNotification({
+        title: 'تعذر قيد المصروف (الفترة المالية مقفلة)',
+        message: postedRes.error || 'لا يمكن قيد المصروف في فترة محاسبية مقفلة.',
+        type: 'error',
+      });
+      return;
+    }
+
+    // 2. Update cost center actual_spent only after journalEngine succeeds
+    const newSpent = Math.round(((selectedCostCenterForExpense.actual_spent || 0) + amt) * 100) / 100;
     await updateItem.mutateAsync({
       id: selectedCostCenterForExpense.id,
       data: {
@@ -505,56 +728,54 @@ export const CostCentersPage: React.FC = () => {
       },
     });
 
-    // 2. Automatically register a disbursement voucher in 'vouchers'
+    // 3. Register disbursement voucher with _autoJournalPosted: true to prevent 2x auto-posting
     const voucher = {
-      id: `VOUCH-CC-${Date.now().toString().slice(-5)}`,
-      voucher_number: `PAY-CC-${Date.now().toString().slice(-4)}`,
+      id: voucherId,
+      voucher_number: voucherNo,
+      voucher_no: voucherNo,
       voucher_type: 'سند صرف',
-      date: new Date().toISOString().slice(0, 10),
+      type: 'صرف',
+      date: entryDate,
       beneficiary: expenseBeneficiary || selectedCostCenterForExpense.name,
+      payee: expenseBeneficiary || selectedCostCenterForExpense.name,
       amount: amt,
       payment_method: expensePaymentMethod,
+      cost_center: selectedCostCenterForExpense.code,
+      branch: selectedCostCenterForExpense.name,
       description: `مصروف مسجل على ${selectedCostCenterForExpense.name} [${selectedCostCenterForExpense.code}]: ${expenseDescription}`,
       status: 'معتمد ومصروف',
       created_by: 'إدارة مراكز التكلفة',
-      company_id: activeCompanyId !== 'all' ? activeCompanyId : 'SAF',
+      company_id: targetCompany,
+      _autoJournalPosted: true,
       created_at: new Date().toISOString(),
     };
     await realErpDataStore.addRecord('vouchers', voucher);
 
-    // 3. Automatically post balanced double-entry Journal Entry via journalEngine (syncing COA + 211-account IFRS Trial Balance)
-    const targetCompany = (activeCompanyId !== 'all' ? activeCompanyId : 'SAF') as any;
-    const postedRes = journalEngine.autoPostOperationalTransaction({
-      companyId: targetCompany,
-      transactionType: 'COST_CENTER_EXPENSE',
-      referenceNumber: voucher.voucher_number,
-      description: `قيد مصروف مركز تكلفة (${selectedCostCenterForExpense.name}): ${expenseDescription || 'مصروفات تشغيلية'}`,
-      amount: amt,
-      paymentChannel: expensePaymentMethod.includes('نقد') ? 'CASH' : 'BANK',
-      costCenterCode: selectedCostCenterForExpense.code,
-      createdBy: 'إدارة مراكز التكلفة',
-    });
-
     const newJournal = {
-      id: postedRes.entry?.id || `JV-${Date.now()}`,
+      id: postedRes.entry.id,
       company_id: targetCompany,
-      entry_number: postedRes.entry?.entryNumber || `JV-EXP-${Date.now().toString().slice(-6)}`,
-      entry_date: new Date().toISOString().slice(0, 10),
+      entry_number: postedRes.entry.entryNumber,
+      ref_no: postedRes.entry.entryNumber,
+      entry_date: entryDate,
+      date: entryDate,
       entry_type: 'AUTOMATIC',
       source_module: 'EXPENSE',
-      source_reference: voucher.id,
-      description: `قيد مصروف مركز تكلفة (${selectedCostCenterForExpense.name}): ${expenseDescription || 'مصروفات تشغيلية'}`,
+      source_reference: voucherNo,
+      description: jvDesc,
       total_debit: amt,
       total_credit: amt,
       status: 'POSTED',
       branch_name: 'فرع الرياض الرئيسي',
       cost_center_code: selectedCostCenterForExpense.code,
+      lines: postedRes.entry.lines,
+      _autoJournalPosted: true,
       created_by: 'النظام المحاسبي الآلي',
       approved_by: 'المدير المالي',
       created_at: new Date().toISOString(),
     };
     await realErpDataStore.addRecord('company_journal_entries', newJournal);
 
+    setRefreshTick((t) => t + 1);
     addNotification({
       title: 'تسجيل مصروف وترحيل القيد لميزان المراجعة',
       message: `تم قيد مصروف بقيمة ${amt.toLocaleString()} ⃁ على (${selectedCostCenterForExpense.name}) وترحيل القيد المزدوج (#${newJournal.entry_number}) إلى شجرة الحسابات وميزان المراجعة IFRS.`,
@@ -579,7 +800,7 @@ export const CostCentersPage: React.FC = () => {
       code,
       name,
       manager_name: managerName || 'مشرف القسم',
-      budget: parseFloat(budget) || 50000,
+      budget: parseFloat(budget) || 0,
       actual_spent: 0,
     };
 
@@ -587,7 +808,7 @@ export const CostCentersPage: React.FC = () => {
     setShowAddModal(false);
     setName('');
     setManagerName('');
-    setBudget('50000');
+    setBudget('0');
   };
 
   const filteredCostCenters = costCenters.filter(
@@ -883,30 +1104,36 @@ export const CostCentersPage: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-[#e0e0e0]">
               {(() => {
-                const companyJournals = journalEngine.getJournalsByCompany(activeCompanyId);
-                return filteredCostCenters.map((cc, idx) => {
-                  const ccLines = companyJournals
-                    .filter((j) => j.status === 'POSTED')
-                    .flatMap((j) => j.lines)
-                    .filter((l) => l.costCenterCode === cc.code);
+                const companyJournals = engineJournals.filter((j: any) => j.status === 'POSTED');
+                return filteredCostCenters.map((cc) => {
+                  let ledgerRev = 0;
+                  let ledgerExp = 0;
+                  let selfPostedCcExp = 0;
 
-                  const ledgerRev = ccLines
-                    .filter((l) => String(l.accountCode).startsWith('4'))
-                    .reduce((s, l) => s + (Number(l.credit) - Number(l.debit)), 0);
-                  const ledgerExp = ccLines
-                    .filter((l) => String(l.accountCode).startsWith('5'))
-                    .reduce((s, l) => s + (Number(l.debit) - Number(l.credit)), 0);
+                  companyJournals.forEach((j: any) => {
+                    const isSelfRecorded =
+                      j.sourceModule === 'COST_CENTER_EXPENSE' ||
+                      j.sourceModule === 'HR_COST_CENTER_ALLOCATION';
+                    (Array.isArray(j.lines) ? j.lines : []).forEach((l: any) => {
+                      if (l.costCenterCode !== cc.code) return;
+                      const acc = String(l.accountCode || '');
+                      if (acc.startsWith('4')) {
+                        ledgerRev += (Number(l.credit) || 0) - (Number(l.debit) || 0);
+                      } else if (acc.startsWith('5')) {
+                        const netExp = (Number(l.debit) || 0) - (Number(l.credit) || 0);
+                        ledgerExp += netExp;
+                        if (isSelfRecorded) {
+                          selfPostedCcExp += netExp;
+                        }
+                      }
+                    });
+                  });
 
-                  // Realistic baseline revenue for profit centers + live journal postings
-                  const baseRevenue =
-                    cc.code.includes('OPS') || idx === 0
-                      ? 285000
-                      : cc.code.includes('RENT') || idx === 1
-                      ? 195000
-                      : 125000;
-                  const totalRev = baseRevenue + Math.max(0, ledgerRev);
-                  const totalExp = (cc.actual_spent || 0) + Math.max(0, ledgerExp);
-                  const netContribution = totalRev - totalExp;
+                  const totalRev = Math.round(Math.max(0, ledgerRev) * 100) / 100;
+                  // Prevent 2x double-counting: actual_spent is already reflected in selfPostedCcExp when posted via CostCentersPage
+                  const unpostedBaseline = Math.max(0, (Number(cc.actual_spent) || 0) - Math.max(0, selfPostedCcExp));
+                  const totalExp = Math.round((Math.max(0, ledgerExp) + unpostedBaseline) * 100) / 100;
+                  const netContribution = Math.round((totalRev - totalExp) * 100) / 100;
                   const marginPct = totalRev > 0 ? (netContribution / totalRev) * 100 : 0;
 
                   return (

@@ -60,6 +60,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         realErpDataStore.getRecords('cvs', []),
         realErpDataStore.getRecords('clients', []),
         realErpDataStore.getRecords('shelter_inmates', []),
+        realErpDataStore.getRecords('shelter_records', []),
         realErpDataStore.getRecords('complaints', []),
         realErpDataStore.getRecords('sponsorship_transfers', []),
         realErpDataStore.getRecords('ingaz_delegations', []),
@@ -69,13 +70,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         realErpDataStore.getRecords('hr_approval_requests', [], 'all'),
         realErpDataStore.getRecords('hr_smart_alerts', [], 'all'),
         realErpDataStore.getRecords('hr_ewa_withdrawals', [], 'all'),
-      ]).then(([c, o, r, v, cl, inms, comp, tr, ingaz, hrEmps, legEmps, att, reqs, alerts, ewa]) => {
+      ]).then(([c, o, r, v, cl, inms, shRecs, comp, tr, ingaz, hrEmps, legEmps, att, reqs, alerts, ewa]) => {
         setContracts(c);
         setOrders(o);
         setRentContracts(r);
         setCvs(v);
         setClients(cl);
-        setInmates(inms);
+        const mergedShelterMap = new Map<string, any>();
+        [...inms, ...shRecs].forEach((rec: any, idx: number) => {
+          mergedShelterMap.set(String(rec?.id || idx), rec);
+        });
+        setInmates(Array.from(mergedShelterMap.values()));
         setComplaints(comp);
         setTransfers(tr);
         setIngazDelegations(ingaz);
@@ -172,8 +177,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   }).length;
   const liveSaudizationPct =
     liveTotalHeadcount > 0
-      ? Math.round(((liveSaudiHeadcount || Math.ceil(liveTotalHeadcount * 0.68)) / liveTotalHeadcount) * 1000) / 10
-      : 68.5;
+      ? Math.round((liveSaudiHeadcount / liveTotalHeadcount) * 1000) / 10
+      : 0;
 
   const presentAttendancesCount = attendances.filter((a: any) => {
     const st = String(a.status || a.attendance_status || 'حاضر').toLowerCase();
@@ -182,7 +187,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   const liveAttendanceDisciplinePct =
     attendances.length > 0
       ? Math.round((presentAttendancesCount / attendances.length) * 1000) / 10
-      : 96.4;
+      : 0;
 
   const pendingEssRequestsCount = hrApprovalRequests.filter(
     (r: any) => r.overall_status === 'PENDING' || r.status === 'قيد الاعتماد' || r.status === 'معلق'
@@ -210,6 +215,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
     (sum: number, w: any) => sum + Number(w.amount || w.requested_amount || 0),
     0
   );
+
+  const activeClientRefs = new Set<string>();
+  [...filteredOrders, ...filteredContracts, ...filteredRent].forEach((rec: any) => {
+    if (rec?.client_id) activeClientRefs.add(String(rec.client_id).trim());
+    if (rec?.client_name) activeClientRefs.add(String(rec.client_name).trim().toLowerCase());
+    if (rec?.client_phone) activeClientRefs.add(String(rec.client_phone).trim());
+  });
+  const clientsWithOrdersCount = filteredClients.filter((cl: any) =>
+    activeClientRefs.has(String(cl?.id || '').trim()) ||
+    activeClientRefs.has(String(cl?.name || cl?.full_name || '').trim().toLowerCase()) ||
+    activeClientRefs.has(String(cl?.phone || '').trim())
+  ).length;
 
   const baseStats = DASHBOARD_STATS_BY_PERIOD[selectedPeriod];
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -249,8 +266,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
       total: totalClientsCount,
       active: filteredClients.filter(cl => cl.status !== 'غير نشط').length,
       inactive: filteredClients.filter(cl => cl.status === 'غير نشط').length,
-      withOrders: Math.round(totalClientsCount * 0.7),
-      withoutOrders: Math.max(0, totalClientsCount - Math.round(totalClientsCount * 0.7)),
+      withOrders: clientsWithOrdersCount,
+      withoutOrders: Math.max(0, totalClientsCount - clientsWithOrdersCount),
     },
     ingaz: {
       total: totalIngazCount,
@@ -282,7 +299,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
 
   return (
     <div className="space-y-6">
-      {/* SMACC Structural Dashboard Replica */}
+      {/* KAS Finance ERP Structural Dashboard */}
       <SmaccDashboardWidget />
 
       {/* مؤشرات الموارد البشرية والرواتب والالتزام (HR & Payroll Live Command Strip) */}
@@ -386,7 +403,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
                 {liveAttendanceDisciplinePct}%
               </div>
               <div className="flex items-center justify-between text-[11px] text-[#707070] mt-1 font-medium">
-                <span>سجلات البصمة: {attendances.length || liveTotalHeadcount}</span>
+                <span>سجلات البصمة: {attendances.length}</span>
                 <span className="text-[#141414] font-bold">GPS موثق</span>
               </div>
             </div>

@@ -6,6 +6,7 @@ import { BusinessIllustration } from '../components/common/BusinessIllustration'
 import { CorporateAvatar } from '../components/common/CorporateAvatar';
 import { realErpDataStore } from '../services/realErpDataStore';
 import { employeeOperationsEngine } from '../services/employeeOperationsEngine';
+import { getCachedDeviceTelemetry, resolveDeviceTelemetry } from '../services/deviceTelemetryService';
 import { KAS_ALLOWED_EMPLOYEES } from '../config/kasAllowedEmails';
 import { useAppStore } from '../stores/appStore';
 import { 
@@ -38,19 +39,32 @@ export const ActivityLogPage: React.FC = () => {
   const [isExecutingBatch, setIsExecutingBatch] = useState(false);
 
   const loadActivities = async () => {
+    const liveTel = await resolveDeviceTelemetry().catch(() => getCachedDeviceTelemetry());
     const data = await realErpDataStore.getRecords<ActivityItem>('activity_log', MOCK_ACTIVITIES);
-    const normalized: ActivityItem[] = (Array.isArray(data) ? data : MOCK_ACTIVITIES).map((raw: any, idx: number) => ({
-      id: String(raw?.id || `LOG-${9000 + idx}`),
-      user_name: String(raw?.user_name || raw?.actor || 'مستخدم النظام'),
-      role: String(raw?.role || 'موظف معتمد'),
-      action_type: raw?.action_type || 'إنشاء',
-      module: raw?.module || raw?.entity_name || 'عقود الاستقدام',
-      details: String(raw?.details || raw?.action || 'عملية نظام مسجلة'),
-      severity: raw?.severity || 'عادي',
-      ip_address: String(raw?.ip_address || '127.0.0.1'),
-      device: String(raw?.device || 'Browser Session'),
-      created_at: String(raw?.created_at || raw?.timestamp || '2026-08-17 12:00'),
-    }));
+    const normalized: ActivityItem[] = (Array.isArray(data) ? data : MOCK_ACTIVITIES).map((raw: any, idx: number) => {
+      const rawIp = String(raw?.ip_address || '').trim();
+      const effectiveIp =
+        rawIp && rawIp !== '127.0.0.1' && rawIp !== 'kas-erp.com' && rawIp !== 'localhost'
+          ? rawIp
+          : liveTel.ipAddress;
+      const rawDevice = String(raw?.device_info || raw?.browser_info || raw?.device || '').trim();
+      const effectiveDevice =
+        rawDevice && rawDevice !== 'Browser Session'
+          ? rawDevice
+          : liveTel.compactDeviceBrowser;
+      return {
+        id: String(raw?.id || `LOG-${9000 + idx}`),
+        user_name: String(raw?.user_name || raw?.actor || 'مستخدم النظام'),
+        role: String(raw?.role || 'موظف معتمد'),
+        action_type: raw?.action_type || 'إنشاء',
+        module: raw?.module || raw?.entity_name || 'عقود الاستقدام',
+        details: String(raw?.details || raw?.action || 'عملية نظام مسجلة'),
+        severity: raw?.severity || 'عادي',
+        ip_address: effectiveIp,
+        device: effectiveDevice,
+        created_at: String(raw?.created_at || raw?.timestamp || '2026-08-17 12:00'),
+      };
+    });
     setActivities(normalized);
   };
 
@@ -119,8 +133,8 @@ export const ActivityLogPage: React.FC = () => {
     return true;
   });
 
-  const financialApprovalsCount = activities.filter(a => a.action_type === 'اعتماد مالي').length || 18;
-  const activeActorsCount = new Set(activities.map(a => a.user_name)).size || KAS_ALLOWED_EMPLOYEES.length;
+  const financialApprovalsCount = activities.filter(a => a.action_type === 'اعتماد مالي').length;
+  const activeActorsCount = new Set(activities.map(a => a.user_name).filter(Boolean)).size;
 
   return (
     <div className="space-y-6">
@@ -230,8 +244,8 @@ export const ActivityLogPage: React.FC = () => {
         </div>
 
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
-          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>مستوى الامتثال الأمني</span>
-          <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>100%</div>
+          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>حالة التدقيق الأمني</span>
+          <div className="display-sm" style={{ fontSize: '36px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>نشط</div>
           <span className="pill-tag-shade" style={{ fontSize: '11px', marginTop: '10px' }}>الأمن السيبراني</span>
         </div>
       </div>

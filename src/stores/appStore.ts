@@ -198,6 +198,8 @@ function resolveInitialRouteFromUrl(): {
     path === 'careers' ||
     path === 'biometrics-lan' ||
     path.startsWith('iclock/cdata') ||
+    searchParams.has('desk_qr') ||
+    Boolean(searchParams.get('desk_qr')) ||
     Boolean(searchParams.get('signage_screen')) ||
     Boolean(searchParams.get('biometric_network')) ||
     searchParams.get('portal') === 'careers';

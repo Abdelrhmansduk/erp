@@ -6,6 +6,7 @@ import {
 } from '../../types/shelterTransferSuite';
 import { shelterTransferStore } from '../../services/shelterTransferStore';
 import { notificationPopupEngine } from '../../services/notificationPopupEngine';
+import { authService } from '../../services/authService';
 import { 
   X, 
   Hotel, 
@@ -54,16 +55,16 @@ const ShelterIntakeModalContent: React.FC<ShelterIntakeModalProps> = ({
   const [passportNumber, setPassportNumber] = useState('');
   const [nationality, setNationality] = useState('الفلبين');
   const [originalOfficeId, setOriginalOfficeId] = useState<GroupOfficeId>('SAF');
-  const [monthlySalary, setMonthlySalary] = useState<number>(1500);
-  const [skillsStr, setSkillsStr] = useState('تنظيف شامل، غسيل وكوي');
-  const [religion, setReligion] = useState('مسلمة');
+  const [monthlySalary, setMonthlySalary] = useState<number>(0);
+  const [skillsStr, setSkillsStr] = useState('');
+  const [religion, setReligion] = useState('');
 
   // Intake details
-  const [shelterBranch, setShelterBranch] = useState('مقر الإيواء الرئيسي - الرياض');
+  const [shelterBranch, setShelterBranch] = useState('');
   const [intakeDateTime, setIntakeDateTime] = useState(new Date().toISOString().slice(0, 16));
   const [intakeReason, setIntakeReason] = useState<string>('تنازل كفيل أول');
-  const [assignedRoom, setAssignedRoom] = useState('جناح أ - غرفة 101');
-  const [assignedBed, setAssignedBed] = useState('سرير 2');
+  const [assignedRoom, setAssignedRoom] = useState('');
+  const [assignedBed, setAssignedBed] = useState('');
   const [workWillingness, setWorkWillingness] = useState<'ترغب بالعمل' | 'لا ترغب بالعمل' | 'مشروطة'>('ترغب بالعمل');
 
   // First Sponsor Dedicated Section (الكفيل الأول)
@@ -153,17 +154,21 @@ const ShelterIntakeModalContent: React.FC<ShelterIntakeModalProps> = ({
       }
 
       // 2. Create accommodation case
+      const currentUserName = authService.getCurrentUser()?.full_name || '';
       const accResult = await shelterTransferStore.createAccommodationCase({
         workerId: targetWorkerId,
         originalOfficeId: isNewWorker ? originalOfficeId : (existingWorkers.find((w: WorkerProfile) => w.id === targetWorkerId)?.originalOfficeId || 'SAF'),
-        shelterBranch,
+        shelterBranch: shelterBranch.trim(),
         intakeDateTime: new Date(intakeDateTime).toISOString(),
         intakeReason,
-        assignedRoom,
-        assignedBed,
+        assignedRoom: assignedRoom.trim() || undefined,
+        assignedBed: assignedBed.trim() || undefined,
         workWillingness,
         medicalStatus: medicalCheckPassed ? 'لائقة طبياً' : 'تحت الفحص / العزل',
         luggageReceived: luggageInspected,
+        receivingEmployee: currentUserName,
+        responsibleEmployee: currentUserName,
+        receivedDocuments: luggageInspected ? ['محضر استلام الأمتعة'] : [],
         notes: notes.trim(),
       });
 
@@ -371,15 +376,14 @@ const ShelterIntakeModalContent: React.FC<ShelterIntakeModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="text-[11px] font-bold text-[#141414] block mb-1">مقر الإيواء *</label>
-                <select
+                <input
+                  type="text"
+                  required
                   value={shelterBranch}
                   onChange={(e) => setShelterBranch(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl text-xs font-bold bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] focus:outline-none focus:border-[#141414]"
-                >
-                  <option value="مقر الإيواء الرئيسي - الرياض" className="bg-[#ffffff]">مقر الإيواء الرئيسي - الرياض</option>
-                  <option value="مقر الإيواء - جدة" className="bg-[#ffffff]">مقر الإيواء - جدة</option>
-                  <option value="مقر الإيواء - الخبر" className="bg-[#ffffff]">مقر الإيواء - الخبر</option>
-                </select>
+                  placeholder="أدخل اسم مقر الإيواء الفعلي..."
+                  className="w-full px-3 py-2 rounded-xl text-xs font-bold bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] placeholder-[#707070] focus:outline-none focus:border-[#141414]"
+                />
               </div>
 
               <div>

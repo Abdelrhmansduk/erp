@@ -648,6 +648,97 @@ function getCategoryAccounts(state: WmsStateSnapshot, categoryId: string): {
   };
 }
 
+function rollbackLatestUndoSnapshot(companyId: WmsCompanyId): void {
+  const undoStack = getUndoStack(companyId);
+  const raw = undoStack.pop();
+  if (!raw) return;
+  try {
+    const restored = JSON.parse(raw) as WmsStateSnapshot;
+    memoryByCompany.set(companyId, restored);
+  } catch {
+    // Ignore parse failure
+  }
+}
+
+function getTotalItemOnHand(state: WmsStateSnapshot, itemId: string): number {
+  return Number(
+    state.quants
+      .filter((q) => q.itemId === itemId)
+      .reduce((s, q) => s + Number(q.onHandQty || 0), 0)
+      .toFixed(3)
+  );
+}
+
+function restoreFifoCostLayers(
+  state: WmsStateSnapshot,
+  item: WmsItem,
+  warehouseId: string,
+  qtyToRestore: number,
+  fallbackUnitCost = 0,
+  voucherRef?: { id: string; no: string; date: string }
+): void {
+  let remaining = qtyToRestore;
+  const companyId = state.settings.company_id || activeCompanyId;
+  const candidates = state.costLayers
+    .filter((l) => l.itemId === item.id && l.warehouseId === warehouseId && l.remainingQty < l.originalQty)
+    .sort((a, b) => b.receivedDate.localeCompare(a.receivedDate) || b.createdAt.localeCompare(a.createdAt));
+
+  for (const layer of candidates) {
+    if (remaining <= 0) break;
+    const capacity = Math.max(0, Number((layer.originalQty - layer.remainingQty).toFixed(3)));
+    const restore = Math.min(capacity, remaining);
+    if (restore > 0) {
+      layer.remainingQty = Number((layer.remainingQty + restore).toFixed(3));
+      remaining = Number((remaining - restore).toFixed(3));
+    }
+  }
+
+  if (remaining > 0 && (item.valuationMethod === 'FIFO' || state.settings.valuationMethod === 'FIFO') && fallbackUnitCost > 0) {
+    state.costLayers.push({
+      id: `CLY-RST-${voucherRef?.id || Date.now()}-${item.id}`,
+      company_id: companyId,
+      itemId: item.id,
+      warehouseId,
+      voucherId: voucherRef?.id || 'RESTORED',
+      voucherNo: voucherRef?.no || 'RESTORED',
+      receivedDate: voucherRef?.date || new Date().toISOString().slice(0, 10),
+      originalQty: remaining,
+      remainingQty: remaining,
+      unitCost: fallbackUnitCost,
+      landedCostPerUnit: 0,
+      createdAt: new Date().toISOString(),
+    });
+  }
+}
+
+function deductApprovedBinLotQuants(
+  state: WmsStateSnapshot,
+  itemId: string,
+  warehouseId: string,
+  qtyToDeduct: number,
+  lotNumber?: string
+): void {
+  let remLotQty = qtyToDeduct;
+  const candidateLots = state.binLotQuants
+    .filter(
+      (b) =>
+        b.itemId === itemId &&
+        b.warehouseId === warehouseId &&
+        b.qcStatus === 'APPROVED' &&
+        b.onHandQty > 0 &&
+        (!lotNumber || b.lotNumber === lotNumber)
+    )
+    .sort((a, b) => (a.expiryDate || '9999-12-31').localeCompare(b.expiryDate || '9999-12-31'));
+
+  for (const bl of candidateLots) {
+    if (remLotQty <= 0) break;
+    const take = Math.min(bl.onHandQty, remLotQty);
+    bl.onHandQty = Number((bl.onHandQty - take).toFixed(3));
+    bl.updatedAt = new Date().toISOString();
+    remLotQty = Number((remLotQty - take).toFixed(3));
+  }
+}
+
 function consumeFifoCostLayers(
   state: WmsStateSnapshot,
   item: WmsItem,
@@ -655,14 +746,8 @@ function consumeFifoCostLayers(
   qtyToConsume: number
 ): { totalCost: number; effectiveUnitCost: number } {
   const eligible = state.costLayers
-    .filter((l) => l.itemId === item.id && l.remainingQty > 0)
-    .sort((a, b) => {
-      // Prioritize same warehouse first, then chronological FIFO
-      const aWh = a.warehouseId === warehouseId ? 0 : 1;
-      const bWh = b.warehouseId === warehouseId ? 0 : 1;
-      if (aWh !== bWh) return aWh - bWh;
-      return a.receivedDate.localeCompare(b.receivedDate) || a.createdAt.localeCompare(b.createdAt);
-    });
+    .filter((l) => l.itemId === item.id && l.warehouseId === warehouseId && l.remainingQty > 0)
+    .sort((a, b) => a.receivedDate.localeCompare(b.receivedDate) || a.createdAt.localeCompare(b.createdAt));
 
   let remaining = qtyToConsume;
   let totalCost = 0;
@@ -685,13 +770,118 @@ function consumeFifoCostLayers(
   return { totalCost: roundedTotal, effectiveUnitCost: effUnit };
 }
 
+interface GlCategoryGroup {
+  glInventoryAccount: string;
+  glExpenseAccount: string;
+  totalAmount: number;
+}
+
+function groupLinesByCategoryAccounts(
+  state: WmsStateSnapshot,
+  lines: Array<{ itemId: string; totalCost?: number; baseQty?: number; unitCost?: number }>
+): GlCategoryGroup[] {
+  const groups = new Map<string, GlCategoryGroup>();
+  for (const line of lines) {
+    const val = Math.abs(
+      Number(line.totalCost ?? Number(line.baseQty || 0) * Number(line.unitCost || 0)) || 0
+    );
+    if (val <= 0) continue;
+    const item = state.items.find((i) => i.id === line.itemId);
+    const { glInventoryAccount, glExpenseAccount } = getCategoryAccounts(state, item?.categoryId || '');
+    const key = `${glInventoryAccount}|${glExpenseAccount}`;
+    const prev = groups.get(key);
+    if (prev) {
+      prev.totalAmount = Number((prev.totalAmount + val).toFixed(2));
+    } else {
+      groups.set(key, {
+        glInventoryAccount,
+        glExpenseAccount,
+        totalAmount: Number(val.toFixed(2)),
+      });
+    }
+  }
+  return Array.from(groups.values());
+}
+
 function postVoucherGlEntry(
   state: WmsStateSnapshot,
   voucher: WmsStockVoucher,
   actor: WmsActor
-): string | undefined {
+): { entryNumber?: string; error?: string } {
   if (!state.settings.autoPostGlWhenCostPresent || voucher.totalValue <= 0) {
-    return undefined;
+    return {};
+  }
+
+  const companyId = state.settings.company_id || activeCompanyId;
+  const postBatch = (
+    txType: OperationalTransactionType,
+    linesSubset: WmsVoucherLine[],
+    refSuffix = ''
+  ): { entryNumber?: string; error?: string } => {
+    const groups = groupLinesByCategoryAccounts(state, linesSubset);
+    let firstEntryNo: string | undefined;
+    for (let idx = 0; idx < groups.length; idx++) {
+      const grp = groups[idx];
+      const suffix = groups.length > 1 ? `${refSuffix}-C${idx + 1}` : refSuffix;
+      try {
+        const res = journalEngine.autoPostOperationalTransaction({
+          companyId,
+          transactionType: txType,
+          referenceNumber: `${voucher.voucherNo}${suffix}`,
+          referenceId: voucher.id,
+          partyName: voucher.supplierName || voucher.beneficiaryEntity || 'مستودعات المجموعة',
+          description: `قيد مخزني آلي IAS 2 — ${voucher.voucherNo} (${voucher.beneficiaryEntity || voucher.supplierName || 'المستودع'})`,
+          amount: grp.totalAmount,
+          costCenterCode: voucher.costCenterCode || 'CC-KAS-01',
+          createdBy: actor.name,
+          entryDate: voucher.voucherDate,
+          glInventoryAccount: grp.glInventoryAccount,
+          glExpenseAccount: grp.glExpenseAccount,
+        });
+        if (res.error || !res.entry) {
+          return { error: res.error || 'تعذر ترحيل القيد المحاسبي للإذن المخزني.' };
+        }
+        if (!firstEntryNo) firstEntryNo = res.entry.entryNumber;
+        appendAudit(
+          state,
+          actor,
+          'GL_POSTED',
+          'JOURNAL_ENTRY',
+          res.entry.id,
+          res.entry.entryNumber,
+          `ترحيل قيد محاسبي آلي IAS 2 (${txType}) بقيمة (${grp.totalAmount} ⃁) للإذن (${voucher.voucherNo}).`
+        );
+      } catch (err: unknown) {
+        return { error: err instanceof Error ? err.message : 'تعذر ترحيل القيد المحاسبي للإذن المخزني.' };
+      }
+    }
+    return { entryNumber: firstEntryNo };
+  };
+
+  if (voucher.voucherType === 'ADJ') {
+    const surplusLines = voucher.lines.filter((l) => l.baseQty > 0);
+    const shortageLines = voucher.lines.filter((l) => l.baseQty < 0);
+    let entryNumber: string | undefined;
+    if (surplusLines.length > 0) {
+      const surRes = postBatch(
+        'WMS_STOCK_SURPLUS',
+        surplusLines,
+        shortageLines.length > 0 ? '-SURPLUS' : ''
+      );
+      if (surRes.error) return surRes;
+      entryNumber = surRes.entryNumber;
+    }
+    if (shortageLines.length > 0) {
+      const shRes = postBatch(
+        'WMS_STOCK_ADJUSTMENT',
+        shortageLines,
+        surplusLines.length > 0 ? '-SHORT' : ''
+      );
+      if (shRes.error) return shRes;
+      if (!entryNumber) entryNumber = shRes.entryNumber;
+    }
+    if (entryNumber) voucher.journalEntryId = entryNumber;
+    return { entryNumber };
   }
 
   let txType: OperationalTransactionType | null = null;
@@ -699,73 +889,246 @@ function postVoucherGlEntry(
   else if (voucher.voucherType === 'GIN') txType = 'WMS_GOODS_ISSUE';
   else if (voucher.voucherType === 'SRN') txType = 'WMS_STOCK_RETURN';
   else if (voucher.voucherType === 'SCRAP') txType = 'WMS_SCRAP_WRITEOFF';
-  else if (voucher.voucherType === 'ADJ') {
-    const signedDelta = voucher.lines.reduce((s, l) => s + l.baseQty, 0);
-    txType = signedDelta > 0 ? 'WMS_STOCK_SURPLUS' : 'WMS_STOCK_ADJUSTMENT';
-  }
-  if (!txType) return undefined;
+  if (!txType) return {};
 
-  const firstItem = state.items.find((i) => i.id === voucher.lines[0]?.itemId);
-  const { glInventoryAccount, glExpenseAccount } = getCategoryAccounts(
-    state,
-    firstItem?.categoryId || ''
-  );
+  const out = postBatch(txType, voucher.lines);
+  if (out.entryNumber) voucher.journalEntryId = out.entryNumber;
+  return out;
+}
 
-  try {
-    const res = journalEngine.autoPostOperationalTransaction({
-      companyId: state.settings.company_id || activeCompanyId,
-      transactionType: txType,
-      referenceNumber: voucher.voucherNo,
-      referenceId: voucher.id,
-      partyName: voucher.supplierName || voucher.beneficiaryEntity || 'مستودعات المجموعة',
-      description: `قيد مخزني آلي IAS 2 — ${voucher.voucherNo} (${voucher.beneficiaryEntity || voucher.supplierName || 'المستودع'})`,
-      amount: voucher.totalValue,
-      costCenterCode: voucher.costCenterCode || 'CC-KAS-01',
-      createdBy: actor.name,
-      entryDate: voucher.voucherDate,
-      glInventoryAccount,
-      glExpenseAccount,
-    });
-    if (res.entry) {
-      voucher.journalEntryId = res.entry.entryNumber;
-      appendAudit(
-        state,
-        actor,
-        'GL_POSTED',
-        'JOURNAL_ENTRY',
-        res.entry.id,
-        res.entry.entryNumber,
-        `ترحيل قيد محاسبي آلي IAS 2 (${txType}) بقيمة (${voucher.totalValue} ⃁) للإذن (${voucher.voucherNo}).`
-      );
-      return res.entry.entryNumber;
+function postVoucherReversalGlEntry(
+  state: WmsStateSnapshot,
+  v: WmsStockVoucher,
+  refPrefix: string,
+  reason: string,
+  actor: WmsActor
+): { entryNumber?: string; error?: string } {
+  if (v.totalValue <= 0 || !v.journalEntryId) return {};
+  const companyId = state.settings.company_id || activeCompanyId;
+
+  const postReversalBatch = (
+    targetType: OperationalTransactionType,
+    linesSubset: WmsVoucherLine[],
+    expenseOverride?: string,
+    suffix = ''
+  ): { entryNumber?: string; error?: string } => {
+    const groups = groupLinesByCategoryAccounts(state, linesSubset);
+    let firstEntryNo: string | undefined;
+    for (let idx = 0; idx < groups.length; idx++) {
+      const grp = groups[idx];
+      const catSuffix = groups.length > 1 ? `${suffix}-C${idx + 1}` : suffix;
+      try {
+        const res = journalEngine.autoPostOperationalTransaction({
+          companyId,
+          transactionType: 'WMS_STOCK_REVERSAL',
+          reversalTargetType: targetType,
+          referenceNumber: `${refPrefix}-${v.voucherNo}${catSuffix}`,
+          referenceId: v.id,
+          partyName: v.supplierName || v.beneficiaryEntity || 'عكس مخزني',
+          description: `قيد عكسي آلي IAS 2 لإلغاء الإذن (${v.voucherNo}) — السبب: ${reason || 'تصحيح تشغيلي'}`,
+          amount: grp.totalAmount,
+          costCenterCode: v.costCenterCode || 'CC-KAS-01',
+          createdBy: actor.name,
+          glInventoryAccount: grp.glInventoryAccount,
+          glExpenseAccount: expenseOverride || grp.glExpenseAccount,
+        });
+        if (res.error || !res.entry) {
+          return { error: res.error || 'تعذر ترحيل القيد العكسي للإذن المخزني.' };
+        }
+        if (!firstEntryNo) firstEntryNo = res.entry.entryNumber;
+      } catch (err: unknown) {
+        return { error: err instanceof Error ? err.message : 'تعذر ترحيل القيد العكسي للإذن المخزني.' };
+      }
     }
-  } catch {
-    // Do not block warehouse posting if fiscal period is locked
+    return { entryNumber: firstEntryNo };
+  };
+
+  if (v.voucherType === 'ADJ') {
+    const surplusLines = v.lines.filter((l) => l.baseQty > 0);
+    const shortageLines = v.lines.filter((l) => l.baseQty < 0);
+    let firstNo: string | undefined;
+    if (surplusLines.length > 0) {
+      const r1 = postReversalBatch('WMS_STOCK_RETURN', surplusLines, '420901', '-SUR');
+      if (r1.error) return r1;
+      firstNo = r1.entryNumber;
+    }
+    if (shortageLines.length > 0) {
+      const r2 = postReversalBatch('WMS_GOODS_ISSUE', shortageLines, '520901', '-SH');
+      if (r2.error) return r2;
+      if (!firstNo) firstNo = r2.entryNumber;
+    }
+    return { entryNumber: firstNo };
   }
-  return undefined;
+
+  const targetType: OperationalTransactionType =
+    v.voucherType === 'GRN'
+      ? 'WMS_GOODS_RECEIPT'
+      : v.voucherType === 'SRN'
+      ? 'WMS_STOCK_RETURN'
+      : 'WMS_GOODS_ISSUE';
+  const expenseOverride = v.voucherType === 'SCRAP' ? '520902' : undefined;
+  return postReversalBatch(targetType, v.lines, expenseOverride);
 }
 
 function rollbackPostedVoucherQuantDelta(state: WmsStateSnapshot, v: WmsStockVoucher): void {
+  // Handle pending QC holds attached to this GRN
+  const pendingQcs = state.qcInspections.filter((q) => q.grnVoucherId === v.id && q.status === 'PENDING_QC');
+  if (v.voucherType === 'GRN' && pendingQcs.length > 0) {
+    for (const qc of pendingQcs) {
+      const item = state.items.find((i) => i.id === qc.itemId);
+      if (item) {
+        const qrtQ = findOrCreateQuant(state, item, 'WH-RET');
+        qrtQ.onHandQty = Math.max(0, Number((qrtQ.onHandQty - qc.receivedQty).toFixed(3)));
+        qrtQ.updatedAt = new Date().toISOString();
+        upsertBinLotQuant(state, {
+          itemId: item.id,
+          warehouseId: 'WH-RET',
+          locationCode: 'QRT-INSP-01',
+          lotNumber: qc.lotNumber || '',
+          qcStatus: 'PENDING_QC',
+          deltaOnHand: -qc.receivedQty,
+        });
+      }
+    }
+    state.qcInspections = state.qcInspections.filter(
+      (q) => !(q.grnVoucherId === v.id && q.status === 'PENDING_QC')
+    );
+  }
+
+  const pendingQcItemIds = new Set(pendingQcs.map((q) => q.itemId));
+
   for (const line of v.lines) {
     const item = state.items.find((i) => i.id === line.itemId);
     if (!item) continue;
     const srcQ = findOrCreateQuant(state, item, v.warehouseId);
+
     if (v.voucherType === 'GRN') {
-      const beforeQty = Math.max(0, srcQ.onHandQty);
-      const afterQty = Math.max(0, Number((srcQ.onHandQty - line.baseQty).toFixed(3)));
-      if (line.unitCost > 0 && afterQty > 0) {
-        const remainingVal = Math.max(0, beforeQty * item.avgUnitCost - line.baseQty * line.unitCost);
-        item.avgUnitCost = Number((remainingVal / afterQty).toFixed(2));
+      if (pendingQcItemIds.has(line.itemId)) continue;
+      const totalBefore = getTotalItemOnHand(state, item.id);
+      const totalAfter = Math.max(0, Number((totalBefore - line.baseQty).toFixed(3)));
+      if (line.unitCost > 0 && totalAfter > 0) {
+        const remainingVal = Math.max(0, totalBefore * item.avgUnitCost - line.baseQty * line.unitCost);
+        item.avgUnitCost = Number((remainingVal / totalAfter).toFixed(2));
       }
-      srcQ.onHandQty = afterQty;
-    } else if (v.voucherType === 'SRN' && line.conditionStatus !== 'تالف') {
       srcQ.onHandQty = Math.max(0, Number((srcQ.onHandQty - line.baseQty).toFixed(3)));
-    } else if (v.voucherType === 'GIN' || v.voucherType === 'RTV' || v.voucherType === 'SCRAP') {
+
+      upsertBinLotQuant(state, {
+        itemId: item.id,
+        warehouseId: v.warehouseId,
+        locationCode: line.locationCode || item.defaultLocationCode,
+        lotNumber: line.lotNumber || '',
+        qcStatus: 'APPROVED',
+        deltaOnHand: -line.baseQty,
+      });
+
+      state.costLayers = state.costLayers.filter(
+        (l) => !(l.voucherId === v.id && l.itemId === item.id)
+      );
+
+      if (line.serialNumbers && line.serialNumbers.length > 0) {
+        const snSet = new Set(line.serialNumbers);
+        state.serialLots = state.serialLots.filter(
+          (r) => !(r.itemId === item.id && r.serialNumber && snSet.has(r.serialNumber))
+        );
+      } else {
+        state.serialLots = state.serialLots.filter(
+          (r) => !(r.itemId === item.id && (r.notes || '').includes(v.voucherNo))
+        );
+      }
+    } else if (v.voucherType === 'SRN') {
+      const destWh = line.conditionStatus === 'تالف' ? 'WH-RET' : v.warehouseId;
+      const destQ = findOrCreateQuant(state, item, destWh);
+      destQ.onHandQty = Math.max(0, Number((destQ.onHandQty - line.baseQty).toFixed(3)));
+      destQ.updatedAt = new Date().toISOString();
+      upsertBinLotQuant(state, {
+        itemId: item.id,
+        warehouseId: destWh,
+        locationCode: line.conditionStatus === 'تالف' ? 'QRT-RMA-01' : item.defaultLocationCode,
+        lotNumber: line.lotNumber || '',
+        qcStatus: line.conditionStatus === 'تالف' ? 'QUARANTINE' : 'APPROVED',
+        deltaOnHand: -line.baseQty,
+      });
+    } else if (
+      v.voucherType === 'GIN' ||
+      v.voucherType === 'RTV' ||
+      v.voucherType === 'SCRAP' ||
+      v.voucherType === 'SAMPLE'
+    ) {
       srcQ.onHandQty = Number((srcQ.onHandQty + line.baseQty).toFixed(3));
+      upsertBinLotQuant(state, {
+        itemId: item.id,
+        warehouseId: v.warehouseId,
+        locationCode: line.locationCode || item.defaultLocationCode,
+        lotNumber: line.lotNumber || '',
+        qcStatus: 'APPROVED',
+        deltaOnHand: line.baseQty,
+      });
+      restoreFifoCostLayers(
+        state,
+        item,
+        v.warehouseId,
+        line.baseQty,
+        Number(line.unitCost || item.avgUnitCost || 0),
+        { id: v.id, no: v.voucherNo, date: v.voucherDate }
+      );
+      if (line.serialNumbers && line.serialNumbers.length > 0) {
+        const snSet = new Set(line.serialNumbers);
+        for (const r of state.serialLots) {
+          if (r.itemId === item.id && r.serialNumber && snSet.has(r.serialNumber)) {
+            r.status = 'IN_STOCK';
+            r.assignedToName = undefined;
+            r.assignedToEntity = undefined;
+            r.issuedDate = undefined;
+          }
+        }
+      }
     } else if (v.voucherType === 'STR' && v.targetWarehouseId) {
       const tgtQ = findOrCreateQuant(state, item, v.targetWarehouseId);
       tgtQ.onHandQty = Math.max(0, Number((tgtQ.onHandQty - line.baseQty).toFixed(3)));
+      tgtQ.updatedAt = new Date().toISOString();
       srcQ.onHandQty = Number((srcQ.onHandQty + line.baseQty).toFixed(3));
+      upsertBinLotQuant(state, {
+        itemId: item.id,
+        warehouseId: v.targetWarehouseId,
+        locationCode: item.defaultLocationCode,
+        lotNumber: line.lotNumber || '',
+        qcStatus: 'APPROVED',
+        deltaOnHand: -line.baseQty,
+      });
+      upsertBinLotQuant(state, {
+        itemId: item.id,
+        warehouseId: v.warehouseId,
+        locationCode: line.locationCode || item.defaultLocationCode,
+        lotNumber: line.lotNumber || '',
+        qcStatus: 'APPROVED',
+        deltaOnHand: line.baseQty,
+      });
+    } else if (v.voucherType === 'ADJ') {
+      srcQ.onHandQty = Math.max(0, Number((srcQ.onHandQty - line.baseQty).toFixed(3)));
+      if (line.baseQty > 0) {
+        deductApprovedBinLotQuants(state, item.id, v.warehouseId, line.baseQty, line.lotNumber);
+        state.costLayers = state.costLayers.filter(
+          (l) => !(l.voucherId === v.id && l.itemId === item.id)
+        );
+      } else if (line.baseQty < 0) {
+        const absQty = Math.abs(line.baseQty);
+        upsertBinLotQuant(state, {
+          itemId: item.id,
+          warehouseId: v.warehouseId,
+          locationCode: line.locationCode || item.defaultLocationCode,
+          lotNumber: line.lotNumber || '',
+          qcStatus: 'APPROVED',
+          deltaOnHand: absQty,
+        });
+        restoreFifoCostLayers(
+          state,
+          item,
+          v.warehouseId,
+          absQty,
+          Number(line.unitCost || item.avgUnitCost || 0),
+          { id: v.id, no: v.voucherNo, date: v.voucherDate }
+        );
+      }
     }
     srcQ.updatedAt = new Date().toISOString();
   }
@@ -1808,10 +2171,12 @@ export const wmsEngineService = {
     );
     saveState(state, companyId);
 
+    const affectedIds = new Set(voucher.lines.map((l) => l.itemId));
     void wmsCloudSyncService.syncWmsVoucherToSupabase(
       companyId,
       voucher,
-      state.settings.allowNegativeStock
+      state.settings.allowNegativeStock,
+      state.quants.filter((q) => affectedIds.has(q.itemId))
     );
     void realErpDataStore.addRecord('wms_stock_vouchers', voucher, []).catch(() => {});
 
@@ -1863,10 +2228,12 @@ export const wmsEngineService = {
       `ترحيل الإذن (${v.voucherNo}) وتحديث الأرصدة.`
     );
     saveState(state);
+    const affectedIds = new Set(v.lines.map((l) => l.itemId));
     void wmsCloudSyncService.syncWmsVoucherToSupabase(
       state.settings.company_id || activeCompanyId,
       v,
-      state.settings.allowNegativeStock
+      state.settings.allowNegativeStock,
+      state.quants.filter((q) => affectedIds.has(q.itemId))
     );
     return { ok: true };
   },
@@ -1882,36 +2249,10 @@ export const wmsEngineService = {
     rollbackPostedVoucherQuantDelta(state, v);
 
     // Post accounting reversal entry if original voucher had posted GL value
-    if (v.totalValue > 0 && v.journalEntryId) {
-      const targetType: OperationalTransactionType =
-        v.voucherType === 'GRN'
-          ? 'WMS_GOODS_RECEIPT'
-          : v.voucherType === 'SRN'
-          ? 'WMS_STOCK_RETURN'
-          : 'WMS_GOODS_ISSUE';
-      const firstItem = state.items.find((i) => i.id === v.lines[0]?.itemId);
-      const { glInventoryAccount, glExpenseAccount } = getCategoryAccounts(
-        state,
-        firstItem?.categoryId || ''
-      );
-      try {
-        journalEngine.autoPostOperationalTransaction({
-          companyId: state.settings.company_id || activeCompanyId,
-          transactionType: 'WMS_STOCK_REVERSAL',
-          reversalTargetType: targetType,
-          referenceNumber: `REV-${v.voucherNo}`,
-          referenceId: v.id,
-          partyName: v.supplierName || v.beneficiaryEntity || 'عكس مخزني',
-          description: `قيد عكسي آلي IAS 2 لإلغاء الإذن (${v.voucherNo}) — السبب: ${reason || 'تصحيح تشغيلي'}`,
-          amount: v.totalValue,
-          costCenterCode: v.costCenterCode || 'CC-KAS-01',
-          createdBy: actor.name,
-          glInventoryAccount,
-          glExpenseAccount,
-        });
-      } catch {
-        // Non-blocking fallback
-      }
+    const revGl = postVoucherReversalGlEntry(state, v, 'REV', reason || 'تصحيح تشغيلي', actor);
+    if (revGl.error) {
+      rollbackLatestUndoSnapshot(state.settings.company_id || activeCompanyId);
+      return { ok: false, error: revGl.error };
     }
 
     v.status = 'REVERSED';
@@ -2298,9 +2639,53 @@ export const wmsEngineService = {
         const tgtQuant = findOrCreateQuant(state, item, voucher.targetWarehouseId);
         tgtQuant.onHandQty = Number((tgtQuant.onHandQty + line.baseQty).toFixed(3));
         tgtQuant.updatedAt = new Date().toISOString();
+
+        deductApprovedBinLotQuants(state, item.id, voucher.warehouseId, line.baseQty, line.lotNumber);
+        upsertBinLotQuant(state, {
+          itemId: item.id,
+          warehouseId: voucher.targetWarehouseId,
+          locationCode: item.defaultLocationCode,
+          lotNumber: line.lotNumber || '',
+          qcStatus: 'APPROVED',
+          deltaOnHand: line.baseQty,
+        });
       } else if (voucher.voucherType === 'ADJ') {
         srcQuant.onHandQty = Math.max(0, Number((srcQuant.onHandQty + line.baseQty).toFixed(3)));
         srcQuant.updatedAt = new Date().toISOString();
+        if (line.baseQty > 0) {
+          upsertBinLotQuant(state, {
+            itemId: item.id,
+            warehouseId: voucher.warehouseId,
+            locationCode: line.locationCode || item.defaultLocationCode,
+            lotNumber: line.lotNumber || '',
+            qcStatus: 'APPROVED',
+            deltaOnHand: line.baseQty,
+          });
+          if (line.unitCost > 0) {
+            state.costLayers.push({
+              id: `CLY-${voucher.id}-${line.id}`,
+              company_id: companyId,
+              itemId: item.id,
+              warehouseId: voucher.warehouseId,
+              voucherId: voucher.id,
+              voucherNo: voucher.voucherNo,
+              receivedDate: voucher.voucherDate,
+              originalQty: line.baseQty,
+              remainingQty: line.baseQty,
+              unitCost: line.unitCost,
+              landedCostPerUnit: 0,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        } else if (line.baseQty < 0) {
+          const absQty = Math.abs(line.baseQty);
+          deductApprovedBinLotQuants(state, item.id, voucher.warehouseId, absQty, line.lotNumber);
+          if (item.valuationMethod === 'FIFO' || state.settings.valuationMethod === 'FIFO') {
+            const fifo = consumeFifoCostLayers(state, item, voucher.warehouseId, absQty);
+            line.unitCost = fifo.effectiveUnitCost;
+            line.totalCost = fifo.totalCost;
+          }
+        }
       }
     }
 
@@ -2335,11 +2720,55 @@ export const wmsEngineService = {
     if (!item) return { ok: false, error: 'الصنف غير موجود.' };
     pushUndoSnapshot(state);
 
+    // Deduct full inspected quantity from PENDING_QC bin/lot quants in WH-RET
+    let remPendingQc = insp.receivedQty;
+    const pendingLotRows = state.binLotQuants.filter(
+      (b) =>
+        b.itemId === item.id &&
+        b.warehouseId === 'WH-RET' &&
+        b.qcStatus === 'PENDING_QC' &&
+        b.onHandQty > 0 &&
+        (!insp.lotNumber || b.lotNumber === insp.lotNumber)
+    );
+    for (const pl of pendingLotRows) {
+      if (remPendingQc <= 0) break;
+      const take = Math.min(pl.onHandQty, remPendingQc);
+      pl.onHandQty = Number((pl.onHandQty - take).toFixed(3));
+      pl.updatedAt = new Date().toISOString();
+      remPendingQc = Number((remPendingQc - take).toFixed(3));
+    }
+    if (remPendingQc > 0) {
+      upsertBinLotQuant(state, {
+        itemId: item.id,
+        warehouseId: 'WH-RET',
+        locationCode: 'QRT-INSP-01',
+        lotNumber: insp.lotNumber || '',
+        expiryDate: insp.expiryDate,
+        qcStatus: 'PENDING_QC',
+        deltaOnHand: -remPendingQc,
+      });
+    }
+
     const qrtQuant = findOrCreateQuant(state, item, 'WH-RET');
     qrtQuant.onHandQty = Math.max(0, Number((qrtQuant.onHandQty - approvedQty).toFixed(3)));
     qrtQuant.updatedAt = new Date().toISOString();
 
+    const origVoucher = state.vouchers.find((v) => v.id === insp.grnVoucherId);
+    const origLine = origVoucher?.lines.find((l) => l.itemId === item.id);
+    const unitCost = Number(origLine?.unitCost || item.avgUnitCost || 0);
+
     if (approvedQty > 0) {
+      // Update IAS 2 AVCO using prior approved stock before releasing this batch
+      if (origLine && origLine.unitCost > 0) {
+        const prevTotalOnHand = Math.max(0, getTotalItemOnHand(state, item.id) - insp.receivedQty);
+        const newTotal = prevTotalOnHand + approvedQty;
+        item.avgUnitCost =
+          newTotal > 0
+            ? Number(((prevTotalOnHand * item.avgUnitCost + approvedQty * origLine.unitCost) / newTotal).toFixed(2))
+            : origLine.unitCost;
+        item.lastPurchaseCost = origLine.unitCost;
+      }
+
       const targetQ = findOrCreateQuant(state, item, insp.targetWarehouseId);
       targetQ.onHandQty = Number((targetQ.onHandQty + approvedQty).toFixed(3));
       targetQ.updatedAt = new Date().toISOString();
@@ -2354,9 +2783,6 @@ export const wmsEngineService = {
         deltaOnHand: approvedQty,
       });
 
-      const origVoucher = state.vouchers.find((v) => v.id === insp.grnVoucherId);
-      const origLine = origVoucher?.lines.find((l) => l.itemId === item.id);
-      const unitCost = Number(origLine?.unitCost || item.avgUnitCost || 0);
       if (unitCost > 0) {
         state.costLayers.push({
           id: `CLY-QC-${insp.id}`,
@@ -2385,6 +2811,50 @@ export const wmsEngineService = {
         qcStatus: 'QUARANTINE',
         deltaOnHand: rejectedQty,
       });
+    }
+
+    // Post IAS 2 GL entry for QC-released (or held) stock cleanly
+    if (state.settings.autoPostGlWhenCostPresent && approvedQty > 0 && unitCost > 0) {
+      const { glInventoryAccount, glExpenseAccount } = getCategoryAccounts(state, item.categoryId);
+      const releasedValue = Number((approvedQty * unitCost).toFixed(2));
+      try {
+        const glRes = journalEngine.autoPostOperationalTransaction({
+          companyId,
+          transactionType: 'WMS_GOODS_RECEIPT',
+          referenceNumber: `QC-${insp.inspectionNo}`,
+          referenceId: insp.id,
+          partyName: origVoucher?.supplierName || 'مشتريات محررة من فحص الجودة',
+          description: `إفراج فحص جودة (QC Release) للإذن ${insp.grnVoucherNo} — مقبول (${approvedQty}) / محجور (${rejectedQty})`,
+          amount: releasedValue,
+          costCenterCode: origVoucher?.costCenterCode || 'CC-KAS-01',
+          createdBy: actor.name,
+          entryDate: new Date().toISOString().slice(0, 10),
+          glInventoryAccount,
+          glExpenseAccount,
+        });
+        if (glRes.error || !glRes.entry) {
+          rollbackLatestUndoSnapshot(companyId);
+          return { ok: false, error: glRes.error || 'تعذر ترحيل القيد المحاسبي للإفراج عن فحص الجودة.' };
+        }
+        if (origVoucher && !origVoucher.journalEntryId) {
+          origVoucher.journalEntryId = glRes.entry.entryNumber;
+        }
+        appendAudit(
+          state,
+          actor,
+          'GL_POSTED',
+          'JOURNAL_ENTRY',
+          glRes.entry.id,
+          glRes.entry.entryNumber,
+          `ترحيل قيد إفراج فحص الجودة (${insp.inspectionNo}) بقيمة (${releasedValue} ⃁).`
+        );
+      } catch (err: unknown) {
+        rollbackLatestUndoSnapshot(companyId);
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'تعذر ترحيل القيد المحاسبي لفحص الجودة.',
+        };
+      }
     }
 
     insp.approvedQty = approvedQty;
@@ -2433,6 +2903,7 @@ export const wmsEngineService = {
     const effMethod = allocationMethod === 'BY_VALUE' && totalLineVal > 0 ? 'BY_VALUE' : 'BY_QTY';
 
     pushUndoSnapshot(state);
+    const chargeByInvAcc = new Map<string, number>();
     for (const line of v.lines) {
       const shareRatio =
         effMethod === 'BY_VALUE'
@@ -2448,6 +2919,12 @@ export const wmsEngineService = {
         item.avgUnitCost = Number((currentTotalVal / totalItemQty).toFixed(2));
       }
 
+      const { glInventoryAccount } = getCategoryAccounts(state, item?.categoryId || '');
+      chargeByInvAcc.set(
+        glInventoryAccount,
+        Number(((chargeByInvAcc.get(glInventoryAccount) || 0) + lineAdded).toFixed(2))
+      );
+
       for (const layer of state.costLayers) {
         if (layer.voucherId === v.id && layer.itemId === line.itemId) {
           layer.landedCostPerUnit = Number(
@@ -2457,27 +2934,38 @@ export const wmsEngineService = {
       }
     }
 
-    const firstItem = state.items.find((i) => i.id === v.lines[0]?.itemId);
-    const { glInventoryAccount } = getCategoryAccounts(state, firstItem?.categoryId || '');
     let journalEntryId: string | undefined;
 
     if (state.settings.autoPostGlWhenCostPresent) {
-      try {
-        const res = journalEngine.autoPostOperationalTransaction({
-          companyId,
-          transactionType: 'WMS_LANDED_COST',
-          referenceNumber: `LND-${v.voucherNo}`,
-          referenceId: v.id,
-          partyName: v.supplierName || 'مصاريف شحن وجمارك',
-          description: `رسملة تكاليف مضافة (Landed Cost) على إذن الوارد ${v.voucherNo}`,
-          amount: totalCharge,
-          costCenterCode: v.costCenterCode || 'CC-KAS-01',
-          createdBy: actor.name,
-          glInventoryAccount,
-        });
-        journalEntryId = res.entry?.entryNumber;
-      } catch {
-        // Non-blocking fallback
+      const accGroups = Array.from(chargeByInvAcc.entries()).filter(([, amt]) => amt > 0);
+      for (let idx = 0; idx < accGroups.length; idx++) {
+        const [glInventoryAccount, amt] = accGroups[idx];
+        const refNo = accGroups.length > 1 ? `LND-${v.voucherNo}-C${idx + 1}` : `LND-${v.voucherNo}`;
+        try {
+          const res = journalEngine.autoPostOperationalTransaction({
+            companyId,
+            transactionType: 'WMS_LANDED_COST',
+            referenceNumber: refNo,
+            referenceId: v.id,
+            partyName: v.supplierName || 'مصاريف شحن وجمارك',
+            description: `رسملة تكاليف مضافة (Landed Cost) على إذن الوارد ${v.voucherNo}`,
+            amount: amt,
+            costCenterCode: v.costCenterCode || 'CC-KAS-01',
+            createdBy: actor.name,
+            glInventoryAccount,
+          });
+          if (res.error || !res.entry) {
+            rollbackLatestUndoSnapshot(companyId);
+            return { ok: false, error: res.error || 'تعذر ترحيل قيد التكاليف المضافة (Landed Cost).' };
+          }
+          if (!journalEntryId) journalEntryId = res.entry.entryNumber;
+        } catch (err: unknown) {
+          rollbackLatestUndoSnapshot(companyId);
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'تعذر ترحيل قيد التكاليف المضافة.',
+          };
+        }
       }
     }
 
@@ -3021,12 +3509,12 @@ export const wmsEngineService = {
     sessionId: string,
     actor: WmsActor,
     options?: { bypassApprovalCheck?: boolean }
-  ): { ok: boolean; adjustmentVoucherNo?: string; pendingApproval?: boolean } {
+  ): { ok: boolean; adjustmentVoucherNo?: string; pendingApproval?: boolean; error?: string } {
     const state = loadState();
     const companyId = state.settings.company_id || activeCompanyId;
     const session = state.cycleCounts.find((s) => s.id === sessionId);
     if (!session || (session.status !== 'قيد الجرد' && session.status !== 'بانتظار الاعتماد')) {
-      return { ok: false };
+      return { ok: false, error: 'جلسة الجرد غير موجودة أو تم إغلاقها مسبقاً.' };
     }
 
     const diffLines = session.lines.filter((l) => l.countedQty !== null && l.varianceQty !== 0);
@@ -3071,14 +3559,7 @@ export const wmsEngineService = {
     }
 
     let adjNo: string | undefined;
-
-    for (const dl of diffLines) {
-      const item = state.items.find((i) => i.id === dl.itemId);
-      if (!item) continue;
-      const q = findOrCreateQuant(state, item, session.warehouseId);
-      q.onHandQty = Math.max(0, Number(dl.countedQty || 0));
-      q.updatedAt = new Date().toISOString();
-    }
+    pushUndoSnapshot(state);
 
     if (diffLines.length > 0) {
       adjNo = nextVoucherNumber(state, 'ADJ');
@@ -3124,57 +3605,116 @@ export const wmsEngineService = {
         createdAt: new Date().toISOString(),
       };
 
-      // Post separate IAS 2 GL entries for surplus lines (Cr 420901) vs shortage lines (Dr 520901)
-      if (state.settings.autoPostGlWhenCostPresent) {
-        const surplusVal = Number(
-          diffLines.filter((d) => d.varianceValue > 0).reduce((s, d) => s + d.varianceValue, 0).toFixed(2)
-        );
-        const shortageVal = Number(
-          diffLines.filter((d) => d.varianceValue < 0).reduce((s, d) => s + Math.abs(d.varianceValue), 0).toFixed(2)
-        );
-        const firstItem = state.items.find((i) => i.id === diffLines[0].itemId);
-        const { glInventoryAccount } = getCategoryAccounts(state, firstItem?.categoryId || '');
+      for (const dl of diffLines) {
+        const item = state.items.find((i) => i.id === dl.itemId);
+        if (!item) continue;
+        const q = findOrCreateQuant(state, item, session.warehouseId);
+        const targetQty = Math.max(0, Number(dl.countedQty || 0));
+        const delta = Number((targetQty - q.onHandQty).toFixed(3));
+        q.onHandQty = targetQty;
+        q.updatedAt = new Date().toISOString();
 
-        if (surplusVal > 0) {
-          try {
-            const glRes = journalEngine.autoPostOperationalTransaction({
-              companyId,
-              transactionType: 'WMS_STOCK_SURPLUS',
-              referenceNumber: `${adjNo}-SURPLUS`,
-              referenceId: adjVoucher.id,
-              partyName: `فائض جرد (${session.countNo})`,
-              description: `إثبات فائض جرد مخزني (${session.countNo}) — IAS 2`,
-              amount: surplusVal,
-              costCenterCode: 'CC-KAS-01',
-              createdBy: actor.name,
-              entryDate: session.countDate,
-              glInventoryAccount,
+        if (delta > 0) {
+          upsertBinLotQuant(state, {
+            itemId: item.id,
+            warehouseId: session.warehouseId,
+            locationCode: item.defaultLocationCode,
+            lotNumber: '',
+            qcStatus: 'APPROVED',
+            deltaOnHand: delta,
+          });
+          const layerUnitCost = Number(dl.unitCost || item.avgUnitCost || 0);
+          if (layerUnitCost > 0) {
+            state.costLayers.push({
+              id: `CLY-CC-${session.id}-${item.id}`,
+              company_id: companyId,
+              itemId: item.id,
+              warehouseId: session.warehouseId,
+              voucherId: adjVoucher.id,
+              voucherNo: adjNo,
+              receivedDate: session.countDate,
+              originalQty: delta,
+              remainingQty: delta,
+              unitCost: layerUnitCost,
+              landedCostPerUnit: 0,
+              createdAt: new Date().toISOString(),
             });
-            if (glRes.entry) adjVoucher.journalEntryId = glRes.entry.entryNumber;
-          } catch {
-            // Non-blocking
+          }
+        } else if (delta < 0) {
+          const absDelta = Math.abs(delta);
+          deductApprovedBinLotQuants(state, item.id, session.warehouseId, absDelta);
+          consumeFifoCostLayers(state, item, session.warehouseId, absDelta);
+        }
+      }
+
+      // Post separate IAS 2 GL entries per category for surplus lines (Cr 420901) vs shortage lines (Dr 520901)
+      if (state.settings.autoPostGlWhenCostPresent) {
+        const surplusLines = diffLines.filter((d) => d.varianceValue > 0);
+        const shortageLines = diffLines.filter((d) => d.varianceValue < 0);
+
+        const postGroupGl = (
+          txType: OperationalTransactionType,
+          rows: typeof diffLines,
+          partyLabel: string,
+          descText: string,
+          baseRef: string
+        ): string | undefined => {
+          const groups = groupLinesByCategoryAccounts(
+            state,
+            rows.map((r) => ({ itemId: r.itemId, totalCost: Math.abs(r.varianceValue) }))
+          );
+          for (let idx = 0; idx < groups.length; idx++) {
+            const grp = groups[idx];
+            const refNo = groups.length > 1 ? `${baseRef}-C${idx + 1}` : baseRef;
+            try {
+              const glRes = journalEngine.autoPostOperationalTransaction({
+                companyId,
+                transactionType: txType,
+                referenceNumber: refNo,
+                referenceId: adjVoucher.id,
+                partyName: partyLabel,
+                description: descText,
+                amount: grp.totalAmount,
+                costCenterCode: 'CC-KAS-01',
+                createdBy: actor.name,
+                entryDate: session.countDate,
+                glInventoryAccount: grp.glInventoryAccount,
+              });
+              if (glRes.error || !glRes.entry) {
+                return glRes.error || 'تعذر ترحيل القيد المحاسبي لتسوية الجرد (تحقق من حالة الفترة المالية).';
+              }
+              if (!adjVoucher.journalEntryId) adjVoucher.journalEntryId = glRes.entry.entryNumber;
+            } catch (err: unknown) {
+              return err instanceof Error ? err.message : 'تعذر ترحيل القيد المحاسبي لتسوية الجرد.';
+            }
+          }
+          return undefined;
+        };
+
+        if (surplusLines.length > 0) {
+          const surErr = postGroupGl(
+            'WMS_STOCK_SURPLUS',
+            surplusLines,
+            `فائض جرد (${session.countNo})`,
+            `إثبات فائض جرد مخزني (${session.countNo}) — IAS 2`,
+            `${adjNo}-SURPLUS`
+          );
+          if (surErr) {
+            rollbackLatestUndoSnapshot(companyId);
+            return { ok: false, error: surErr };
           }
         }
-        if (shortageVal > 0) {
-          try {
-            const glRes = journalEngine.autoPostOperationalTransaction({
-              companyId,
-              transactionType: 'WMS_STOCK_ADJUSTMENT',
-              referenceNumber: netSignedVal >= 0 ? `${adjNo}-SHORT` : adjNo,
-              referenceId: adjVoucher.id,
-              partyName: `عجز جرد (${session.countNo})`,
-              description: `تسوية عجز جرد مخزني (${session.countNo}) — IAS 2`,
-              amount: shortageVal,
-              costCenterCode: 'CC-KAS-01',
-              createdBy: actor.name,
-              entryDate: session.countDate,
-              glInventoryAccount,
-            });
-            if (glRes.entry && !adjVoucher.journalEntryId) {
-              adjVoucher.journalEntryId = glRes.entry.entryNumber;
-            }
-          } catch {
-            // Non-blocking
+        if (shortageLines.length > 0) {
+          const shErr = postGroupGl(
+            'WMS_STOCK_ADJUSTMENT',
+            shortageLines,
+            `عجز جرد (${session.countNo})`,
+            `تسوية عجز جرد مخزني (${session.countNo}) — IAS 2`,
+            netSignedVal >= 0 ? `${adjNo}-SHORT` : adjNo
+          );
+          if (shErr) {
+            rollbackLatestUndoSnapshot(companyId);
+            return { ok: false, error: shErr };
           }
         }
       }
@@ -3218,17 +3758,52 @@ export const wmsEngineService = {
       if (item) {
         const targetQty = Math.max(0, Number(actualShelfQty ?? 0));
         const q = findOrCreateQuant(state, item, item.defaultWarehouseId);
+        const prevQty = q.onHandQty;
+        const delta = Number((targetQty - prevQty).toFixed(3));
         q.onHandQty = targetQty;
         q.updatedAt = new Date().toISOString();
 
         const adjNo = nextVoucherNumber(state, 'ADJ');
+        const adjId = `VCH-REC-${Date.now()}`;
+        const todayIso = new Date().toISOString().slice(0, 10);
+
+        if (delta > 0) {
+          upsertBinLotQuant(state, {
+            itemId: item.id,
+            warehouseId: item.defaultWarehouseId,
+            locationCode: item.defaultLocationCode,
+            lotNumber: '',
+            qcStatus: 'APPROVED',
+            deltaOnHand: delta,
+          });
+          if (item.avgUnitCost > 0) {
+            state.costLayers.push({
+              id: `CLY-REC-${Date.now()}-${item.id}`,
+              company_id: companyId,
+              itemId: item.id,
+              warehouseId: item.defaultWarehouseId,
+              voucherId: adjId,
+              voucherNo: adjNo,
+              receivedDate: todayIso,
+              originalQty: delta,
+              remainingQty: delta,
+              unitCost: item.avgUnitCost,
+              landedCostPerUnit: 0,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        } else if (delta < 0) {
+          deductApprovedBinLotQuants(state, item.id, item.defaultWarehouseId, Math.abs(delta));
+          consumeFifoCostLayers(state, item, item.defaultWarehouseId, Math.abs(delta));
+        }
+
         state.vouchers.unshift({
-          id: `VCH-REC-${Date.now()}`,
+          id: adjId,
           company_id: companyId,
           voucherNo: adjNo,
           voucherType: 'ADJ',
           status: 'POSTED',
-          voucherDate: new Date().toISOString().slice(0, 10),
+          voucherDate: todayIso,
           warehouseId: item.defaultWarehouseId,
           beneficiaryEntity: 'تسوية رصيد افتتاحي — ترحيل الإكسل',
           costCenterCode: 'CC-KAS-01',
@@ -3480,6 +4055,12 @@ export const wmsEngineService = {
       );
 
     if (needsQuantReapply) {
+      const revOldGl = postVoucherReversalGlEntry(state, v, 'REV-UPD', 'تعديل بيانات الإذن المخزني', actor);
+      if (revOldGl.error) {
+        rollbackLatestUndoSnapshot(companyId);
+        return { ok: false, error: revOldGl.error };
+      }
+      v.journalEntryId = undefined;
       rollbackPostedVoucherQuantDelta(state, v);
     }
 
@@ -3616,35 +4197,7 @@ export const wmsEngineService = {
     }
 
     if (needsQuantReapply) {
-      for (const line of v.lines) {
-        const item = state.items.find((i) => i.id === line.itemId);
-        if (!item) continue;
-        const srcQ = findOrCreateQuant(state, item, v.warehouseId);
-        if (v.voucherType === 'GRN') {
-          if (line.unitCost > 0) {
-            const prevQty = Math.max(0, srcQ.onHandQty);
-            const newTotal = prevQty + line.baseQty;
-            if (newTotal > 0) {
-              item.avgUnitCost = Number(
-                ((prevQty * item.avgUnitCost + line.baseQty * line.unitCost) / newTotal).toFixed(2)
-              );
-            }
-          }
-          srcQ.onHandQty = Number((srcQ.onHandQty + line.baseQty).toFixed(3));
-        } else if (v.voucherType === 'SRN' && line.conditionStatus !== 'تالف') {
-          srcQ.onHandQty = Number((srcQ.onHandQty + line.baseQty).toFixed(3));
-        } else if (v.voucherType === 'ADJ') {
-          srcQ.onHandQty = Math.max(0, Number((srcQ.onHandQty + line.baseQty).toFixed(3)));
-        } else if (v.voucherType === 'GIN' || v.voucherType === 'RTV' || v.voucherType === 'SCRAP' || v.voucherType === 'SAMPLE') {
-          srcQ.onHandQty = Math.max(0, Number((srcQ.onHandQty - line.baseQty).toFixed(3)));
-        } else if (v.voucherType === 'STR' && v.targetWarehouseId) {
-          const tgtQ = findOrCreateQuant(state, item, v.targetWarehouseId);
-          srcQ.onHandQty = Math.max(0, Number((srcQ.onHandQty - line.baseQty).toFixed(3)));
-          tgtQ.onHandQty = Number((tgtQ.onHandQty + line.baseQty).toFixed(3));
-          tgtQ.updatedAt = new Date().toISOString();
-        }
-        srcQ.updatedAt = new Date().toISOString();
-      }
+      this._applyPostedVoucherEffects(state, v, actor);
     }
 
     if (patch.voucherDate !== undefined) v.voucherDate = patch.voucherDate;
@@ -3682,24 +4235,18 @@ export const wmsEngineService = {
     state.vouchers.splice(idx, 1);
 
     if (v.status === 'POSTED') {
-      rollbackPostedVoucherQuantDelta(state, v);
-      if (v.totalValue > 0 && v.journalEntryId) {
-        try {
-          journalEngine.autoPostOperationalTransaction({
-            companyId: state.settings.company_id || activeCompanyId,
-            transactionType: 'WMS_STOCK_REVERSAL',
-            reversalTargetType:
-              v.voucherType === 'GRN' ? 'WMS_GOODS_RECEIPT' : 'WMS_GOODS_ISSUE',
-            referenceNumber: `DEL-REV-${v.voucherNo}`,
-            referenceId: v.id,
-            description: `قيد عكسي عند نقل الإذن (${v.voucherNo}) لسلة المحذوفات`,
-            amount: v.totalValue,
-            createdBy: actor.name,
-          });
-        } catch {
-          // ignore
-        }
+      const delGl = postVoucherReversalGlEntry(
+        state,
+        v,
+        'DEL-REV',
+        reason || 'حذف إلى سلة المحذوفات',
+        actor
+      );
+      if (delGl.error) {
+        rollbackLatestUndoSnapshot(state.settings.company_id || activeCompanyId);
+        return false;
       }
+      rollbackPostedVoucherQuantDelta(state, v);
     }
 
     state.recycleBin.unshift({

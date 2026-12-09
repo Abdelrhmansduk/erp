@@ -39,11 +39,11 @@ void main() {
 
     expect(find.textContaining('شركة السفير الماسي للاستقدام'), findsWidgets);
 
-    // Verify Unified Login Portal Departments & SMACC 6-Division Isolation
+    // Verify Unified Login Portal Departments & KAS Finance ERP 6-Division Isolation
     expect(ErpSystemData.departments.length, 9);
     expect(ErpSystemData.staffDirectory.length, 14);
 
-    // Finance employee can access SMACC GL, cannot access Recruitment
+    // Finance employee can access KAS Finance GL, cannot access Recruitment
     expect(
       ErpSystemData.isTabAuthorized(
         companyId: 'SAF',
@@ -61,7 +61,7 @@ void main() {
       isFalse,
     );
 
-    // Recruitment employee can access Recruitment, cannot access SMACC GL
+    // Recruitment employee can access Recruitment, cannot access KAS Finance GL
     expect(
       ErpSystemData.isTabAuthorized(
         companyId: 'SAF',

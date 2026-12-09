@@ -49,14 +49,22 @@ export type BelongingInput = {
 export type EwaaBelongingInput = BelongingInput;
 
 export function parseIntakeBelongings(raw: string | BelongingInput[] | undefined): BelongingInput[] {
-  const rows =
-    typeof raw === 'string'
-      ? raw
-        ? JSON.parse(raw)
-        : belongingKinds.map((k) => ({ item_key: k.key, custody: 'unknown', description: '', amount: null }))
-      : Array.isArray(raw) && raw.length > 0
-      ? raw
-      : belongingKinds.map((k) => ({ item_key: k.key, custody: 'unknown', description: '', amount: null }));
+  let rows: unknown;
+  if (typeof raw === 'string') {
+    if (raw) {
+      try {
+        rows = JSON.parse(raw);
+      } catch {
+        throw new Error('راجع تقييم ممتلكات العاملة');
+      }
+    } else {
+      rows = belongingKinds.map((k) => ({ item_key: k.key, custody: 'unknown', description: '', amount: null }));
+    }
+  } else if (Array.isArray(raw) && raw.length > 0) {
+    rows = raw;
+  } else {
+    rows = belongingKinds.map((k) => ({ item_key: k.key, custody: 'unknown', description: '', amount: null }));
+  }
 
   if (!Array.isArray(rows) || rows.length !== belongingKinds.length) {
     throw new Error('راجع تقييم ممتلكات العاملة');
@@ -72,7 +80,7 @@ export function parseIntakeBelongings(raw: string | BelongingInput[] | undefined
     }
     seen.add(r.item_key);
     const rawAmount = String(r.amount ?? '').trim();
-    const hasCash = r.item_key === 'cash' && r.custody === 'with_worker';
+    const hasCash = r.item_key === 'cash' && (r.custody === 'with_worker' || r.custody === 'office_deposit');
     if (hasCash && (!/^[0-9]{1,10}([.][0-9]{1,2})?$/.test(rawAmount) || Number(rawAmount) <= 0)) {
       throw new Error('المبلغ المالي إلزامي بالأرقام عند اختياره');
     }
@@ -979,7 +987,7 @@ export function determineWorkerJourneyState(
 
   // 2. Returned from trial guard
   if (options?.returnedFromTrialWithoutIntentConfirmation || transferStatus === 'عادت من العميل' || v.transfer_returned === 'true') {
-    if (v.intent_confirmed_after_return === false || v.transfer_returned === 'true') {
+    if (options?.returnedFromTrialWithoutIntentConfirmation || v.intent_confirmed_after_return === false || v.transfer_returned === 'true') {
       return 'transfer_returned';
     }
   }
@@ -3222,9 +3230,12 @@ export function calculateShelterDailyCostAllocation(params: {
   overstayDays: number;
   alertMessageAr: string | null;
 } {
-  const inMs = new Date(`${params.checkInDate.slice(0, 10)}T00:00:00Z`).getTime();
-  const outMs = new Date(`${params.checkOutOrEvalDate.slice(0, 10)}T00:00:00Z`).getTime();
-  const daysInShelter = Math.max(1, Math.round((outMs - inMs) / 86_400_000));
+  const inMs = new Date(`${String(params.checkInDate || '').slice(0, 10)}T00:00:00Z`).getTime();
+  const outMs = new Date(`${String(params.checkOutOrEvalDate || '').slice(0, 10)}T00:00:00Z`).getTime();
+  const daysInShelter =
+    Number.isFinite(inMs) && Number.isFinite(outMs)
+      ? Math.max(1, Math.round((outMs - inMs) / 86_400_000))
+      : 1;
 
   const housing = params.dailyHousingSar ?? 45;
   const catering = params.dailyCateringSar ?? 25;

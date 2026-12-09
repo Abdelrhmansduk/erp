@@ -335,6 +335,9 @@ export const wmsProcurementService = {
     if (pr.status === 'تم الاستلام (GRN)') {
       return { ok: false, error: 'طلب الشراء مستلم ومغلق مسبقاً.' };
     }
+    if (pr.status === 'قيد التوريد') {
+      return { ok: false, error: 'تم إصدار أمر شراء لهذا الطلب مسبقاً.' };
+    }
 
     const res = this.createPurchaseOrder(
       {
@@ -357,11 +360,18 @@ export const wmsProcurementService = {
 
     if (!res.ok || !res.po) return res;
 
-    pr.status = 'قيد التوريد';
-    pr.notes = `${pr.notes ? pr.notes + ' | ' : ''}تم إصدار أمر الشراء ${res.po.poNo}`;
+    // Re-read live in-memory cache from wmsAdvancedOpsService and mutate in-place so advMemory stays synchronized
+    const liveAdvState = wmsAdvancedOpsService.getState();
+    const livePr = liveAdvState.purchaseRequests.find((p) => p.id === prId) || pr;
+    livePr.status = 'قيد التوريد';
+    livePr.notes = `${livePr.notes ? livePr.notes + ' | ' : ''}تم إصدار أمر الشراء ${res.po.poNo}`;
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(ADV_STORAGE_KEY, JSON.stringify(advState));
+        const advKey =
+          livePr.company_id && livePr.company_id !== 'KAS'
+            ? `${ADV_STORAGE_KEY}_${livePr.company_id}`
+            : ADV_STORAGE_KEY;
+        window.localStorage.setItem(advKey, JSON.stringify(liveAdvState));
       }
     } catch {
       // Ignore storage quota warning
@@ -493,8 +503,32 @@ export const wmsProcurementService = {
     if (!po) {
       return { ok: false, error: 'أمر الشراء المرتبط غير موجود.' };
     }
-    if (!input.vendorInvoiceNo.trim()) {
+    const cleanInvNo = input.vendorInvoiceNo.trim();
+    if (!cleanInvNo) {
       return { ok: false, error: 'يرجى إدخال رقم فاتورة المورد الضريبية.' };
+    }
+    const duplicateVendorInv = state.supplierInvoices.some(
+      (existing) =>
+        existing.vendorId === po.vendorId &&
+        existing.vendorInvoiceNo.trim().toLowerCase() === cleanInvNo.toLowerCase()
+    );
+    if (duplicateVendorInv) {
+      return {
+        ok: false,
+        error: `رقم فاتورة المورد (${cleanInvNo}) مسجل ومطابق مسبقاً لهذا المورد ولا يمكن تكراره.`,
+      };
+    }
+
+    // Track cumulative previously-invoiced quantity per item across existing PO invoices
+    const previouslyInvoicedByItem = new Map<string, number>();
+    for (const prevInv of state.supplierInvoices) {
+      if (prevInv.poId !== po.id) continue;
+      for (const prevLine of prevInv.lines) {
+        previouslyInvoicedByItem.set(
+          prevLine.itemId,
+          Number(((previouslyInvoicedByItem.get(prevLine.itemId) || 0) + Number(prevLine.invoicedQty || 0)).toFixed(3))
+        );
+      }
     }
 
     const tolerancePct = Math.max(0, Number(input.tolerancePct ?? 2));
@@ -502,14 +536,22 @@ export const wmsProcurementService = {
 
     let maxVariancePct = 0;
     let hasHoldCondition = false;
+    let duplicateOverInvoicedError: string | null = null;
 
     const matchedLines = input.lines.map((rawLine) => {
       const poLine = po.lines.find((l) => l.itemId === rawLine.itemId);
       const poUnitCost = poLine?.unitCost || 0;
       const grnReceivedQty = poLine?.receivedQty || 0;
+      const prevInvoicedQty = previouslyInvoicedByItem.get(rawLine.itemId) || 0;
+      const remainingGrnQty = Math.max(0, Number((grnReceivedQty - prevInvoicedQty).toFixed(3)));
       const invoicedQty = Math.max(0, Number(rawLine.invoicedQty) || 0);
+      const cumulativeInvoicedQty = Number((prevInvoicedQty + invoicedQty).toFixed(3));
       const invoicedUnitCost = Math.max(0, Number(rawLine.invoicedUnitCost) || 0);
       const lineSubtotal = Number((invoicedQty * invoicedUnitCost).toFixed(2));
+
+      if (prevInvoicedQty > 0 && cumulativeInvoicedQty > grnReceivedQty + 0.001) {
+        duplicateOverInvoicedError = `الكمية المفوترة تراكمياً (${cumulativeInvoicedQty}) للصنف (${poLine?.itemName || rawLine.itemId}) تتجاوز المستلم فعلياً بالـ GRN (${grnReceivedQty}) بعد خصم الفواتير السابقة (${prevInvoicedQty}).`;
+      }
 
       const priceVarPct =
         poUnitCost > 0
@@ -517,10 +559,11 @@ export const wmsProcurementService = {
           : invoicedUnitCost > 0
           ? 100
           : 0;
-      const qtyOverGrn = invoicedQty > grnReceivedQty + 0.001 || grnReceivedQty <= 0;
+      const qtyOverGrn =
+        cumulativeInvoicedQty > grnReceivedQty + 0.001 || grnReceivedQty <= 0;
       const qtyVarPct =
-        grnReceivedQty > 0
-          ? Math.max(0, ((invoicedQty - grnReceivedQty) / grnReceivedQty) * 100)
+        remainingGrnQty > 0
+          ? Math.max(0, ((invoicedQty - remainingGrnQty) / remainingGrnQty) * 100)
           : invoicedQty > 0
           ? 100
           : 0;
@@ -531,7 +574,9 @@ export const wmsProcurementService = {
       const varianceNotes: string[] = [];
       if (qtyOverGrn) {
         hasHoldCondition = true;
-        varianceNotes.push(`الكمية المفوترة (${invoicedQty}) تتجاوز المستلم فعلياً بالـ GRN (${grnReceivedQty})`);
+        varianceNotes.push(
+          `الكمية المفوترة (${invoicedQty}، الإجمالي التراكمي ${cumulativeInvoicedQty}) تتجاوز المتاح غير المفوتر من المستلم بالـ GRN (${remainingGrnQty} من أصل ${grnReceivedQty})`
+        );
       }
       if (priceVarPct > tolerancePct) {
         hasHoldCondition = true;
@@ -550,6 +595,10 @@ export const wmsProcurementService = {
         varianceNote: varianceNotes.length > 0 ? varianceNotes.join(' | ') : undefined,
       };
     });
+
+    if (duplicateOverInvoicedError) {
+      return { ok: false, error: duplicateOverInvoicedError };
+    }
 
     const subtotal = Number(matchedLines.reduce((s, l) => s + l.lineSubtotal, 0).toFixed(2));
     if (subtotal <= 0) {
@@ -571,7 +620,6 @@ export const wmsProcurementService = {
     let journalEntryId: string | undefined;
 
     if (!hasHoldCondition && roundedVarPct <= tolerancePct) {
-      matchStatus = 'مطابق ثلاثياً ومُرحّل (Matched)';
       try {
         const gl = journalEngine.autoPostOperationalTransaction({
           companyId: co,
@@ -579,7 +627,7 @@ export const wmsProcurementService = {
           referenceNumber: internalRef,
           referenceId: invId,
           partyName: po.vendorName,
-          description: `مطابقة ثلاثية لفاتورة المورد (${input.vendorInvoiceNo}) — أمر شراء ${po.poNo}`,
+          description: `مطابقة ثلاثية لفاتورة المورد (${cleanInvNo}) — أمر شراء ${po.poNo}`,
           amount: subtotal,
           taxAmount: vatAmount,
           vatRate: 0.15,
@@ -587,9 +635,22 @@ export const wmsProcurementService = {
           createdBy: actor.name,
           entryDate: invoiceDate,
         });
-        if (gl.entry) journalEntryId = gl.entry.entryNumber;
-      } catch {
-        // Non-blocking
+        if (gl.error || !gl.entry) {
+          return {
+            ok: false,
+            error: gl.error || 'تعذر ترحيل القيد المحاسبي لفاتورة المورد (تحقق من حالة الفترة المالية).',
+          };
+        }
+        journalEntryId = gl.entry.entryNumber;
+        matchStatus = 'مطابق ثلاثياً ومُرحّل (Matched)';
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'تعذر ترحيل القيد المحاسبي لفاتورة المورد (تحقق من حالة الفترة المالية).',
+        };
       }
     }
 
@@ -597,7 +658,7 @@ export const wmsProcurementService = {
       id: invId,
       company_id: co,
       internalRef,
-      vendorInvoiceNo: input.vendorInvoiceNo.trim(),
+      vendorInvoiceNo: cleanInvNo,
       invoiceDate,
       poId: po.id,
       poNo: po.poNo,
@@ -645,10 +706,6 @@ export const wmsProcurementService = {
       };
     }
 
-    inv.matchStatus = 'معتمد استثنائياً ومُرحّل';
-    inv.approvedBy = actor.name;
-    inv.notes = `${inv.notes ? inv.notes + ' | ' : ''}اعتماد استثنائي: ${reason || 'موافقة الإدارة المالية'}`;
-
     try {
       const gl = journalEngine.autoPostOperationalTransaction({
         companyId: co,
@@ -664,9 +721,24 @@ export const wmsProcurementService = {
         createdBy: actor.name,
         entryDate: inv.invoiceDate,
       });
-      if (gl.entry) inv.journalEntryId = gl.entry.entryNumber;
-    } catch {
-      // Non-blocking
+      if (gl.error || !gl.entry) {
+        return {
+          ok: false,
+          error: gl.error || 'تعذر ترحيل القيد المحاسبي للاعتماد الاستثنائي (تحقق من الفترة المالية).',
+        };
+      }
+      inv.journalEntryId = gl.entry.entryNumber;
+      inv.matchStatus = 'معتمد استثنائياً ومُرحّل';
+      inv.approvedBy = actor.name;
+      inv.notes = `${inv.notes ? inv.notes + ' | ' : ''}اعتماد استثنائي: ${reason || 'موافقة الإدارة المالية'}`;
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'تعذر ترحيل القيد المحاسبي للاعتماد الاستثنائي.',
+      };
     }
 
     saveState(state, co);
@@ -777,9 +849,31 @@ export const wmsProcurementService = {
           entryDate: rtvDate,
           glInventoryAccount: firstCat?.glInventoryAccount || '114101',
         });
-        if (gl.entry) journalEntryId = gl.entry.entryNumber;
-      } catch {
-        // Non-blocking
+        if (gl.error || !gl.entry) {
+          wmsEngineService.reverseVoucher(
+            voucherRes.voucher.id,
+            `إلغاء تلقائي لتعذر ترحيل قيد إشعار الخصم: ${gl.error || 'خطأ محاسبي'}`,
+            actor
+          );
+          return {
+            ok: false,
+            error: gl.error || 'تعذر ترحيل القيد المحاسبي لإشعار الخصم (RTV).',
+          };
+        }
+        journalEntryId = gl.entry.entryNumber;
+      } catch (err: unknown) {
+        wmsEngineService.reverseVoucher(
+          voucherRes.voucher.id,
+          'إلغاء تلقائي لتعذر ترحيل قيد إشعار الخصم (RTV)',
+          actor
+        );
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'تعذر ترحيل القيد المحاسبي لإشعار الخصم (RTV).',
+        };
       }
     }
 

@@ -73,7 +73,7 @@ export const GroupDispatchPage: React.FC = () => {
 
     const newDisp: GroupDispatchMemo = {
       id: `d-${Date.now()}`,
-      dispatch_no: `#DISP-2026-0${494 + dispatches.length}`,
+      dispatch_no: `#DISP-${new Date().getFullYear()}-${String(dispatches.length + 1).padStart(4, '0')}`,
       source_entity: formData.source_entity,
       target_entity: formData.target_entity,
       dispatch_type: formData.dispatch_type,
@@ -147,7 +147,7 @@ export const GroupDispatchPage: React.FC = () => {
                 <span className="pill-tag-mint" style={{ fontSize: '11px' }}>
                   CENTRAL GROUP DISPATCH HUB
                 </span>
-                <span className="pill-tag-shade" style={{ fontSize: '11px', background: 'rgba(255,255,255,0.1)', color: '#ffffff' }}>8 كيانات ومكاتب</span>
+                <span className="pill-tag-shade" style={{ fontSize: '11px', background: 'rgba(255,255,255,0.1)', color: '#ffffff' }}>{GROUP_COMPANIES.length} كيانات ومكاتب</span>
               </div>
               <h1 className="display-sm" style={{ fontSize: '24px', fontWeight: 330, letterSpacing: '-0.02em', color: '#ffffff', margin: 0, fontFamily: 'var(--font-family-display)' }}>
                 مركز التواصل والإرسال الموحد لشركات المجموعة والمكاتب الخارجية

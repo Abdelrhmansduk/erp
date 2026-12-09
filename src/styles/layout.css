@@ -384,59 +384,99 @@ html[dir="ltr"] .submenu-list, [dir="ltr"] .submenu-list {
   }
 
   .app-sidebar {
-    width: min(300px, 86vw) !important;
-    min-width: min(300px, 86vw) !important;
-    padding-bottom: calc(20px + var(--safe-bottom)) !important;
+    width: min(304px, 86vw) !important;
+    min-width: min(304px, 86vw) !important;
+    padding-top: var(--safe-top) !important;
+    padding-bottom: calc(24px + var(--safe-bottom)) !important;
   }
 
+  .content-body {
+    padding: 12px 10px calc(var(--mobile-bottom-nav-height) + var(--safe-bottom) + 36px) 10px !important;
+  }
+
+  /* 2-column compact KPI grid on 365px-639px phones so 4 KPIs fit in 2 tidy rows */
   .stat-card-grid {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 10px !important;
-    margin-bottom: 16px !important;
+    margin-bottom: 14px !important;
   }
 
-  .stat-card {
-    padding: 16px !important;
-    border-radius: 24px !important;
+  .stat-card,
+  .content-body .stat-card-grid > div {
+    padding: 14px 12px !important;
+    border-radius: 18px !important;
+    min-width: 0 !important;
   }
 
-  .stat-value {
-    font-size: clamp(22px, 6.5vw, 30px) !important;
+  .stat-value,
+  .content-body .stat-card-grid > div .display-sm {
+    font-size: clamp(17px, 4.8vw, 22px) !important;
+    line-height: 1.22 !important;
+    white-space: normal !important;
+    word-break: break-word !important;
   }
 
   .table-card {
-    border-radius: 24px !important;
-    margin-bottom: 16px !important;
+    border-radius: 20px !important;
+    margin-bottom: 14px !important;
   }
 
   .table-card-header {
     padding: 12px 14px !important;
-    gap: 10px !important;
+    gap: 8px !important;
   }
 
   .odoo-data-table th,
-  .odoo-data-table td {
-    padding: 10px 12px !important;
-    font-size: 12.5px !important;
+  .odoo-data-table td,
+  .content-body .overflow-x-auto table th,
+  .content-body .overflow-x-auto table td {
+    padding: 10px 10px !important;
+    font-size: 12px !important;
+  }
+
+  .content-body .overflow-x-auto table th {
+    white-space: nowrap;
+  }
+
+  .content-body .overflow-x-auto table td:is(.max-w-sm, .max-w-xs, .max-w-md) {
+    min-width: 175px;
   }
 
   .card-feature-cinematic {
-    padding: 18px 14px !important;
-    border-radius: 24px !important;
+    padding: 16px 14px !important;
+    border-radius: 20px !important;
+  }
+
+  .card-feature-cinematic h1,
+  .card-feature-cinematic .display-sm {
+    font-size: clamp(17px, 5vw, 21px) !important;
+    line-height: 1.35 !important;
+    white-space: normal !important;
   }
 
   .card-pricing, .card-pistachio-band, .card-pricing-featured {
-    padding: 18px 14px !important;
-    border-radius: 24px !important;
+    padding: 16px 14px !important;
+    border-radius: 20px !important;
   }
 
   .display-sm {
-    font-size: clamp(20px, 6vw, 28px) !important;
+    font-size: clamp(18px, 5.4vw, 24px) !important;
+    line-height: 1.25 !important;
+  }
+
+  /* Smooth touch-scrollable multi-tab strips without corner clipping */
+  .content-body .overflow-x-auto[class*="rounded-full"] {
+    border-radius: 18px !important;
+    scrollbar-width: none;
+  }
+
+  .content-body .overflow-x-auto[class*="rounded-full"]::-webkit-scrollbar {
+    display: none;
   }
 
   .header-title-box h1 {
     font-size: 12.5px !important;
-    max-width: 118px;
+    max-width: 126px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -450,13 +490,22 @@ html[dir="ltr"] .submenu-list, [dir="ltr"] .submenu-list {
     padding-bottom: 6px;
   }
 
-  /* Full screen touch modals with safe-area scroll containment (excluding bottom sheets) */
-  .fixed.inset-0:not([data-mobile-sheet="true"]) > div {
+  /* Full screen touch modals with Safari vh fallback + dvh safe-area containment */
+  .fixed.inset-0:not([data-mobile-sheet="true"]) > div:not(.fixed) {
     max-width: calc(100vw - 16px) !important;
-    max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom)) !important;
+    max-height: calc(100vh - 20px) !important;
+    max-height: calc(100dvh - 20px - var(--safe-top) - var(--safe-bottom)) !important;
     margin: 8px !important;
-    border-radius: 24px !important;
+    border-radius: 22px !important;
     overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* Ultra-Compact Narrow Phones (< 360px) */
+@media (max-width: 359px) {
+  .stat-card-grid {
+    grid-template-columns: 1fr !important;
   }
 }
 
@@ -523,15 +572,53 @@ html[dir="ltr"] .submenu-list, [dir="ltr"] .submenu-list {
   }
 }
 
-/* Touch Device & Mobile iOS/Android 44px Ergonomic Touch Target & Auto-Zoom Prevention */
+/* Mobile & Touch Ergonomic Targets + iOS Safari Auto-Zoom Prevention */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 18px;
+    height: 18px;
+    min-height: 18px !important;
+    flex-shrink: 0;
+  }
+}
+
 @media (hover: none) and (pointer: coarse) {
-  button, .button-primary-pill, .button-outline-on-light, .button-white-pill, select, input {
+  .button-primary-pill,
+  .button-outline-on-light,
+  .button-white-pill,
+  .button-outline-on-dark,
+  .button-aloe-pill,
+  .btn-odoo,
+  select,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]) {
     min-height: 44px;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
 
-  input, select, textarea {
+  button {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 18px;
+    height: 18px;
+    min-height: 18px !important;
+    flex-shrink: 0;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
+  select,
+  textarea {
     font-size: max(16px, 0.875rem);
   }
 

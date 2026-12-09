@@ -455,7 +455,11 @@ const RAW_BATTERY_LEDGER: Array<{
   { recipientName: 'عمرو المحمدي إبراهيم (حسابات)', departmentOrOffice: 'الإدارة المالية والمحاسبة', smallQty: 2, largeQty: 0 },
 ];
 
-export function parseAndRepairDate(raw: string, fallbackIso: string): {
+export function parseAndRepairDate(
+  raw: string,
+  fallbackIso: string,
+  options?: { repairInvertedSeedIso?: boolean }
+): {
   iso: string;
   autoCorrected: boolean;
   original?: string;
@@ -492,15 +496,29 @@ export function parseAndRepairDate(raw: string, fallbackIso: string): {
     };
   }
 
-  // Case 3: YYYY-DD-MM inverted Excel export (e.g. 2026-01-08 in August row, 2026-05-09 in Sept row, 2026-12-11 in Nov row)
+  // Case 3: Standard ISO YYYY-MM-DD (never swap valid ISO dates like 2026-01-08!)
   const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (isoMatch) {
     const [, y, p1, p2] = isoMatch;
     const n1 = Number(p1);
     const n2 = Number(p2);
-    // In this CSV, Excel exported dates like 01/08/2026 as 2026-01-08 (swapped day & month for days 1..12)
-    // when the surrounding rows are in month n2 (08, 09, 10, 11)
-    if (n2 >= 8 && n2 <= 11 && n1 >= 1 && n1 <= 12 && n1 !== n2) {
+    // Only repair impossible month > 12 (e.g. 2026-22-10 -> 2026-10-22)
+    if (n1 > 12 && n1 <= 31 && n2 >= 1 && n2 <= 12) {
+      return {
+        iso: `${y}-${String(n2).padStart(2, '0')}-${String(n1).padStart(2, '0')}`,
+        autoCorrected: true,
+        original: s,
+      };
+    }
+    // Historical CSV seed-only repair for legacy inverted YYYY-DD-MM rows
+    if (
+      options?.repairInvertedSeedIso === true &&
+      n2 >= 8 &&
+      n2 <= 11 &&
+      n1 >= 1 &&
+      n1 <= 12 &&
+      n1 !== n2
+    ) {
       return {
         iso: `${y}-${String(n2).padStart(2, '0')}-${String(n1).padStart(2, '0')}`,
         autoCorrected: true,
@@ -1099,7 +1117,7 @@ export function buildInitialWmsDataset(): InitialWmsDataset {
     const canonical = canonicalizeItemName(row.rawName);
     const parsedQty = parseQtyAndUom(row.rawQty, canonical);
     const item = ensureItem(canonical, parsedQty);
-    const parsedDate = parseAndRepairDate(row.rawDate, '2026-06-14');
+    const parsedDate = parseAndRepairDate(row.rawDate, '2026-06-14', { repairInvertedSeedIso: true });
     if (parsedDate.autoCorrected) dateFixCount += 1;
 
     inTotals.set(item.id, (inTotals.get(item.id) || 0) + parsedQty.baseQty);
@@ -1188,7 +1206,7 @@ export function buildInitialWmsDataset(): InitialWmsDataset {
     const canonical = canonicalizeItemName(row.rawName);
     const parsedQty = parseQtyAndUom(row.rawQty, canonical);
     const item = ensureItem(canonical, parsedQty);
-    const parsedDate = parseAndRepairDate(row.rawDate, '2026-08-01');
+    const parsedDate = parseAndRepairDate(row.rawDate, '2026-08-01', { repairInvertedSeedIso: true });
     if (parsedDate.autoCorrected) dateFixCount += 1;
 
     const ben = extractBeneficiaryAndRecipient(row.rawName);
@@ -1263,7 +1281,7 @@ export function buildInitialWmsDataset(): InitialWmsDataset {
     const canonical = canonicalizeItemName(row.rawName);
     const parsedQty = parseQtyAndUom(row.rawQty, canonical);
     const item = ensureItem(canonical, parsedQty);
-    const parsedDate = parseAndRepairDate(row.rawDate, '2026-10-22');
+    const parsedDate = parseAndRepairDate(row.rawDate, '2026-10-22', { repairInvertedSeedIso: true });
     if (parsedDate.autoCorrected) dateFixCount += 1;
 
     retTotals.set(item.id, (retTotals.get(item.id) || 0) + parsedQty.baseQty);

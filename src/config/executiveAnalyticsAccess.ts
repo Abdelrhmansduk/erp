@@ -46,12 +46,29 @@ export const KAS_COMPANY_EXECUTIVE_VIEWERS: ReadonlySet<string> = new Set([
   'a.salif.dev@kas.sa',
 ]);
 
+export const EXECUTIVE_INTERVIEW_COMMITTEE_EMAILS: ReadonlySet<string> = new Set([
+  'khalid@kas.sa',
+  'n.alshetwi@kas.sa',
+  'hani@kas.sa',
+  'a.salif.dev@kas.sa',
+]);
+
+export const EXECUTIVE_INTERVIEW_EXCLUSIVE_TABS: ReadonlySet<string> = new Set([
+  'executive-interview-scheduler',
+  'executive-interviews',
+]);
+
 export const KHALID_ALLOWED_ANALYTICS_TABS: ReadonlySet<string> = new Set([
+  // 0. Isolated Executive Interview Upload & Evaluation System (Khalid, Nasser, Hani)
+  'executive-interview-scheduler',
+  'executive-interviews',
+
   // 1. Executive & Multi-Company Dashboards / Live KPIs
   'dashboard',
   'dashboard-exec',
   'group-command-center',
   'group-command',
+  'multi-agent-orchestrator',
   'admin-dashboard',
 
   // 2. Consolidated & Per-Department Reports / Financial Statements
@@ -101,4 +118,9 @@ export function isKhalidAnalyticsOnlyUser(email?: string | null): boolean {
 export function canExecutiveAccessKasCompany(email?: string | null): boolean {
   const normalized = (email || '').trim().toLowerCase();
   return Boolean(normalized && KAS_COMPANY_EXECUTIVE_VIEWERS.has(normalized));
+}
+
+export function canAccessExecutiveInterviews(email?: string | null): boolean {
+  const normalized = (email || '').trim().toLowerCase();
+  return Boolean(normalized && EXECUTIVE_INTERVIEW_COMMITTEE_EMAILS.has(normalized));
 }

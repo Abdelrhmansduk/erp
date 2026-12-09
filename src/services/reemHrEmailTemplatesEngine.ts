@@ -38,6 +38,7 @@ export interface ReemHrSignatory {
   email: string;
   mobile: string;
   defaultCc: string[];
+  optionalExecutiveCc: string;
   groupNameAr: string;
   groupNameEn: string;
   groupBannerText: string;
@@ -54,7 +55,8 @@ export const REEM_HR_SIGNATORY: ReemHrSignatory = {
   consultantTitleEn: 'International HR & Talent Acquisition Consultant',
   email: 'HR@kas.sa',
   mobile: '+966 553452122',
-  defaultCc: ['Khalid@kas.sa'],
+  defaultCc: [],
+  optionalExecutiveCc: 'Khalid@kas.sa',
   groupNameAr: 'مجموعة الخالد السليم',
   groupNameEn: 'KHALID AL-SULAIM TRADING GROUP',
   groupBannerText: 'مجموعة الخالد السليم — KHALID AL-SULAIM TRADING GROUP',

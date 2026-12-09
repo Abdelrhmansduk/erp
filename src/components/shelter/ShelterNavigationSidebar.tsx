@@ -274,7 +274,7 @@ export const ShelterNavigationSidebar: React.FC<ShelterNavigationSidebarProps> =
                           ? 'bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]'
                           : dept.badgeType === 'success'
                           ? 'bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]'
-                          : 'bg-[#262626] text-[#141414]'
+                          : 'bg-[#262626] text-[#ffffff]'
                       }`}
                     >
                       {badgeValue}
@@ -299,7 +299,7 @@ export const ShelterNavigationSidebar: React.FC<ShelterNavigationSidebarProps> =
         <div className="p-2 rounded-xl bg-[#f3f3f3]/40 border border-[#e0e0e0] text-[10.5px] flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-[#141414]">
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span className="font-bold">رقم طوارئ الإيواء: 9200-SHELTER</span>
+            <span className="font-bold">بوابة الرقابة والامتثال الميداني</span>
           </div>
           <span className="text-[#707070] text-[9.5px] font-mono">HRSD</span>
         </div>

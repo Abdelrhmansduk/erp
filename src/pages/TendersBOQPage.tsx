@@ -18,7 +18,11 @@ import {
 } from '../services/kasNovemberWorkbooksService';
 import { KasEstablishmentsAndWorkbookBar } from '../components/tenders/KasEstablishmentsAndWorkbookBar';
 import { KasShareAndExportModal } from '../components/tenders/KasShareAndExportModal';
-import type { KasExportTargetScope } from '../services/kasExactExportAndShareEngine';
+import {
+  buildThemedBoqTableHtml,
+  copyHtmlAndTextToClipboard,
+  type KasExportTargetScope,
+} from '../services/kasExactExportAndShareEngine';
 import { ExportDropdown } from '../components/common/ExportDropdown';
 import { ExportPreviewModal } from '../components/common/ExportPreviewModal';
 const KasMonafasatSpreadsheetView = React.lazy(() => 
@@ -1108,24 +1112,39 @@ export const TendersBOQPage: React.FC = () => {
     });
   };
 
-  // Macro O3 (`الجدول`) & O4 (`النص`) Quick Copy Handlers
-  const handleCopyKasTableMacro = () => {
-    const text = RealBoqEngine.formatKasTableClipboardText(selectedTender, currentItems);
-    void navigator.clipboard?.writeText(text);
+  // Macro O3 (`الجدول`) & O4 (`النص`) Quick Copy Handlers (Rich HTML + Plain Text with Safari/WebKit fallback)
+  const handleCopyKasTableMacro = async () => {
+    const plain = RealBoqEngine.formatKasTableClipboardText(selectedTender, currentItems);
+    const html = buildThemedBoqTableHtml(selectedTender, currentItems, 'kas-original-xlsm', {
+      hideHoldingGroupBrand: true,
+    });
+    const copied = await copyHtmlAndTextToClipboard(html, plain);
     addNotification({
-      title: 'نسخ الجدول (O3 Macro)',
-      message: `تم نسخ جدول الكميات والأسعار (${currentItems.length} بند) مع الإجماليات والتفقيط إلى الحافظة.`,
-      type: 'success',
+      title: copied ? 'نسخ الجدول (O3 Macro)' : 'تعذر نسخ الجدول',
+      message: copied
+        ? `تم نسخ جدول الكميات والأسعار (${currentItems.length} بند) بالتنسيق والألوان والإجماليات والتفقيط إلى الحافظة.`
+        : 'تعذر الوصول إلى الحافظة في المتصفح. يرجى التحقق من أذونات النسخ والمحاولة مرة أخرى.',
+      type: copied ? 'success' : 'warning',
     });
   };
 
-  const handleCopyKasTextMacro = () => {
-    const text = RealBoqEngine.formatKasHeaderSummaryClipboardText(selectedTender, currentItems);
-    void navigator.clipboard?.writeText(text);
+  const handleCopyKasTextMacro = async () => {
+    const plain = RealBoqEngine.formatKasHeaderSummaryClipboardText(selectedTender, currentItems);
+    const safeHtmlLines = plain
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .split('\n')
+      .map((l) => `<div>${l}</div>`)
+      .join('');
+    const html = `<div dir="rtl" style="direction:rtl;font-family:Arial,sans-serif;font-size:13px;font-weight:bold;line-height:1.8;background:#A9D18E;border:1px solid #000;padding:12px;">${safeHtmlLines}</div>`;
+    const copied = await copyHtmlAndTextToClipboard(html, plain);
     addNotification({
-      title: 'نسخ النص الملخص (O4 Macro)',
-      message: `تم نسخ ملخص المنافسة (${selectedTender.referenceNumber} — ${selectedTender.entityName}) والإجمالي شامل الضريبة إلى الحافظة.`,
-      type: 'success',
+      title: copied ? 'نسخ النص الملخص (O4 Macro)' : 'تعذر نسخ النص الملخص',
+      message: copied
+        ? `تم نسخ ملخص المنافسة (${selectedTender.referenceNumber} — ${selectedTender.entityName}) بالتنسيق إلى الحافظة.`
+        : 'تعذر الوصول إلى الحافظة في المتصفح. يرجى التحقق من أذونات النسخ والمحاولة مرة أخرى.',
+      type: copied ? 'success' : 'warning',
     });
   };
 

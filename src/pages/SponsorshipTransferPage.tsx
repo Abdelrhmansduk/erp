@@ -318,7 +318,17 @@ export const SponsorshipTransferPage: React.FC = () => {
             </div>
           </div>
           <div className="display-sm">{metrics.workersInClientTrial}</div>
-          <div className="pill-tag-shade mt-2">نسبة استقرار التجربة 94.6%</div>
+          <div className="pill-tag-shade mt-2">
+            {(() => {
+              const resolvedCount = transferCases.filter(
+                (t) => t.transferStatus === 'تم نقل الخدمات' || t.transferStatus === 'عادت من العميل'
+              ).length;
+              const successCount = transferCases.filter((t) => t.transferStatus === 'تم نقل الخدمات').length;
+              return resolvedCount > 0
+                ? `نسبة التثبيت الفعلية ${Math.round((successCount / resolvedCount) * 100)}%`
+                : `إجمالي السجلات: ${transferCases.length} عملية`;
+            })()}
+          </div>
         </div>
 
         {/* Card 4: Total Transfer Revenue */}

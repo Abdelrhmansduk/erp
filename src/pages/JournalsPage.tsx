@@ -37,12 +37,13 @@ export interface JournalRecord {
   description: string;
   total_debit: number;
   total_credit: number;
-  status: 'POSTED' | 'DRAFT' | 'CANCELLED';
+  status: 'POSTED' | 'DRAFT' | 'CANCELLED' | 'REVERSED';
   branch_name: string;
   cost_center_code?: string;
   created_by: string;
   approved_by?: string;
   created_at: string;
+  lines?: JournalLineItem[];
 }
 
 const DEFAULT_MOCK_JOURNALS: JournalRecord[] = [];
@@ -55,16 +56,18 @@ export const JournalsPage: React.FC = () => {
   const isKasTrade = isKasTradeCompany(activeCompanyId);
   const { setActiveTab, addNotification } = useAppStore();
   const { data: rawJournals = [], isLoading } = useJournals();
-  const { createItem, deleteItem } = useTableMutation('company_journal_entries');
+  const { createItem, updateItem, deleteItem } = useTableMutation('company_journal_entries');
 
   const [engineSyncTick, setEngineSyncTick] = useState(0);
   const [selectedPeriodLockYm, setSelectedPeriodLockYm] = useState(() => new Date().toISOString().slice(0, 7));
 
   React.useEffect(() => {
     const onSync = () => setEngineSyncTick((t) => t + 1);
+    window.addEventListener('alsulaim_erp_journals_updated', onSync);
     window.addEventListener('erp_journals_updated', onSync);
     window.addEventListener('alsulaim_erp_accounting_synced', onSync);
     return () => {
+      window.removeEventListener('alsulaim_erp_journals_updated', onSync);
       window.removeEventListener('erp_journals_updated', onSync);
       window.removeEventListener('alsulaim_erp_accounting_synced', onSync);
     };
@@ -79,34 +82,222 @@ export const JournalsPage: React.FC = () => {
     const engineEntries = journalEngine.getJournalsByCompany(activeCompanyId).map((je): JournalRecord => ({
       id: je.id,
       company_id: je.companyId,
-      entry_number: je.entryNumber,
-      entry_date: je.entryDate,
+      entry_number: String(je.entryNumber || je.id || 'JV-UNNUMBERED'),
+      entry_date: String(je.entryDate || je.date || je.createdAt || new Date().toISOString().slice(0, 10)).slice(0, 10),
       entry_type: (['MANUAL', 'AUTOMATIC', 'CLOSING', 'REVERSAL'].includes(je.entryType)
         ? je.entryType
         : 'AUTOMATIC') as JournalRecord['entry_type'],
-      source_module: je.sourceModule,
+      source_module: je.sourceModule || 'GENERAL_LEDGER',
       source_reference: je.sourceReference,
-      description: je.description,
-      total_debit: je.totalDebit,
-      total_credit: je.totalCredit,
-      status: je.status === 'REVERSED' ? 'CANCELLED' : (je.status as JournalRecord['status']),
-      branch_name: je.branchName,
+      description: String(je.description || ''),
+      total_debit: Number(je.totalDebit ?? 0) || 0,
+      total_credit: Number(je.totalCredit ?? 0) || 0,
+      status: (je.status === 'REVERSED'
+        ? 'REVERSED'
+        : je.status === 'CANCELLED'
+        ? 'CANCELLED'
+        : je.status === 'DRAFT'
+        ? 'DRAFT'
+        : 'POSTED') as JournalRecord['status'],
+      branch_name: je.branchName || 'الفرع الرئيسي',
       cost_center_code: je.costCenterCode,
-      created_by: je.createdBy,
+      created_by: je.createdBy || 'النظام المحاسبي الآلي',
       approved_by: je.approvedBy,
-      created_at: je.createdAt,
+      created_at: je.createdAt || je.entryDate,
+      lines: Array.isArray(je.lines)
+        ? je.lines.map((l) => ({
+            id: l.id,
+            account_code: l.accountCode,
+            account_name: l.accountName,
+            debit: Number(l.debit) || 0,
+            credit: Number(l.credit) || 0,
+            cost_center_code: l.costCenterCode,
+            description: l.description,
+          }))
+        : undefined,
     }));
 
-    const baseList = scopeRecordsForCompany(
+    const scopedRawList = scopeRecordsForCompany(
       rawJournals.length > 0 ? rawJournals : DEFAULT_MOCK_JOURNALS,
       activeCompanyId,
       KAS_DEFAULT_MOCK_JOURNALS
     );
+
+    const normalizeRawStatus = (rawStatus: unknown): JournalRecord['status'] => {
+      const s = String(rawStatus || '').trim().toUpperCase();
+      if (s === 'DRAFT' || s === 'مسودة') return 'DRAFT';
+      if (s === 'REVERSED' || s === 'معكوس') return 'REVERSED';
+      if (s === 'CANCELLED' || s === 'CANCELED' || s === 'ملغى' || s === 'ملغي') return 'CANCELLED';
+      return 'POSTED';
+    };
+
+    const normalizeRawEntryType = (rawType: unknown): JournalRecord['entry_type'] => {
+      const t = String(rawType || '').trim().toUpperCase();
+      if (t === 'MANUAL' || t === 'AUTOMATIC' || t === 'CLOSING' || t === 'REVERSAL') {
+        return t as JournalRecord['entry_type'];
+      }
+      return 'AUTOMATIC';
+    };
+
+    const parseAccountPair = (rawLabel: unknown, fallbackCode: string, fallbackName: string) => {
+      const text = String(rawLabel || '').trim();
+      if (!text) return { code: fallbackCode, name: fallbackName };
+      const parts = text.split(/\s*-\s*/);
+      if (parts.length >= 2 && /^\d+$/.test(parts[0].trim())) {
+        return { code: parts[0].trim(), name: parts.slice(1).join(' - ').trim() || fallbackName };
+      }
+      return { code: fallbackCode, name: text };
+    };
+
+    const normalizedBaseList: JournalRecord[] = scopedRawList.map((r: any, idx: number): JournalRecord => {
+      const entryNumber = String(
+        r?.entry_number || r?.entryNumber || r?.ref_no || r?.entry_no || r?.journal_number || r?.id || 'JV-UNNUMBERED'
+      );
+      const entryDate = String(
+        r?.entry_date || r?.entryDate || r?.date || r?.created_at || new Date().toISOString().slice(0, 10)
+      ).slice(0, 10);
+      const totalDebitVal = Number(r?.total_debit ?? r?.totalDebit ?? r?.debit ?? r?.amount ?? 0) || 0;
+      const totalCreditVal = Number(r?.total_credit ?? r?.totalCredit ?? r?.credit ?? r?.amount ?? 0) || 0;
+      const descVal = String(r?.description || r?.notes || '');
+      const ccVal = r?.cost_center_code || r?.costCenterCode || r?.cost_center || undefined;
+
+      let parsedLines: JournalLineItem[] | undefined;
+      if (Array.isArray(r?.lines) && r.lines.length > 0) {
+        parsedLines = r.lines.map((l: any, lIdx: number) => ({
+          id: String(l?.id || `jl-raw-${idx}-${lIdx}`),
+          account_code: String(l?.account_code || l?.accountCode || ''),
+          account_name: String(l?.account_name || l?.accountName || ''),
+          debit: Number(l?.debit ?? 0) || 0,
+          credit: Number(l?.credit ?? 0) || 0,
+          cost_center_code: l?.cost_center_code || l?.costCenterCode || ccVal,
+          description: l?.description ? String(l.description) : undefined,
+        }));
+      } else if (r?.debit_account || r?.credit_account) {
+        const drAcc = parseAccountPair(r.debit_account, '110201', 'الحساب المدين');
+        const crAcc = parseAccountPair(r.credit_account, '410101', 'الحساب الدائن');
+        parsedLines = [
+          {
+            id: `jl-dr-${idx}`,
+            account_code: drAcc.code,
+            account_name: drAcc.name,
+            debit: totalDebitVal,
+            credit: 0,
+            cost_center_code: ccVal,
+            description: descVal,
+          },
+          {
+            id: `jl-cr-${idx}`,
+            account_code: crAcc.code,
+            account_name: crAcc.name,
+            debit: 0,
+            credit: totalCreditVal,
+            cost_center_code: ccVal,
+            description: descVal,
+          },
+        ];
+      }
+
+      return {
+        id: String(r?.id || `${entryNumber}-${idx}`),
+        company_id: String(r?.company_id || r?.companyId || (activeCompanyId !== 'all' ? activeCompanyId : 'SAF')),
+        entry_number: entryNumber,
+        entry_date: entryDate,
+        entry_type: normalizeRawEntryType(r?.entry_type ?? r?.entryType),
+        source_module: String(r?.source_module || r?.sourceModule || 'GENERAL_LEDGER'),
+        source_reference:
+          r?.source_reference || r?.sourceReference || r?.reference
+            ? String(r?.source_reference || r?.sourceReference || r?.reference)
+            : undefined,
+        description: descVal,
+        total_debit: totalDebitVal,
+        total_credit: totalCreditVal,
+        status: normalizeRawStatus(r?.status),
+        branch_name: String(r?.branch_name || r?.branchName || r?.branch || 'الفرع الرئيسي'),
+        cost_center_code: ccVal ? String(ccVal) : undefined,
+        created_by: String(r?.created_by || r?.createdBy || 'النظام المحاسبي الآلي'),
+        approved_by: r?.approved_by || r?.approvedBy ? String(r?.approved_by || r?.approvedBy) : undefined,
+        created_at: String(r?.created_at || r?.createdAt || entryDate),
+        lines: parsedLines,
+      };
+    });
+
+    const seenIds = new Set(engineEntries.map((e) => String(e.id)));
     const seenNumbers = new Set(engineEntries.map((e) => e.entry_number));
-    return [...engineEntries, ...baseList.filter((b) => !seenNumbers.has(b.entry_number))];
+    const seenSourceRefs = new Set(
+      engineEntries
+        .filter((e) => Boolean(e.source_reference))
+        .map((e) => `${e.company_id}:${String(e.source_reference).trim()}:${e.entry_type === 'REVERSAL' ? 'REV' : 'ORIG'}`)
+    );
+    const engineSourceRefPlain = new Set(
+      engineEntries.filter((e) => Boolean(e.source_reference)).map((e) => String(e.source_reference).trim())
+    );
+
+    const uniqueRemainder: JournalRecord[] = [];
+    for (const b of normalizedBaseList) {
+      if (seenIds.has(String(b.id)) || seenNumbers.has(b.entry_number)) continue;
+      if (b.source_reference) {
+        const refKey = `${b.company_id}:${b.source_reference.trim()}:${b.entry_type === 'REVERSAL' ? 'REV' : 'ORIG'}`;
+        if (seenSourceRefs.has(refKey)) continue;
+      }
+      if (b.entry_number.startsWith('JV-') && engineSourceRefPlain.has(b.entry_number.slice(3))) {
+        continue;
+      }
+      seenIds.add(String(b.id));
+      seenNumbers.add(b.entry_number);
+      if (b.source_reference) {
+        seenSourceRefs.add(
+          `${b.company_id}:${b.source_reference.trim()}:${b.entry_type === 'REVERSAL' ? 'REV' : 'ORIG'}`
+        );
+      }
+      uniqueRemainder.push(b);
+    }
+
+    return [...engineEntries, ...uniqueRemainder];
   }, [activeCompanyId, rawJournals, engineSyncTick]);
 
-  const accountsList = chartOfAccountsService.getAccountsByCompany(activeCompanyId);
+  const accountsList = React.useMemo(
+    () => chartOfAccountsService.getAccountsByCompany(activeCompanyId),
+    [activeCompanyId, engineSyncTick]
+  );
+  const leafAccountsList = React.useMemo(
+    () => accountsList.filter((acc) => !acc.isHeader),
+    [accountsList]
+  );
+
+  const buildDefaultJournalLines = React.useCallback((): Omit<JournalLineItem, 'id'>[] => {
+    const defaultDebitAcc =
+      leafAccountsList.find((a) => a.code === '110201') ||
+      leafAccountsList.find((a) => a.code === '110101') ||
+      leafAccountsList[0];
+    const preferredCreditCode = isKasTrade ? '410101' : activeCompanyId === 'YAQ' ? '410201' : '410101';
+    const defaultCreditAcc =
+      leafAccountsList.find((a) => a.code === preferredCreditCode) ||
+      leafAccountsList.find((a) => a.code === '410101') ||
+      leafAccountsList[1] ||
+      leafAccountsList[0];
+
+    return [
+      {
+        account_code: defaultDebitAcc?.code || '110201',
+        account_name:
+          defaultDebitAcc?.nameAr || 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
+        debit: 1000,
+        credit: 0,
+        description: '',
+      },
+      {
+        account_code: defaultCreditAcc?.code || preferredCreditCode,
+        account_name:
+          defaultCreditAcc?.nameAr ||
+          (isKasTrade
+            ? 'مبيعات المعارض التجارية والسلع والأجهزة (نقاط البيع والفواتير)'
+            : 'إيرادات استقدام العمالة المنزلية - عقود مساند للأفراد'),
+        debit: 0,
+        credit: 1000,
+        description: '',
+      },
+    ];
+  }, [leafAccountsList, isKasTrade, activeCompanyId]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<string>('ALL');
@@ -119,39 +310,36 @@ export const JournalsPage: React.FC = () => {
   const [description, setDescription] = useState('');
   const [branchName, setBranchName] = useState(isKasTrade ? 'المعرض التجاري الرئيسي — الرياض' : 'فرع الرياض الرئيسي');
   const [costCenterCode, setCostCenterCode] = useState(isKasTrade ? 'CC-KAS-SHW' : 'CC-OPS-01');
-  const [lines, setLines] = useState<Omit<JournalLineItem, 'id'>[]>([
-    {
-      account_code: accountsList[2]?.code || '11010',
-      account_name:
-        accountsList[2]?.nameAr ||
-        (isKasTrade ? 'خزينة المعارض والصندوق التجاري الرئيسي' : 'الصندوق الرئيسي - السفير الماسي'),
-      debit: 1000,
-      credit: 0,
-      description: '',
-    },
-    {
-      account_code: accountsList[9]?.code || '41100',
-      account_name:
-        accountsList[9]?.nameAr ||
-        (isKasTrade ? 'مبيعات المعارض التجارية وقطاع الأميال' : 'إيرادات عقود استقدام مساند'),
-      debit: 0,
-      credit: 1000,
-      description: '',
-    },
-  ]);
+  const [lines, setLines] = useState<Omit<JournalLineItem, 'id'>[]>(() => buildDefaultJournalLines());
 
-  // Balance Calculations
-  const totalDebit = lines.reduce((sum, line) => sum + (Number(line.debit) || 0), 0);
-  const totalCredit = lines.reduce((sum, line) => sum + (Number(line.credit) || 0), 0);
-  const isBalanced = Math.abs(totalDebit - totalCredit) < 0.001 && totalDebit > 0;
+  React.useEffect(() => {
+    setBranchName(isKasTrade ? 'المعرض التجاري الرئيسي — الرياض' : 'فرع الرياض الرئيسي');
+    setCostCenterCode(isKasTrade ? 'CC-KAS-SHW' : 'CC-OPS-01');
+    setLines(buildDefaultJournalLines());
+  }, [activeCompanyId, isKasTrade, buildDefaultJournalLines]);
+
+  // Balance & Line Validity Calculations
+  const totalDebit = Math.round(lines.reduce((sum, line) => sum + Math.max(0, Number(line.debit) || 0), 0) * 100) / 100;
+  const totalCredit = Math.round(lines.reduce((sum, line) => sum + Math.max(0, Number(line.credit) || 0), 0) * 100) / 100;
+  const hasInvalidLine = lines.some((l) => {
+    const dr = Number(l.debit) || 0;
+    const cr = Number(l.credit) || 0;
+    const acc = accountsList.find((a) => a.code === l.account_code);
+    return dr < 0 || cr < 0 || (dr === 0 && cr === 0) || (dr > 0 && cr > 0) || Boolean(acc?.isHeader);
+  });
+  const isBalanced = Math.abs(totalDebit - totalCredit) < 0.001 && totalDebit > 0 && !hasInvalidLine;
   const difference = totalDebit - totalCredit;
 
   const handleAddLine = () => {
+    const fallbackLeaf =
+      leafAccountsList.find((a) => a.code === '110201') ||
+      leafAccountsList.find((a) => a.code === '110101') ||
+      leafAccountsList[0];
     setLines([
       ...lines,
       {
-        account_code: accountsList[0]?.code || '11010',
-        account_name: accountsList[0]?.nameAr || 'الصندوق الرئيسي',
+        account_code: fallbackLeaf?.code || '110201',
+        account_name: fallbackLeaf?.nameAr || 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
         debit: 0,
         credit: 0,
         description: '',
@@ -167,11 +355,31 @@ export const JournalsPage: React.FC = () => {
   const handleLineChange = (idx: number, field: keyof Omit<JournalLineItem, 'id'>, val: any) => {
     const updated = [...lines];
     if (field === 'account_code') {
-      const selectedAcc = accountsList.find((a) => a.code === val);
-      updated[idx].account_code = val;
-      updated[idx].account_name = selectedAcc ? selectedAcc.nameAr : '';
+      const selectedAcc = leafAccountsList.find((a) => a.code === val);
+      updated[idx] = {
+        ...updated[idx],
+        account_code: val,
+        account_name: selectedAcc ? selectedAcc.nameAr : '',
+      };
+    } else if (field === 'debit') {
+      const parsed = Math.max(0, parseFloat(val) || 0);
+      updated[idx] = {
+        ...updated[idx],
+        debit: parsed,
+        credit: parsed > 0 ? 0 : updated[idx].credit,
+      };
+    } else if (field === 'credit') {
+      const parsed = Math.max(0, parseFloat(val) || 0);
+      updated[idx] = {
+        ...updated[idx],
+        credit: parsed,
+        debit: parsed > 0 ? 0 : updated[idx].debit,
+      };
     } else {
-      (updated[idx] as any)[field] = field === 'debit' || field === 'credit' ? parseFloat(val) || 0 : val;
+      updated[idx] = {
+        ...updated[idx],
+        [field]: val,
+      };
     }
     setLines(updated);
   };
@@ -188,9 +396,43 @@ export const JournalsPage: React.FC = () => {
     });
   };
 
+  const reversedEntryNumbers = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const j of journals) {
+      if (j.status === 'REVERSED' || j.status === 'CANCELLED') {
+        set.add(j.entry_number);
+      }
+      if (j.entry_type === 'REVERSAL' && j.source_reference) {
+        set.add(j.source_reference);
+      }
+    }
+    return set;
+  }, [journals]);
+
+  const canReverseJournal = React.useCallback(
+    (j: JournalRecord): boolean =>
+      j.status === 'POSTED' && j.entry_type !== 'REVERSAL' && !reversedEntryNumbers.has(j.entry_number),
+    [reversedEntryNumbers]
+  );
+
   const handleSaveJournal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isBalanced) return;
+    if (hasInvalidLine) {
+      addNotification({
+        title: 'بيانات بنود القيد غير صالحة',
+        message: 'يرجى اختيار حسابات فرعية فقط وإدخال مبالغ موجبة (مدين أو دائن فقط لكل بند دون أسطر صفرية).',
+        type: 'warning',
+      });
+      return;
+    }
+    if (!isBalanced) {
+      addNotification({
+        title: 'القيد المحاسبي غير متوازن',
+        message: 'يجب أن يتساوى إجمالي المدين مع إجمالي الدائن وأن يكون أكبر من صفر.',
+        type: 'warning',
+      });
+      return;
+    }
 
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
 
@@ -205,8 +447,8 @@ export const JournalsPage: React.FC = () => {
       lines: lines.map((l) => ({
         accountCode: l.account_code,
         accountName: l.account_name,
-        debit: Number(l.debit) || 0,
-        credit: Number(l.credit) || 0,
+        debit: Math.max(0, Number(l.debit) || 0),
+        credit: Math.max(0, Number(l.credit) || 0),
         description: l.description || description,
         costCenterCode,
       })),
@@ -225,69 +467,113 @@ export const JournalsPage: React.FC = () => {
     const entryNumber = engineResult.entry.entryNumber;
 
     const newRecord = {
+      id: engineResult.entry.id,
       company_id: companyCode,
       entry_number: entryNumber,
       entry_date: entryDate,
       entry_type: entryType,
       source_module: 'MANUAL_ENTRY',
       description,
-      total_debit: totalDebit,
-      total_credit: totalCredit,
+      total_debit: engineResult.entry.totalDebit,
+      total_credit: engineResult.entry.totalCredit,
       status: 'POSTED',
       branch_name: branchName,
       cost_center_code: costCenterCode,
       created_by: 'سليمان السليم (مدير النظام)',
       approved_by: 'المدير المالي المعتمد',
+      lines: engineResult.entry.lines.map((l) => ({
+        id: l.id,
+        account_code: l.accountCode,
+        account_name: l.accountName,
+        debit: l.debit,
+        credit: l.credit,
+        cost_center_code: l.costCenterCode,
+        description: l.description,
+      })),
+      _autoJournalPosted: true,
     };
 
     await createItem.mutateAsync(newRecord);
     setEngineSyncTick((t) => t + 1);
     setShowAddModal(false);
     setDescription('');
+    setLines(buildDefaultJournalLines());
     addNotification({
       title: 'ترحيل قيد محاسبي وتحديث ميزان المراجعة',
-      message: `تم ترحيل واعتماد القيد المحاسبي #${entryNumber} وتحديث شجرة الحسابات وميزان المراجعة IFRS (211 حساباً) فوراً.`,
+      message: `تم ترحيل واعتماد القيد المحاسبي #${entryNumber} وتحديث شجرة الحسابات وميزان المراجعة IFRS فوراً.`,
       type: 'success',
     });
   };
 
   const handleReverseJournal = async (j: JournalRecord) => {
+    if (!canReverseJournal(j)) {
+      addNotification({
+        title: 'لا يمكن عكس هذا القيد',
+        message: 'يُسمح فقط بعكس القيود المرحّلة (POSTED) غير المعكوسة مسبقاً وغير العكسية.',
+        type: 'warning',
+      });
+      return;
+    }
     if (!window.confirm(`هل أنت متأكد من إنشاء قيد عكسي للقيد #${j.entry_number}؟`)) return;
 
     const companyCode = (j.company_id || (activeCompanyId !== 'all' ? activeCompanyId : 'SAF')) as any;
+    const engineMatch = journalEngine
+      .getJournalsByCompany(companyCode)
+      .find((je) => je.id === j.id || je.entryNumber === j.entry_number);
+    const targetEntryId = engineMatch ? engineMatch.id : j.id;
+
     const revRes = journalEngine.reverseJournalEntry(
       companyCode,
-      j.id,
+      targetEntryId,
       `عكس قيد معتمد رقم ${j.entry_number}`,
       'المدير المالي المعتمد'
     );
 
-    if (revRes.error && revRes.error.includes('Fiscal Period Locked')) {
+    if (revRes.error || !revRes.reversalEntry) {
       addNotification({
-        title: 'الفترة المحاسبية مقفلة',
-        message: revRes.error,
+        title: 'رفض عكس القيد المحاسبي',
+        message: revRes.error || 'تعذر إجراء القيد العكسي في المحرك المحاسبي.',
         type: 'error',
       });
       return;
     }
 
-    const reverseNumber = revRes.reversalEntry?.entryNumber || `${j.entry_number}-REV`;
+    const reverseEntry = revRes.reversalEntry;
     const newReverseEntry: any = {
-      company_id: j.company_id,
-      entry_number: reverseNumber,
-      entry_date: new Date().toISOString().slice(0, 10),
+      id: reverseEntry.id,
+      company_id: reverseEntry.companyId,
+      entry_number: reverseEntry.entryNumber,
+      entry_date: reverseEntry.entryDate,
       entry_type: 'REVERSAL',
-      source_module: 'GENERAL_LEDGER',
+      source_module: reverseEntry.sourceModule || 'GENERAL_LEDGER',
       source_reference: j.entry_number,
-      description: `عكس قيد محاسبي رقم (${j.entry_number}): ${j.description}`,
-      total_debit: j.total_credit,
-      total_credit: j.total_debit,
-      branch_name: j.branch_name,
-      cost_center_code: j.cost_center_code,
+      description: reverseEntry.description,
+      total_debit: reverseEntry.totalDebit,
+      total_credit: reverseEntry.totalCredit,
+      branch_name: reverseEntry.branchName || j.branch_name,
+      cost_center_code: reverseEntry.costCenterCode || j.cost_center_code,
       status: 'POSTED',
-      created_by: 'النظام المحاسبي الآلي',
-      created_at: new Date().toISOString(),
+      created_by: reverseEntry.createdBy || 'المدير المالي المعتمد',
+      created_at: reverseEntry.createdAt,
+      lines: reverseEntry.lines.map((l) => ({
+        id: l.id,
+        account_code: l.accountCode,
+        account_name: l.accountName,
+        debit: l.debit,
+        credit: l.credit,
+        cost_center_code: l.costCenterCode,
+        description: l.description,
+      })),
+      _autoJournalPosted: true,
     };
+
+    if (rawJournals.some((r: any) => String(r?.id) === String(j.id))) {
+      try {
+        await updateItem.mutateAsync({ id: j.id, data: { status: 'REVERSED' } });
+      } catch {
+        // non-blocking sync
+      }
+    }
 
     await createItem.mutateAsync(newReverseEntry);
     setEngineSyncTick((t) => t + 1);
@@ -296,27 +582,55 @@ export const JournalsPage: React.FC = () => {
     }
     addNotification({
       title: 'عكس القيد المحاسبي وتحديث ميزان المراجعة',
-      message: `تم توليد وترحيل القيد العكسي #${reverseNumber} وعكس أثره المالي في الدليل وميزان المراجعة بنجاح.`,
+      message: `تم توليد وترحيل القيد العكسي #${reverseEntry.entryNumber} وعكس أثره المالي في الدليل وميزان المراجعة بنجاح.`,
       type: 'success',
     });
   };
 
   const handleDeleteJournal = async (j: JournalRecord) => {
-    if (window.confirm(`هل تريد بالتأكيد حذف القيد #${j.entry_number}؟`)) {
-      await deleteItem.mutateAsync(j.id);
+    if (j.status !== 'DRAFT') {
       addNotification({
-        title: 'حذف القيد',
-        message: `تم حذف القيد #${j.entry_number} بنجاح.`,
+        title: 'حذف القيود المرحّلة ممنوع نظاماً',
+        message: 'وفق معايير SOCPA وZATCA (Append-Only Ledger) يُمنع حذف القيود المرحّلة أو المعكوسة. استخدم القيد العكسي للتصحيح.',
         type: 'error',
       });
+      return;
     }
+    if (!window.confirm(`هل تريد بالتأكيد حذف مسودة القيد #${j.entry_number}؟`)) return;
+
+    const targetCompanyId = (j.company_id || (activeCompanyId !== 'all' ? activeCompanyId : 'SAF')) as any;
+    const engineMatch = journalEngine
+      .getJournalsByCompany(targetCompanyId)
+      .find((je) => je.id === j.id || je.entryNumber === j.entry_number);
+    if (engineMatch) {
+      const delRes = journalEngine.deleteJournalEntry(targetCompanyId, engineMatch.id);
+      if (!delRes.success && delRes.error) {
+        addNotification({
+          title: 'تعذر حذف القيد',
+          message: delRes.error,
+          type: 'error',
+        });
+        return;
+      }
+    }
+
+    if (rawJournals.some((r: any) => String(r?.id) === String(j.id))) {
+      await deleteItem.mutateAsync(j.id);
+    }
+    setEngineSyncTick((t) => t + 1);
+    addNotification({
+      title: 'حذف مسودة القيد',
+      message: `تم حذف مسودة القيد #${j.entry_number} بنجاح.`,
+      type: 'info',
+    });
   };
 
   const filteredJournals = journals.filter((j) => {
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      j.entry_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      j.description.includes(searchQuery) ||
-      (j.created_by && j.created_by.includes(searchQuery));
+      String(j.entry_number || '').toLowerCase().includes(q) ||
+      String(j.description || '').toLowerCase().includes(q) ||
+      String(j.created_by || '').toLowerCase().includes(q);
     const matchesType = filterType === 'ALL' || j.entry_type === filterType;
     return matchesSearch && matchesType;
   });
@@ -400,7 +714,9 @@ export const JournalsPage: React.FC = () => {
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
           <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>إجمالي القيود المرحّلة</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>{journals.length} قيداً</div>
-          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>100% متطابقة</span>
+          <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>
+            {journals.length > 0 ? 'متوازنة محاسبياً' : 'لا توجد قيود مرحلة'}
+          </span>
         </div>
 
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
@@ -520,6 +836,7 @@ export const JournalsPage: React.FC = () => {
               <option value="ALL">جميع أنواع القيود</option>
               <option value="MANUAL">قيود يدوية (MANUAL)</option>
               <option value="AUTOMATIC">قيود آلية من الفواتير (AUTOMATIC)</option>
+              <option value="CLOSING">قيد إقفال (CLOSING)</option>
               <option value="REVERSAL">قيود عكسية (REVERSAL)</option>
             </select>
           </div>
@@ -583,8 +900,20 @@ export const JournalsPage: React.FC = () => {
                     </td>
                     <td className="p-3.5">
                       <Badge
-                        text={j.status === 'POSTED' ? 'مرحّل ومعتمد' : 'مسودة'}
-                        type={j.status === 'POSTED' ? 'success' : 'warning'}
+                        text={
+                          j.status === 'POSTED'
+                            ? 'مرحّل ومعتمد'
+                            : j.status === 'CANCELLED' || j.status === 'REVERSED'
+                            ? 'معكوس / ملغى'
+                            : 'مسودة'
+                        }
+                        type={
+                          j.status === 'POSTED'
+                            ? 'success'
+                            : j.status === 'CANCELLED' || j.status === 'REVERSED'
+                            ? 'danger'
+                            : 'warning'
+                        }
                       />
                     </td>
                     <td className="p-3.5 text-center">
@@ -599,23 +928,27 @@ export const JournalsPage: React.FC = () => {
                           <span>معاينة</span>
                         </button>
 
-                        <button
-                          onClick={() => handleReverseJournal(j)}
-                          className="button-outline-on-light text-[#141414] hover:bg-[#f3f3f3]"
-                          style={{ padding: '3px 8px', fontSize: '11px', minHeight: '26px' }}
-                          title="عكس القيد وتوليد قيد مضاد متوازن"
-                        >
-                          <RefreshCw className="w-3 h-3 ml-1 text-[#141414]" />
-                          <span>عكس القيد</span>
-                        </button>
+                        {canReverseJournal(j) && (
+                          <button
+                            onClick={() => handleReverseJournal(j)}
+                            className="button-outline-on-light text-[#141414] hover:bg-[#f3f3f3]"
+                            style={{ padding: '3px 8px', fontSize: '11px', minHeight: '26px' }}
+                            title="عكس القيد وتوليد قيد مضاد متوازن"
+                          >
+                            <RefreshCw className="w-3 h-3 ml-1 text-[#141414]" />
+                            <span>عكس القيد</span>
+                          </button>
+                        )}
 
-                        <button
-                          onClick={() => handleDeleteJournal(j)}
-                          className="p-1 text-[#707070] hover:text-[#141414] rounded transition"
-                          title="حذف القيد"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {j.status === 'DRAFT' && (
+                          <button
+                            onClick={() => handleDeleteJournal(j)}
+                            className="p-1 text-[#707070] hover:text-[#141414] rounded-full transition"
+                            title="حذف مسودة القيد"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -674,6 +1007,7 @@ export const JournalsPage: React.FC = () => {
                     onChange={(e) => setBranchName(e.target.value)}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] focus:border-[#141414] focus:outline-none"
                   >
+                    {isKasTrade && <option>المعرض التجاري الرئيسي — الرياض</option>}
                     <option>فرع الرياض الرئيسي</option>
                     <option>فرع جدة</option>
                     <option>فرع الخبر والدمام</option>
@@ -713,13 +1047,13 @@ export const JournalsPage: React.FC = () => {
                   {lines.map((line, idx) => (
                     <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-3 rounded-2xl border border-[#e0e0e0]">
                       <div className="col-span-5">
-                        <label className="block text-[10px] text-[#707070] font-semibold mb-1">الحساب المحاسبي</label>
+                        <label className="block text-[10px] text-[#707070] font-semibold mb-1">الحساب المحاسبي (فرعي فقط)</label>
                         <select
                           value={line.account_code}
                           onChange={(e) => handleLineChange(idx, 'account_code', e.target.value)}
                           className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-xl py-1.5 px-2 text-xs text-[#141414] focus:border-[#141414] focus:outline-none"
                         >
-                          {accountsList.map((acc) => (
+                          {leafAccountsList.map((acc) => (
                             <option key={acc.code} value={acc.code}>
                               {acc.code} - {acc.nameAr}
                             </option>
@@ -731,6 +1065,7 @@ export const JournalsPage: React.FC = () => {
                         <label className="block text-[10px] text-[#141414] font-semibold mb-1">مدين (Debit)</label>
                         <input
                           type="number"
+                          min="0"
                           step="0.01"
                           value={line.debit === 0 ? '' : line.debit}
                           onChange={(e) => handleLineChange(idx, 'debit', e.target.value)}
@@ -743,6 +1078,7 @@ export const JournalsPage: React.FC = () => {
                         <label className="block text-[10px] text-[#141414] font-semibold mb-1">دائن (Credit)</label>
                         <input
                           type="number"
+                          min="0"
                           step="0.01"
                           value={line.credit === 0 ? '' : line.credit}
                           onChange={(e) => handleLineChange(idx, 'credit', e.target.value)}
@@ -777,7 +1113,11 @@ export const JournalsPage: React.FC = () => {
                     )}
                     <div>
                       <div className="text-xs font-bold">
-                        {isBalanced ? 'القيد المحاسبي متوازن وصالح للترحيل' : 'القيد غير متوازن! يجب أن يتساوى المدين مع الدائن.'}
+                        {isBalanced
+                          ? 'القيد المحاسبي متوازن وصالح للترحيل'
+                          : hasInvalidLine
+                          ? 'يرجى التأكد من عدم وجود أسطر صفرية أو مبالغ سالبة أو إدخال مدين ودائن معاً في نفس البند.'
+                          : 'القيد غير متوازن! يجب أن يتساوى المدين مع الدائن.'}
                       </div>
                       <div className="text-[11px] opacity-80 font-mono">
                         إجمالي المدين: {totalDebit.toLocaleString()} ⃁ | إجمالي الدائن: {totalCredit.toLocaleString()} ⃁
@@ -851,7 +1191,9 @@ export const JournalsPage: React.FC = () => {
               <div className="flex items-center justify-between border-b-2 border-[#141414] pb-4">
                 <div>
                   <h2 className="text-lg font-bold text-[#141414] m-0">{activeCompany.name}</h2>
-                  <p className="text-xs text-[#707070] mt-0.5 font-mono">س.ت: 1010892819 | الرقم الضريبي: 310928374900003</p>
+                  <p className="text-xs text-[#707070] mt-0.5 font-mono">
+                    س.ت: {activeCompany.crNumber || '—'} | الرقم الضريبي: {activeCompany.taxNumber || '—'}
+                  </p>
                   <p className="text-xs text-[#707070]">سجل القيود المحاسبية المعتمدة (Double-Entry Ledger)</p>
                 </div>
                 <div className="text-left">
@@ -885,7 +1227,7 @@ export const JournalsPage: React.FC = () => {
                     {(() => {
                       const engineEntry = journalEngine
                         .getJournalsByCompany((selectedJournal.company_id || activeCompanyId) as any)
-                        .find((je) => je.entryNumber === selectedJournal.entry_number);
+                        .find((je) => je.id === selectedJournal.id || je.entryNumber === selectedJournal.entry_number);
                       const previewLines =
                         engineEntry && engineEntry.lines.length > 0
                           ? engineEntry.lines.map((l) => ({
@@ -895,10 +1237,26 @@ export const JournalsPage: React.FC = () => {
                               debit: Number(l.debit) || 0,
                               credit: Number(l.credit) || 0,
                             }))
-                          : [
-                              { code: '11010', name: 'الصندوق الرئيسي - الخزينة', cc: selectedJournal.cost_center_code || '-', debit: selectedJournal.total_debit, credit: 0 },
-                              { code: '41100', name: 'إيرادات وساطة عقود الاستقدام', cc: selectedJournal.cost_center_code || '-', debit: 0, credit: selectedJournal.total_credit },
-                            ];
+                          : Array.isArray(selectedJournal.lines) && selectedJournal.lines.length > 0
+                          ? selectedJournal.lines.map((l) => ({
+                              code: l.account_code || '-',
+                              name: l.account_name || '-',
+                              cc: l.cost_center_code || selectedJournal.cost_center_code || '-',
+                              debit: Number(l.debit) || 0,
+                              credit: Number(l.credit) || 0,
+                            }))
+                          : [];
+
+                      if (previewLines.length === 0) {
+                        return (
+                          <tr>
+                            <td colSpan={5} className="p-4 text-center font-sans text-[#707070]">
+                              لا تتوفر تفاصيل بنود فرعية محفوظة لهذا القيد المدمج — الإجمالي الموثق: {selectedJournal.total_debit.toLocaleString()} ⃁
+                            </td>
+                          </tr>
+                        );
+                      }
+
                       return previewLines.map((pl, plIdx) => (
                         <tr key={`pl_${plIdx}`}>
                           <td className="p-3 font-bold text-[#141414]">{pl.code}</td>
@@ -945,15 +1303,23 @@ export const JournalsPage: React.FC = () => {
             </div>
 
             <div className="p-4 bg-[#f3f3f3] border-t border-[#e0e0e0] flex items-center justify-between gap-2 print:hidden">
-              <button
-                onClick={() => handleReverseJournal(selectedJournal)}
-                className="button-outline-on-light text-[#141414] hover:bg-[#f3f3f3] flex items-center gap-1 font-bold"
-                style={{ padding: '6px 14px', fontSize: '11.5px' }}
-                title="إنشاء قيد محاسبي عكسي لهذا القيد"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-[#141414]" />
-                <span>عكس هذا القيد المحاسبي</span>
-              </button>
+              {canReverseJournal(selectedJournal) ? (
+                <button
+                  onClick={() => handleReverseJournal(selectedJournal)}
+                  className="button-outline-on-light text-[#141414] hover:bg-[#f3f3f3] flex items-center gap-1 font-bold"
+                  style={{ padding: '6px 14px', fontSize: '11.5px' }}
+                  title="إنشاء قيد محاسبي عكسي لهذا القيد"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[#141414]" />
+                  <span>عكس هذا القيد المحاسبي</span>
+                </button>
+              ) : (
+                <span className="text-[11px] font-bold text-[#707070]">
+                  {selectedJournal.entry_type === 'REVERSAL'
+                    ? 'قيد عكسي معتمد (غير قابل للعكس)'
+                    : 'قيد معكوس / غير قابل للعكس'}
+                </span>
+              )}
 
               <button
                 onClick={() => setSelectedJournal(null)}

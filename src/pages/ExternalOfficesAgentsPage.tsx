@@ -31,6 +31,7 @@ import {
   provisionExternalAgencyAccount,
   dispatchViaEmailAndWhatsApp,
 } from '../services/externalAgencyMasterService';
+import { SmartMusanedContractExtractorModal } from '../components/musaned/SmartMusanedContractExtractorModal';
 
 export interface OfficeUser {
   id: string;
@@ -74,6 +75,7 @@ export const ExternalOfficesAgentsPage: React.FC = () => {
   const [showAddOfficeModal, setShowAddOfficeModal] = useState(false);
   const [showAddUserModal, setShowAddUserModal] = useState(false);
   const [showAddFileModal, setShowAddFileModal] = useState(false);
+  const [showContractExtractorModal, setShowContractExtractorModal] = useState(false);
 
   const [officeForm, setOfficeForm] = useState<{
     officeName: string;
@@ -422,6 +424,15 @@ export const ExternalOfficesAgentsPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowContractExtractorModal(true)}
+            className="button-white-pill"
+            style={{ fontSize: '12px', padding: '6px 16px', minHeight: '38px' }}
+          >
+            <FileText className="w-4 h-4 ml-1 text-[#141414]" />
+            <span>استخلاص وتوزيع عقد مساند (PDF)</span>
+          </button>
           <button
             onClick={() => setShowAddOfficeModal(true)}
             className="button-white-pill"
@@ -1014,6 +1025,18 @@ export const ExternalOfficesAgentsPage: React.FC = () => {
           </div>
         </div>
       )}
+      <SmartMusanedContractExtractorModal
+        isOpen={showContractExtractorModal}
+        onClose={() => setShowContractExtractorModal(false)}
+        onSynced={() => {
+          void realErpDataStore
+            .getRecords<ExternalOffice>('external_recruitment_offices', INITIAL_OFFICES)
+            .then(setOffices);
+          void realErpDataStore
+            .getRecords<OfficeFile>('external_office_files', INITIAL_OFFICE_FILES)
+            .then(setOfficeFiles);
+        }}
+      />
     </div>
   );
 };

@@ -12,6 +12,7 @@ import {
   FollowUpAlertLevel 
 } from '../../types/shelterTransferSuite';
 import { shelterTransferStore } from '../../services/shelterTransferStore';
+import { authService } from '../../services/authService';
 
 interface DailyFollowUpHubProps {
   onRefresh: () => void;
@@ -36,7 +37,7 @@ export const DailyFollowUpHub: React.FC<DailyFollowUpHubProps> = ({ onRefresh, o
   const [nextContactDate, setNextContactDate] = useState(
     new Date(Date.now() + 86400000).toISOString().split('T')[0]
   );
-  const [employeeName, setEmployeeName] = useState('سارة القحطاني');
+  const [employeeName, setEmployeeName] = useState(() => authService.getCurrentUser()?.full_name || '');
 
   // Form states for approval modal
   const [govRefNo, setGovRefNo] = useState('');
@@ -45,25 +46,27 @@ export const DailyFollowUpHub: React.FC<DailyFollowUpHubProps> = ({ onRefresh, o
   );
 
   // Form states for return modal
-  const [returnReason, setReturnReason] = useState('عدم رغبة العميل في الاستمرار');
-  const [actualTrialDays, setActualTrialDays] = useState(3);
-  const [deductionAmount, setDeductionAmount] = useState(450);
-  const [refundAmount, setRefundAmount] = useState(4550);
+  const [returnReason, setReturnReason] = useState('');
+  const [actualTrialDays, setActualTrialDays] = useState(0);
+  const [deductionAmount, setDeductionAmount] = useState(0);
+  const [refundAmount, setRefundAmount] = useState(0);
   const [settlementStatus, setSettlementStatus] = useState<'تمت التسوية' | 'معلق' | 'نزاع'>('تمت التسوية');
   const [nextAction, setNextAction] = useState<'متاحة لنقل الخدمات' | 'تحت التقييم' | 'مرحلة الترحيل'>('متاحة لنقل الخدمات');
 
   const allTransfers = shelterTransferStore.getTransferCases();
   const activeTrials = allTransfers.filter(t => t.transferStatus === 'خرجت للعميل' || t.transferStatus === 'بانتظار نقل الخدمات');
 
-  // Filter transfers
+  // Filter transfers (case-insensitive)
+  const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredTrials = activeTrials.filter(t => {
     const worker = shelterTransferStore.getWorkerById(t.workerId);
-    const workerName = worker?.fullNameAr || '';
-    const matchSearch = 
-      workerName.includes(searchQuery) ||
-      t.newClientName.includes(searchQuery) ||
-      t.newClientPhone.includes(searchQuery) ||
-      t.transferCode.includes(searchQuery);
+    const workerName = (worker?.fullNameAr || '').toLowerCase();
+    const matchSearch =
+      !normalizedQuery ||
+      workerName.includes(normalizedQuery) ||
+      (t.newClientName || '').toLowerCase().includes(normalizedQuery) ||
+      (t.newClientPhone || '').toLowerCase().includes(normalizedQuery) ||
+      (t.transferCode || '').toLowerCase().includes(normalizedQuery);
 
     const matchOffice = selectedOffice === 'ALL' || t.executingOfficeId === selectedOffice;
     const { alertLevel } = shelterTransferStore.calculateFollowupStatus(t);
@@ -101,7 +104,7 @@ export const DailyFollowUpHub: React.FC<DailyFollowUpHubProps> = ({ onRefresh, o
       transferCaseId: selectedTransfer.id,
       transferRequestDate: transferRequestDate,
       govRefNo: govRefNo,
-      actorEmployee: 'مشرف نقل الخدمات',
+      actorEmployee: employeeName.trim() || authService.getCurrentUser()?.full_name || '',
       markAsFullyCompleted: true,
     });
 
@@ -122,7 +125,7 @@ export const DailyFollowUpHub: React.FC<DailyFollowUpHubProps> = ({ onRefresh, o
       refundAmount,
       settlementStatus,
       nextAction,
-      actorEmployee: 'مشرف المتابعة الميداني',
+      actorEmployee: employeeName.trim() || authService.getCurrentUser()?.full_name || '',
     });
 
     setShowReturnModal(false);
@@ -273,7 +276,7 @@ export const DailyFollowUpHub: React.FC<DailyFollowUpHubProps> = ({ onRefresh, o
                       {/* Alert status & Remaining Days */}
                       <td className="p-3.5">
                         <div className="flex flex-col gap-1">
-                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl font-bold text-[10.5px] w-fit shadow-2xs ${
+                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold text-[10.5px] w-fit ${
                             alertLevel === 'red'
                               ? 'bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]'
                               : (alertLevel === 'yellow'
@@ -383,7 +386,7 @@ export const DailyFollowUpHub: React.FC<DailyFollowUpHubProps> = ({ onRefresh, o
                               setSelectedTransfer(transfer);
                               setShowContactModal(true);
                             }}
-                            className="w-full px-3 py-1.5 rounded-xl bg-[#f3f3f3] hover:bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+                            className="w-full px-3 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border border-[#e0e0e0] text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                           >
                             <Phone className="w-3.5 h-3.5 text-[#141414]" />
                             <span>تسجيل متابعة</span>
@@ -396,7 +399,7 @@ export const DailyFollowUpHub: React.FC<DailyFollowUpHubProps> = ({ onRefresh, o
                               setSelectedTransfer(transfer);
                               setShowApprovalModal(true);
                             }}
-                            className="w-full px-3 py-1.5 rounded-xl bg-[#f3f3f3] hover:bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+                            className="w-full px-3 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border border-[#e0e0e0] text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5 text-[#141414]" />
                             <span>موافقة النقل</span>

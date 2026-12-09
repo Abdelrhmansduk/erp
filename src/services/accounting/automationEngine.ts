@@ -81,9 +81,9 @@ export const accountingAutomationEngine = {
   ): { entry: JournalEntry | null; error: string | null } {
     const description = `إثبات فاتورة ضريبية # ${params.invoiceNumber} - العميل: ${params.clientName}`;
 
-    const escrowCode = params.escrowAccountCode || '11030';
-    const revenueCode = params.revenueAccountCode || '41100';
-    const vatCode = params.vatAccountCode || '21050';
+    const escrowCode = params.escrowAccountCode || '110401';
+    const revenueCode = params.revenueAccountCode || '410101';
+    const vatCode = params.vatAccountCode || '210301';
 
     return journalEngine.createJournalEntry(companyId, {
       entryType: 'AUTOMATIC',
@@ -96,7 +96,7 @@ export const accountingAutomationEngine = {
       lines: [
         {
           accountCode: escrowCode,
-          accountName: 'حساب أمانات والذمم المدينة',
+          accountName: 'ذمم العملاء التجارية وحسابات التحصيل',
           debit: params.totalAmount,
           credit: 0,
         },
@@ -108,7 +108,7 @@ export const accountingAutomationEngine = {
         },
         {
           accountCode: vatCode,
-          accountName: 'ضريبة القيمة المضافة المستحقة (15%)',
+          accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
           debit: 0,
           credit: params.vatAmount,
         },
@@ -121,7 +121,7 @@ export const accountingAutomationEngine = {
    */
   postReceiptToLedger(
     companyId: CompanyId,
-    params: ReceiptPostingParams
+    params: ReceiptPostingParams & { receivableAccountCode?: string }
   ): { entry: JournalEntry | null; error: string | null } {
     const description = `سند قبض # ${params.receiptNumber} - من: ${params.payerName} (${params.paymentMethod})`;
 
@@ -135,14 +135,14 @@ export const accountingAutomationEngine = {
       autoPost: true,
       lines: [
         {
-          accountCode: params.bankOrCashAccountCode,
-          accountName: params.bankOrCashAccountName,
+          accountCode: params.bankOrCashAccountCode || '110201',
+          accountName: params.bankOrCashAccountName || 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
           debit: params.amount,
           credit: 0,
         },
         {
-          accountCode: '11030',
-          accountName: 'حساب أمانات والذمم المدينة',
+          accountCode: params.receivableAccountCode || '110401',
+          accountName: 'ذمم العملاء التجارية والمدينون',
           debit: 0,
           credit: params.amount,
         },
@@ -169,14 +169,15 @@ export const accountingAutomationEngine = {
       autoPost: true,
       lines: [
         {
-          accountCode: params.expenseAccountCode || '51020',
-          accountName: params.expenseAccountName || 'مصروفات تشغيلية وعمومية',
+          accountCode: params.expenseAccountCode || '530201',
+          accountName: params.expenseAccountName || 'مصروفات تشغيلية وإدارية وعمومية',
           debit: params.amount,
           credit: 0,
+          costCenterCode: params.costCenterCode,
         },
         {
-          accountCode: params.bankOrCashAccountCode || '11020',
-          accountName: params.bankOrCashAccountName || 'حساب البنك / الصندوق',
+          accountCode: params.bankOrCashAccountCode || '110201',
+          accountName: params.bankOrCashAccountName || 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
           debit: 0,
           credit: params.amount,
         },
@@ -203,14 +204,14 @@ export const accountingAutomationEngine = {
       autoPost: true,
       lines: [
         {
-          accountCode: '11050',
-          accountName: 'مشاريع ومنافسات حكومية تحت التنفيذ',
+          accountCode: '110402',
+          accountName: 'ذمم عملاء قطاع الأعمال والمنافسات الحكومية (B2B / B2G)',
           debit: params.winningBidValue,
           credit: 0,
         },
         {
-          accountCode: '41200',
-          accountName: 'إيرادات المناقصات والتوريدات الحكومية',
+          accountCode: '410201',
+          accountName: 'إيرادات المنافسات والتوريدات وعقود التشغيل',
           debit: 0,
           credit: params.winningBidValue,
         },
@@ -219,7 +220,9 @@ export const accountingAutomationEngine = {
   },
 
   /**
-   * Automatically post Musaned Escrow Release to Company Revenue after 90 days guarantee period
+   * Automatically post Musaned Escrow Release to Operating Bank after 90-day guarantee period.
+   * Clears Musaned Pending Escrow Receivable (Cr 110301) into Bank (Dr 110201, plus optional platform fee/VAT)
+   * without double-booking revenue (revenue was already recognized on contract issuance).
    */
   postMusanedEscrowReleaseToLedger(
     companyId: CompanyId,
@@ -228,11 +231,59 @@ export const accountingAutomationEngine = {
       clientName: string;
       workerName: string;
       amount: number;
+      platformFeeSar?: number;
+      platformFeeVatSar?: number;
+      bankAccountCode?: string;
       branchName: string;
       createdBy: string;
     }
   ): { entry: JournalEntry | null; error: string | null } {
-    const description = `تسوية وتحرير أمانات مساند بعد انتهاء فترة الضمان (90 يوم) - عقد #${params.contractNumber} - العامل/ة: ${params.workerName}`;
+    const description = `تسوية وتحرير أمانات مساند للبنك بعد انتهاء فترة الضمان (90 يوم) - عقد #${params.contractNumber} - العامل/ة: ${params.workerName}`;
+
+    const grossEscrow = Math.round((Number(params.amount) || 0) * 100) / 100;
+    const feeNet = Math.max(0, Math.round((Number(params.platformFeeSar) || 0) * 100) / 100);
+    const feeVat =
+      params.platformFeeVatSar !== undefined
+        ? Math.max(0, Math.round((Number(params.platformFeeVatSar) || 0) * 100) / 100)
+        : feeNet > 0
+        ? Math.round(feeNet * 0.15 * 100) / 100
+        : 0;
+    const netBankDeposit = Math.max(0, Math.round((grossEscrow - feeNet - feeVat) * 100) / 100);
+
+    const lines = [
+      {
+        accountCode: params.bankAccountCode || '110201',
+        accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
+        debit: netBankDeposit,
+        credit: 0,
+      },
+      ...(feeNet > 0
+        ? [
+            {
+              accountCode: '530301',
+              accountName: 'عمولات بوابات الدفع الإلكتروني ورسوم منصة مساند ومدى والحوالات',
+              debit: feeNet,
+              credit: 0,
+            },
+          ]
+        : []),
+      ...(feeVat > 0
+        ? [
+            {
+              accountCode: '110801',
+              accountName: 'ضريبة القيمة المضافة للمدخلات القابلة للاسترداد (Input VAT 15%)',
+              debit: feeVat,
+              credit: 0,
+            },
+          ]
+        : []),
+      {
+        accountCode: '110301',
+        accountName: 'مستحقات عقود مساند المعلقة تحت التحصيل (فترة الضمان 90 يوماً)',
+        debit: 0,
+        credit: grossEscrow,
+      },
+    ];
 
     return journalEngine.createJournalEntry(companyId, {
       entryType: 'AUTOMATIC',
@@ -242,20 +293,7 @@ export const accountingAutomationEngine = {
       branchName: params.branchName,
       createdBy: params.createdBy,
       autoPost: true,
-      lines: [
-        {
-          accountCode: '21060',
-          accountName: 'أمانات مساند المعلقة (90 يوماً)',
-          debit: params.amount,
-          credit: 0,
-        },
-        {
-          accountCode: '41100',
-          accountName: 'إيرادات عقود الاستقدام المحققة',
-          debit: 0,
-          credit: params.amount,
-        },
-      ],
+      lines,
     });
   },
 
@@ -270,12 +308,71 @@ export const accountingAutomationEngine = {
       totalAllowances: number;
       totalDeductions: number;
       netPayable: number;
+      eosbProvisionSar?: number;
+      advanceDeductionSar?: number;
       bankAccountCode: string;
       branchName: string;
       createdBy: string;
     }
   ): { entry: JournalEntry | null; error: string | null } {
     const description = `مسير الرواتب الشهري المعتمد لبرنامج حماية الأجور (WPS) - شهر: ${params.monthYear}`;
+    const eosb = Math.max(0, Math.round((Number(params.eosbProvisionSar) || 0) * 100) / 100);
+    const advDed = Math.max(0, Math.round((Number(params.advanceDeductionSar) || 0) * 100) / 100);
+    const gosiAndOtherDeductions = Math.max(
+      0,
+      Math.round(((Number(params.totalDeductions) || 0) - advDed) * 100) / 100
+    );
+
+    const lines = [
+      {
+        accountCode: '530101',
+        accountName: 'رواتب وأجور وبدلات الموظفين والإدارة والموارد البشرية',
+        debit: Math.round(((Number(params.totalBasicSalaries) || 0) + (Number(params.totalAllowances) || 0)) * 100) / 100,
+        credit: 0,
+      },
+      ...(eosb > 0
+        ? [
+            {
+              accountCode: '530102',
+              accountName: 'حصة الشركة في التأمينات الاجتماعية ومكافأة نهاية الخدمة',
+              debit: eosb,
+              credit: 0,
+            },
+            {
+              accountCode: '220301',
+              accountName: 'مخصص مكافأة نهاية الخدمة للموظفين والعمالة (IAS 19)',
+              debit: 0,
+              credit: eosb,
+            },
+          ]
+        : []),
+      ...(advDed > 0
+        ? [
+            {
+              accountCode: '110702',
+              accountName: 'سلف الموظفين والدفعات المقدمة لوكلاء الاستقدام بالخارج',
+              debit: 0,
+              credit: advDed,
+            },
+          ]
+        : []),
+      ...(gosiAndOtherDeductions > 0
+        ? [
+            {
+              accountCode: '210201',
+              accountName: 'الرواتب والأجور المستحقة وأمانات التأمينات الاجتماعية (WPS & GOSI)',
+              debit: 0,
+              credit: gosiAndOtherDeductions,
+            },
+          ]
+        : []),
+      {
+        accountCode: params.bankAccountCode || '110201',
+        accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي',
+        debit: 0,
+        credit: Math.round((Number(params.netPayable) || 0) * 100) / 100,
+      },
+    ];
 
     return journalEngine.createJournalEntry(companyId, {
       entryType: 'AUTOMATIC',
@@ -285,26 +382,7 @@ export const accountingAutomationEngine = {
       branchName: params.branchName,
       createdBy: params.createdBy,
       autoPost: true,
-      lines: [
-        {
-          accountCode: '51010',
-          accountName: 'مصروف رواتب وأجور الموظفين',
-          debit: params.totalBasicSalaries + params.totalAllowances,
-          credit: 0,
-        },
-        {
-          accountCode: '21040',
-          accountName: 'استقطاعات وتأمينات مستحقة',
-          debit: 0,
-          credit: params.totalDeductions,
-        },
-        {
-          accountCode: params.bankAccountCode || '11020',
-          accountName: 'بنك الراجحي - الحساب التشغيلي الرئيسي',
-          debit: 0,
-          credit: params.netPayable,
-        },
-      ],
+      lines,
     });
   },
 
@@ -327,20 +405,20 @@ export const accountingAutomationEngine = {
       autoPost: true,
       lines: [
         {
-          accountCode: '11030',
-          accountName: 'حساب العملاء والذمم المدينة (عقود تأجير)',
+          accountCode: '110402',
+          accountName: 'ذمم عملاء قطاع الأعمال وعقود التأجير والتشغيل (B2B)',
           debit: params.totalAmount,
           credit: 0,
         },
         {
-          accountCode: '41150',
-          accountName: 'إيرادات باقات التأجير والتشغيل المرن',
+          accountCode: '410201',
+          accountName: 'إيرادات عقود تأجير وتشغيل القوى العاملة (قصيرة وطويلة الأجل)',
           debit: 0,
           credit: params.subtotal,
         },
         {
-          accountCode: '21050',
-          accountName: 'ضريبة القيمة المضافة المستحقة (15%)',
+          accountCode: '210301',
+          accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
           debit: 0,
           credit: params.vatAmount,
         },
@@ -367,14 +445,14 @@ export const accountingAutomationEngine = {
       autoPost: true,
       lines: [
         {
-          accountCode: '21070',
-          accountName: 'مستحقات الوكلاء والمكاتب الخارجية',
+          accountCode: '210101',
+          accountName: 'مستحقات الوكلاء والمكاتب الدولية المصدرة للعمالة بالخارج',
           debit: params.totalSar,
           credit: 0,
         },
         {
-          accountCode: params.bankAccountCode || '11020',
-          accountName: 'حساب التحويلات البنكية الدولية (USD/SAR)',
+          accountCode: params.bankAccountCode || '110201',
+          accountName: 'مصرف الراجحي - الحساب التشغيلي الرئيسي (USD/SAR)',
           debit: 0,
           credit: params.totalSar,
         },

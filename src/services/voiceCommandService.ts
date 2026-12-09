@@ -104,10 +104,13 @@ export interface VoiceCommandDispatchCallbacks {
 export async function dispatchVoiceCommand(
   spokenRaw: string,
   currentPersona: AssistantPersona,
-  callbacks: VoiceCommandDispatchCallbacks
+  callbacks: VoiceCommandDispatchCallbacks,
+  activeCompanyId?: string
 ): Promise<VoiceCommandResult> {
   const norm = normalizeArabicSpeech(spokenRaw);
   if (!norm) return { isCommand: false };
+  const companyNorm = activeCompanyId ? activeCompanyId.trim().toUpperCase() : '';
+  const isKasCompany = companyNorm === 'KAS';
 
   // ═══════════════════════════════════════════════════════════════
   // 1. PERSONA SWITCH COMMANDS ("بدل لنورة" / "حول لفارس")
@@ -225,6 +228,14 @@ export async function dispatchVoiceCommand(
   }
 
   if (norm.includes('تقرير الايواء') || norm.includes('تقرير مركز الايواء') || norm.includes('التقرير الميداني اليومي للايواء') || norm.includes('حاله السكن')) {
+    if (isKasCompany) {
+      return {
+        isCommand: true,
+        commandType: 'ui_control',
+        spokenResponse: 'شركة كاس للتجارة نظام تجاري مستقل ولا يتضمن بيانات مراكز الإيواء.',
+        displayText: 'عزل الكيانات: شركة كاس للتجارة نظام تجاري مستقل ولا يتضمن مراكز الإيواء.',
+      };
+    }
     if (callbacks.onExecuteTool) {
       await callbacks.onExecuteTool('get_shelter_daily_status', {});
       return {
@@ -247,6 +258,14 @@ export async function dispatchVoiceCommand(
   }
 
   if (norm.includes('منافسات اعتماد') || norm.includes('بحث المنافسات') || norm.includes('مناقصات اعتماد') || norm.includes('فرص اعتماد') || norm.includes('ابحث في منافسات')) {
+    if (companyNorm && !isKasCompany) {
+      return {
+        isCommand: true,
+        commandType: 'ui_control',
+        spokenResponse: 'معلومات ومنافسات شركة كاس للتجارة تظهر حصرياً داخل نطاق شركة كاس للتجارة فقط.',
+        displayText: 'عزل الكيانات: معلومات ومنافسات شركة كاس للتجارة تظهر حصرياً داخل نطاق شركة كاس للتجارة (KAS) فقط.',
+      };
+    }
     if (callbacks.onExecuteTool) {
       await callbacks.onExecuteTool('search_etmad_tenders', { query: '' });
       return {
@@ -280,6 +299,14 @@ export async function dispatchVoiceCommand(
   }
 
   if (norm.includes('اشغال الايواء') || norm.includes('اشغال السكن') || norm.includes('سعه السكن') || norm.includes('سعه الاسره') || norm.includes('كم سرير شاغر')) {
+    if (isKasCompany) {
+      return {
+        isCommand: true,
+        commandType: 'ui_control',
+        spokenResponse: 'شركة كاس للتجارة نظام تجاري مستقل ولا يتضمن مراكز الإيواء.',
+        displayText: 'عزل الكيانات: شركة كاس للتجارة نظام تجاري مستقل ولا يتضمن مراكز الإيواء.',
+      };
+    }
     if (callbacks.onExecuteTool) {
       await callbacks.onExecuteTool('get_shelter_occupancy', {});
       return {
@@ -291,6 +318,14 @@ export async function dispatchVoiceCommand(
   }
 
   if (norm.includes('العياده الطبيه') || norm.includes('الفحص الطبي للنزيلات') || norm.includes('حاله العزل') || norm.includes('جناح العزل')) {
+    if (isKasCompany) {
+      return {
+        isCommand: true,
+        commandType: 'ui_control',
+        spokenResponse: 'شركة كاس للتجارة نظام تجاري مستقل ولا يتضمن مراكز الإيواء.',
+        displayText: 'عزل الكيانات: شركة كاس للتجارة نظام تجاري مستقل ولا يتضمن مراكز الإيواء.',
+      };
+    }
     if (callbacks.onExecuteTool) {
       await callbacks.onExecuteTool('check_inmate_medical_status', {});
       return {
@@ -309,6 +344,14 @@ export async function dispatchVoiceCommand(
 
   if (isNav) {
     if (norm.includes('ايواء') || norm.includes('سكن') || norm.includes('تسكين') || norm.includes('نزيل')) {
+      if (isKasCompany) {
+        return {
+          isCommand: true,
+          commandType: 'ui_control',
+          spokenResponse: 'شركة كاس للتجارة نظام تجاري مستقل ولا يتضمن مراكز الإيواء.',
+          displayText: 'عزل الكيانات: شركة كاس للتجارة نظام تجاري مستقل ولا يتضمن مراكز الإيواء.',
+        };
+      }
       callbacks.onNavigate?.('shelter', 'مراكز الإيواء والتسكين');
       const resp = currentPersona === 'noura'
         ? 'حسناً، تم فتح بوابة مراكز الإيواء والتسكين والرعاية فوراً.'
@@ -475,6 +518,14 @@ export async function dispatchVoiceCommand(
     }
 
     if (norm.includes('منافس') || norm.includes('اعتماد') || norm.includes('كاس') || norm.includes('boq') || norm.includes('كميات')) {
+      if (companyNorm && !isKasCompany) {
+        return {
+          isCommand: true,
+          commandType: 'ui_control',
+          spokenResponse: 'معلومات وشاشات شركة كاس للتجارة تظهر حصرياً داخل نطاق شركة كاس للتجارة فقط.',
+          displayText: 'عزل الكيانات: شاشات ومعلومات شركة كاس للتجارة متاحة حصرياً داخل نطاق شركة كاس للتجارة (KAS) فقط.',
+        };
+      }
       callbacks.onNavigate?.('kas-suite', 'جناح كاس للمنافسات');
       const resp = currentPersona === 'noura'
         ? 'تم فتح جناح كاس للمنافسات وجداول الكميات.'
@@ -518,7 +569,7 @@ export async function dispatchVoiceCommand(
       };
     }
 
-    if (norm.includes('مالي') || norm.includes('محاسب') || norm.includes('سماك') || norm.includes('دليل')) {
+    if (norm.includes('مالي') || norm.includes('محاسب') || norm.includes('النظام المالي') || norm.includes('دليل')) {
       callbacks.onNavigate?.('finance-home', 'الإدارة المالية والمحاسبة');
       const resp = 'تم فتح شاشة الإدارة المالية والدليل المحاسبي الموحد.';
       return {
@@ -530,6 +581,14 @@ export async function dispatchVoiceCommand(
     }
 
     if (norm.includes('استقدام') || norm.includes('مساند') || norm.includes('تاشير')) {
+      if (isKasCompany) {
+        return {
+          isCommand: true,
+          commandType: 'ui_control',
+          spokenResponse: 'شركة كاس للتجارة نظام تجاري مستقل ولا يرتبط بعقود الاستقدام أو مساند.',
+          displayText: 'عزل الكيانات: شركة كاس للتجارة نظام تجاري مستقل ولا يرتبط بعقود الاستقدام أو مساند.',
+        };
+      }
       callbacks.onNavigate?.('recruitment-contracts', 'عقود استقدام مساند');
       const resp = 'تم فتح إدارة عقود استقدام مساند.';
       return {
@@ -541,6 +600,14 @@ export async function dispatchVoiceCommand(
     }
 
     if (norm.includes('تاجير') || norm.includes('تشغيل') || norm.includes('ياقوت')) {
+      if (isKasCompany) {
+        return {
+          isCommand: true,
+          commandType: 'ui_control',
+          spokenResponse: 'شركة كاس للتجارة نظام تجاري مستقل ولا يرتبط بعقود تأجير العمالة.',
+          displayText: 'عزل الكيانات: شركة كاس للتجارة نظام تجاري مستقل ولا يرتبط بعقود تأجير العمالة.',
+        };
+      }
       callbacks.onNavigate?.('rent-contracts', 'عقود التأجير والتشغيل');
       const resp = 'تم فتح عقود التأجير والتشغيل المرن لشركة الياقوت الشرقية.';
       return {
@@ -552,6 +619,14 @@ export async function dispatchVoiceCommand(
     }
 
     if (norm.includes('سير') || norm.includes('توظيف') || norm.includes('ats')) {
+      if (isKasCompany) {
+        return {
+          isCommand: true,
+          commandType: 'ui_control',
+          spokenResponse: 'شركة كاس للتجارة نظام تجاري مستقل ولا يرتبط ببنك سير العمالة.',
+          displayText: 'عزل الكيانات: شركة كاس للتجارة نظام تجاري مستقل ولا يرتبط ببنك السير الذاتية للاستقدام.',
+        };
+      }
       callbacks.onNavigate?.('cvs', 'بنك السير الذاتية الذكي');
       const resp = 'تم فتح بنك السير الذاتية الذكي ATS لتوب تالنت.';
       return {

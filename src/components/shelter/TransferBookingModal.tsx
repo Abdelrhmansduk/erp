@@ -7,6 +7,7 @@ import {
 } from '../../types/shelterTransferSuite';
 import { shelterTransferStore } from '../../services/shelterTransferStore';
 import { notificationPopupEngine } from '../../services/notificationPopupEngine';
+import { authService } from '../../services/authService';
 import { 
   X, 
   Sparkles, 
@@ -46,12 +47,12 @@ const TransferBookingModalContent: React.FC<
   const [newClientName, setNewClientName] = useState('');
   const [newClientNationalId, setNewClientNationalId] = useState('');
   const [newClientPhone, setNewClientPhone] = useState('');
-  const [newClientCity, setNewClientCity] = useState('الرياض');
-  const [responsibleEmployee, setResponsibleEmployee] = useState('مشرف نقل الخدمات');
+  const [newClientCity, setNewClientCity] = useState('');
+  const [responsibleEmployee, setResponsibleEmployee] = useState(() => authService.getCurrentUser()?.full_name || '');
 
   // Dynamic Manual Pricing
-  const [transferFee, setTransferFee] = useState<number>(18000);
-  const [downPayment, setDownPayment] = useState<number>(5000);
+  const [transferFee, setTransferFee] = useState<number>(0);
+  const [downPayment, setDownPayment] = useState<number>(0);
 
   // Schedule & Terms
   const [followupDaysDuration, setFollowupDaysDuration] = useState<number>(5);

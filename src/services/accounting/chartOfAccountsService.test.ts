@@ -123,4 +123,55 @@ describe('chartOfAccountsService (Multi-Company Accounting Tree)', () => {
     expect(tree.length).toBeGreaterThan(0);
     expect(tree[0].children).toBeDefined();
   });
+
+  it('aggregates group scope (all / HQ / HOLDING) across all 5 entities, eliminates syncBalancesFromTrialBalance rounding drift, and keeps KAS TB commercial-only', () => {
+    for (const cid of ['SAF', 'YAQ', 'TOP', 'KAS', 'DAR'] as const) {
+      chartOfAccountsService.resetToStandardTree(cid);
+    }
+    const safCash = chartOfAccountsService.getAccountByCode('SAF', '110101')?.balance || 0;
+    const allAccounts = chartOfAccountsService.getAccountsByCompany('all');
+    const hqAccounts = chartOfAccountsService.getAccountsByCompany('HQ' as any);
+    const allCash = allAccounts.find((a) => a.code === '110101')?.balance || 0;
+    expect(allAccounts.length).toBeGreaterThan(40);
+    expect(hqAccounts.length).toBe(allAccounts.length);
+    expect(allCash).toBeCloseTo(safCash * 5, 2);
+
+    // Syncing from 211 TB with fractional 3-way leaf splits must produce 0.00 halala drift
+    const synced = chartOfAccountsService.syncBalancesFromTrialBalance('SAF');
+    const syncedLeaves = synced.filter((a) => !a.isHeader);
+    const syncedDebit = syncedLeaves
+      .filter((a) => a.nature === 'مدين')
+      .reduce((s, a) => s + a.balance, 0);
+    const syncedCredit = syncedLeaves
+      .filter((a) => a.nature === 'دائن')
+      .reduce((s, a) => s + a.balance, 0);
+    expect(Math.abs(syncedDebit - syncedCredit)).toBeLessThanOrEqual(0.01);
+
+    // Deterministic resolution for all emitted 6-digit & legacy codes
+    for (const code of [
+      '410301',
+      '510401',
+      '530401',
+      '420901',
+      '520901',
+      '520902',
+      '1209',
+      '12090',
+      '12106',
+      '51000',
+      '51100',
+    ]) {
+      const resolved = chartOfAccountsService.resolveAccountCode('SAF', code);
+      expect(resolved).toMatch(/^\d{6}$/);
+      expect(chartOfAccountsService.getAccountByCode('SAF', resolved)?.isHeader).toBe(false);
+    }
+
+    // Standalone KAS fresh trial balance must not contain Musaned or domestic-maid recruitment labels
+    ifrsFinancialEngineService.resetTrialBalance('KAS', true);
+    const kasTb = ifrsFinancialEngineService.getTrialBalance('KAS');
+    for (const row of kasTb) {
+      expect(row.accountName).not.toContain('مساند');
+      expect(row.accountName).not.toContain('عمالة منزلية');
+    }
+  });
 });

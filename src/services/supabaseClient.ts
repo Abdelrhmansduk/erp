@@ -104,8 +104,117 @@ export const isSupabaseRealtimeAvailable = (): boolean =>
   !isSupabaseCircuitOpen() &&
   (!CONFIG.url.includes('/api/supabase-proxy') || import.meta.env.VITE_ENABLE_EDGE_REALTIME_WS === 'true');
 
-const SUPABASE_FETCH_TIMEOUT_MS = import.meta.env.MODE === 'test' ? 200 : 7500;
-const SUPABASE_CIRCUIT_THRESHOLD = import.meta.env.MODE === 'test' ? 1 : 2;
+export const SUPABASE_SESSION_EXPIRED_EVENT = 'kas-supabase-session-expired';
+
+const PUBLIC_ANON_CAREER_SELECT_TABLES = new Set(['hr_career_job_postings']);
+const PUBLIC_ANON_CAREER_INSERT_TABLES = new Set(['hr_career_applications']);
+
+/**
+ * Shared guard matching DB privileges after anon lockdown:
+ * only public Career Portal endpoints allow anon access (job postings SELECT, applications INSERT).
+ * All other ERP tables strictly require a non-expired authenticated Supabase JWT (`TO authenticated`).
+ */
+export function canAccessCloudTable(
+  tableName: string,
+  operation: 'select' | 'insert' | 'write' = 'select'
+): boolean {
+  if (!isSupabaseConfigured || isDummySupabase || isSupabaseCircuitOpen()) {
+    return false;
+  }
+  if (operation === 'select' && PUBLIC_ANON_CAREER_SELECT_TABLES.has(tableName)) {
+    return true;
+  }
+  if (operation === 'insert' && PUBLIC_ANON_CAREER_INSERT_TABLES.has(tableName)) {
+    return true;
+  }
+  return hasActiveSupabaseAuthSession();
+}
+
+const SUPABASE_FETCH_TIMEOUT_MS = import.meta.env.MODE === 'test' ? 200 : 10000;
+const SUPABASE_MUTATION_TIMEOUT_MS = import.meta.env.MODE === 'test' ? 200 : 22000;
+const SUPABASE_CIRCUIT_THRESHOLD = import.meta.env.MODE === 'test' ? 1 : 3;
+
+function decodeJwtPayloadExp(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, '=');
+    const nodeBuffer = (globalThis as unknown as { Buffer?: { from: (s: string, enc: string) => { toString: (enc: string) => string } } }).Buffer;
+    const json =
+      typeof atob === 'function'
+        ? atob(padded)
+        : nodeBuffer
+          ? nodeBuffer.from(padded, 'base64').toString('utf8')
+          : '';
+    if (!json) return null;
+    const parsed = JSON.parse(json) as { exp?: unknown };
+    return typeof parsed?.exp === 'number' && Number.isFinite(parsed.exp) ? parsed.exp : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isStoredSupabaseSessionValid(raw: string | null): boolean {
+  if (!raw || !raw.includes('"access_token"')) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    const sessionObj = parsed?.currentSession || parsed?.session || parsed;
+    const token = sessionObj?.access_token;
+    if (typeof token !== 'string' || token.split('.').length !== 3) return false;
+    const nowSec = Date.now() / 1000;
+    const expiresAt = typeof sessionObj?.expires_at === 'number' ? sessionObj.expires_at : null;
+    if (expiresAt !== null && nowSec >= expiresAt - 10) return false;
+    const exp = decodeJwtPayloadExp(token);
+    if (exp !== null && nowSec >= exp - 10) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function hasActiveSupabaseAuthSession(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    if (isStoredSupabaseSessionValid(window.localStorage.getItem('erp-supabase-auth'))) {
+      return true;
+    }
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && (k === 'erp-supabase-auth' || /^sb-.*-auth-token$/i.test(k))) {
+        if (isStoredSupabaseSessionValid(window.localStorage.getItem(k))) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function clearStaleSupabaseAuthStorage(emitExpiredEvent = true): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  let removed = false;
+  try {
+    if (window.localStorage.getItem('erp-supabase-auth') !== null) {
+      window.localStorage.removeItem('erp-supabase-auth');
+      removed = true;
+    }
+    for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+      const k = window.localStorage.key(i);
+      if (k && /^sb-.*-auth-token$/i.test(k)) {
+        window.localStorage.removeItem(k);
+        removed = true;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  if (removed && emitExpiredEvent && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(SUPABASE_SESSION_EXPIRED_EVENT));
+  }
+}
 
 const resilientSupabaseFetch: typeof fetch = async (input, init) => {
   if (!isSupabaseConfigured || isSupabaseCircuitOpen()) {
@@ -115,6 +224,9 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
     );
   }
 
+  const reqUrl = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input || '');
+  const isRefreshTokenGrant = reqUrl.includes('/auth/v1/token') && reqUrl.includes('grant_type=refresh_token');
+
   const controller = new AbortController();
   const externalSignal = init?.signal;
   const onExternalAbort = () => controller.abort();
@@ -122,10 +234,27 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
     if (externalSignal.aborted) controller.abort();
     else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-  const timer = setTimeout(() => controller.abort(), SUPABASE_FETCH_TIMEOUT_MS);
+  const method = (init?.method || 'GET').toUpperCase();
+  const effectiveTimeout =
+    method === 'GET' || method === 'HEAD' ? SUPABASE_FETCH_TIMEOUT_MS : SUPABASE_MUTATION_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
   try {
     const res = await fetch(input, { ...init, signal: controller.signal });
+    if (isRefreshTokenGrant && (res.status === 400 || res.status === 401)) {
+      // Purge stale rotated/invalid refresh token so GoTrue stops retrying and REST stops firing 401s
+      clearStaleSupabaseAuthStorage();
+      return res;
+    }
+    if (res.status === 401 && !reqUrl.includes('/auth/v1/')) {
+      const hdrs = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+      const authVal = String(hdrs.get('authorization') || '').trim();
+      const bearerTok = authVal.toLowerCase().startsWith('bearer ') ? authVal.slice(7).trim() : '';
+      if (bearerTok && bearerTok !== CONFIG.anonKey) {
+        clearStaleSupabaseAuthStorage();
+      }
+      return res;
+    }
     if (res.status === 429) {
       const retryAfterSec = Number.parseInt(res.headers.get('Retry-After') || '12', 10);
       const backoffMs = Math.min(30_000, Math.max(8_000, (Number.isFinite(retryAfterSec) ? retryAfterSec : 12) * 1000));

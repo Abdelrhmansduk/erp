@@ -75,7 +75,7 @@
     <script type="module" src="/src/main.tsx"></script>
     <script>
       // Purge all legacy caches from previous deployments to prevent stale bundle mismatch
-      var CURRENT_SW_CACHE = 'khalid-erp-pwa-v31-cv-eval-multisheet-i18n-20261202';
+      var CURRENT_SW_CACHE = 'khalid-erp-pwa-v55-housing-auth-hardening-20261206';
       var isLocalDevHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
       if ('caches' in window) {
         caches.keys().then(function(keys) {
@@ -93,10 +93,11 @@
             regs.forEach(function(reg) { reg.unregister(); });
           }).catch(function() {});
         } else {
-          var triggerOneTimeReload = function() {
+          var triggerOneTimeReload = function(verKey) {
             try {
-              if (sessionStorage.getItem('alsulaim_sw_v14_reloaded') !== 'true') {
-                sessionStorage.setItem('alsulaim_sw_v14_reloaded', 'true');
+              var storageFlag = 'alsulaim_sw_reloaded_' + (verKey || CURRENT_SW_CACHE);
+              if (sessionStorage.getItem(storageFlag) !== 'true') {
+                sessionStorage.setItem(storageFlag, 'true');
                 window.location.reload();
               }
             } catch (_) {}
@@ -104,7 +105,7 @@
 
           navigator.serviceWorker.addEventListener('message', function(event) {
             if (event.data && event.data.type === 'FORCE_RELOAD_AFTER_SW_UPDATE') {
-              triggerOneTimeReload();
+              triggerOneTimeReload(event.data.cacheVersion);
             }
           });
 
@@ -116,7 +117,7 @@
                   minInterval: 15 * 60 * 1000
                 }).catch(function() {});
               }
-              console.log('[PWA] ServiceWorker v10 registered successfully:', reg.scope);
+              console.log('[PWA] ServiceWorker v55 registered successfully:', reg.scope);
             }).catch(function(err) {
               console.warn('[PWA] ServiceWorker registration error:', err);
             });

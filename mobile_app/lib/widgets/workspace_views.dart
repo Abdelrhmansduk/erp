@@ -45,7 +45,7 @@ class _SmaccDashboardWidgetReplicaState extends State<SmaccDashboardWidgetReplic
                     ),
                     alignment: Alignment.center,
                     child: const Text(
-                      'SMACC',
+                      'FIN',
                       style: TextStyle(
                         color: ErpTokens.onPrimary,
                         fontSize: 10.5,
@@ -64,7 +64,7 @@ class _SmaccDashboardWidgetReplicaState extends State<SmaccDashboardWidgetReplic
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             const Text(
-                              'لوحة التحكم الهيكلية (نظام SMACC للمحاسبة)',
+                              'لوحة التحكم الهيكلية (النظام المالي والمحاسبي الموحد)',
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w700,
@@ -292,20 +292,27 @@ class _SmaccDashboardWidgetReplicaState extends State<SmaccDashboardWidgetReplic
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(color: ErpTokens.primary, shape: BoxShape.circle),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    title,
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ErpTokens.ink),
-                  ),
-                ],
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: const BoxDecoration(color: ErpTokens.primary, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: ErpTokens.ink),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               isMintBadge
                   ? ErpTokens.pillTagMint(period, fontSize: 10)
                   : ErpTokens.pillTagShade(period, fontSize: 10),
@@ -318,7 +325,7 @@ class _SmaccDashboardWidgetReplicaState extends State<SmaccDashboardWidgetReplic
             physics: const NeverScrollableScrollPhysics(),
             mainAxisSpacing: 8,
             crossAxisSpacing: 8,
-            childAspectRatio: 2.55,
+            childAspectRatio: 2.15,
             children: items
                 .map(
                   (entry) => Container(
@@ -424,7 +431,7 @@ class _DashboardViewReplicaState extends State<DashboardViewReplica> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 1. SMACC Structural Dashboard Replica (`<SmaccDashboardWidget />` at top of `DashboardPage.tsx`)
+        // 1. KAS Finance ERP Structural Dashboard Replica (`<SmaccDashboardWidget />` at top of `DashboardPage.tsx`)
         const SmaccDashboardWidgetReplica(),
         const SizedBox(height: 16),
 
@@ -742,9 +749,9 @@ class _DashboardViewReplicaState extends State<DashboardViewReplica> {
         _buildQuickPortalCard(
           icon: Icons.attach_money_rounded,
           iconColor: const Color(0xFF047857),
-          title: 'نظام سماك المحاسبي (SMACC)',
+          title: 'النظام المالي والمحاسبي الموحد (KAS Finance ERP)',
           subtitle: 'الأستاذ العام، السندات، الفوترة ZATCA، وميزان المراجعة',
-          onTap: () => widget.onNavigate('smacc-accounting', 'نظام سماك المحاسبي المتكامل (SMACC)'),
+          onTap: () => widget.onNavigate('smacc-accounting', 'النظام المالي والمحاسبي الموحد (KAS Finance ERP)'),
         ),
         const SizedBox(height: 10),
         _buildQuickPortalCard(
@@ -852,16 +859,23 @@ class _DashboardViewReplicaState extends State<DashboardViewReplica> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.bolt_rounded, size: 18, color: ErpTokens.goldDark),
-                        const SizedBox(width: 6),
-                        Text(
-                          'أحدث العمليات المعزولة (${widget.activePortal.companyId == 'all' ? 'جميع الشركات' : widget.activePortal.companyId})',
-                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
-                        ),
-                      ],
+                    Expanded(
+                      child: Row(
+                        children: [
+                          const Icon(Icons.bolt_rounded, size: 18, color: ErpTokens.goldDark),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'أحدث العمليات المعزولة (${widget.activePortal.companyId == 'all' ? 'جميع الشركات' : widget.activePortal.companyId})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     ErpTokens.pillTagMint('${widget.records.length} سجل نشط', fontSize: 10),
                   ],
                 ),
@@ -1076,7 +1090,7 @@ class _DashboardViewReplicaState extends State<DashboardViewReplica> {
 }
 
 /// Dedicated Interactive Module Page View inside `AppShell`
-/// Supports the 6 Authentic SMACC Accounting Divisions + SMACC 4-Stage Operational Structure
+/// Supports the 6 Authentic KAS Finance ERP Accounting Divisions + 4-Stage Operational Structure
 class EnterpriseModuleWorkspaceView extends StatefulWidget {
   final String activeTab;
   final String activeTabTitle;
@@ -1398,12 +1412,12 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
   };
 
   static const List<({String href, String code, String emoji, String title})> _smaccSixDivisions = [
-    (href: 'smacc-accounting', code: 'SMACC-01', emoji: '📊', title: '١. الأستاذ العام وشجرة الحسابات'),
-    (href: 'vouchers', code: 'SMACC-02', emoji: '🏦', title: '٢. النقدية والبنوك والسندات'),
-    (href: 'zatca', code: 'SMACC-03', emoji: '🧾', title: '٣. العملاء والفوترة ZATCA'),
-    (href: 'financial-requests', code: 'SMACC-04', emoji: '📑', title: '٤. الموردين والوكلاء والصرف'),
-    (href: 'cost-centers', code: 'SMACC-05', emoji: '🏗️', title: '٥. مراكز التكلفة والأصول'),
-    (href: 'trial-balance', code: 'SMACC-06', emoji: '📈', title: '٦. التقارير وميزان المراجعة'),
+    (href: 'smacc-accounting', code: 'FIN-01', emoji: '01', title: '١. الأستاذ العام وشجرة الحسابات'),
+    (href: 'vouchers', code: 'FIN-02', emoji: '02', title: '٢. النقدية والبنوك والسندات'),
+    (href: 'zatca', code: 'FIN-03', emoji: '03', title: '٣. العملاء والفوترة ZATCA'),
+    (href: 'financial-requests', code: 'FIN-04', emoji: '04', title: '٤. الموردين والوكلاء والصرف'),
+    (href: 'cost-centers', code: 'FIN-05', emoji: '05', title: '٥. مراكز التكلفة والأصول'),
+    (href: 'trial-balance', code: 'FIN-06', emoji: '06', title: '٦. التقارير وميزان المراجعة'),
   ];
 
   static const List<String> _operationalSmaccSubTabs = [
@@ -1446,8 +1460,11 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   ErpTokens.pillTagMint(
                     'دفتر محاسبي مستقل: ${widget.activePortal.companyId == 'all' ? 'GRP-ALL' : widget.activePortal.companyId}',
@@ -1468,7 +1485,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
               const SizedBox(height: 4),
               Text(
                 _isSmaccFinanceModule
-                    ? 'بيئة نظام سماك المحاسبي المستقل لشركة ${widget.activePortal.nameAr} — قيد مزدوج متوازن، فوترة ZATCA المرحلة الثانية، وعزل محاسبي تام عن بقية الشركات.'
+                    ? 'بيئة النظام المالي والمحاسبي الموحد المستقل لشركة ${widget.activePortal.nameAr} — قيد مزدوج متوازن، فوترة ZATCA المرحلة الثانية، وعزل محاسبي تام عن بقية الشركات.'
                     : 'إدارة ومعالجة سجلات ${widget.activeTabTitle} ضمن بيئة ${widget.activePortal.nameAr} المعزولة وفق التقسيم الهيكلي المعتمد.',
                 style: const TextStyle(fontSize: 11.5, color: Color(0xFFA1A1AA), height: 1.4),
               ),
@@ -1491,9 +1508,11 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
                         children: [
                           const Icon(Icons.add_circle_outline_rounded, size: 15, color: ErpTokens.ink),
                           const SizedBox(width: 5),
-                          Text(
-                            _isSmaccFinanceModule ? 'إضافة قيد / سند محاسبي جديد' : 'إضافة سجل جديد + إشعار فوري',
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
+                          Flexible(
+                            child: Text(
+                              _isSmaccFinanceModule ? 'إضافة قيد / سند محاسبي جديد' : 'إضافة سجل جديد + إشعار فوري',
+                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
+                            ),
                           ),
                         ],
                       ),
@@ -1514,9 +1533,11 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
                           children: [
                             Icon(Icons.upload_file_rounded, size: 15, color: ErpTokens.charcoalDark),
                             SizedBox(width: 5),
-                            Text(
-                              'رفع دفعة فواتير / مستندات (100 صورة / PDF / Word / Excel)',
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: ErpTokens.charcoalDark),
+                            Flexible(
+                              child: Text(
+                                'رفع دفعة فواتير / مستندات (100 صورة / PDF / Word / Excel)',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: ErpTokens.charcoalDark),
+                              ),
                             ),
                           ],
                         ),
@@ -1537,9 +1558,11 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
                         children: [
                           Icon(Icons.notifications_active_rounded, size: 14, color: ErpTokens.goldLight),
                           SizedBox(width: 5),
-                          Text(
-                            'إشعار بالخلفية (5 ثوانٍ)',
-                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ErpTokens.goldLight),
+                          Flexible(
+                            child: Text(
+                              'إشعار بالخلفية (5 ثوانٍ)',
+                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: ErpTokens.goldLight),
+                            ),
                           ),
                         ],
                       ),
@@ -1552,7 +1575,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
         ),
         const SizedBox(height: 12),
 
-        // SMACC 6-Division Accounting Navigator, HR Mobile Hub, OR 4-Division Operational Sub-Bar
+        // KAS Finance ERP 6-Division Accounting Navigator, HR Mobile Hub, OR 4-Division Operational Sub-Bar
         if (_isSmaccFinanceModule) ...[
           _buildSmaccSixDivisionsNavigator(),
           const SizedBox(height: 12),
@@ -2048,10 +2071,10 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
             children: [
               const Row(
                 children: [
-                  Text('📊', style: TextStyle(fontSize: 15)),
+                  Icon(Icons.account_balance_wallet_rounded, size: 16, color: ErpTokens.ink),
                   SizedBox(width: 6),
                   Text(
-                    'التقسيمات الـ 6 المعتمدة لنظام سماك المحاسبي (SMACC)',
+                    'التقسيمات الـ 6 المعتمدة للنظام المالي والمحاسبي الموحد',
                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
                   ),
                 ],
@@ -2124,7 +2147,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
     final tab = widget.activeTab;
     if (tab == 'vouchers') {
       return _buildSmaccSummaryBox(
-        badge: 'SMACC-02 • النقدية والبنوك',
+        badge: 'FIN-02 • النقدية والبنوك',
         title: 'أرصدة الصناديق والحسابات البنكية وسندات القبض والصرف',
         metrics: const [
           (label: 'مصرف الراجحي الرئيسي', value: '842,500 ⃁', sub: 'مطابق لكشف البنك'),
@@ -2140,7 +2163,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
     }
     if (tab == 'zatca') {
       return _buildSmaccSummaryBox(
-        badge: 'SMACC-03 • الفوترة الإلكترونية ZATCA المرحلة الثانية',
+        badge: 'FIN-03 • الفوترة الإلكترونية ZATCA المرحلة الثانية',
         title: 'سجل الفواتير الضريبية والمبسطة والربط التشفيري المباشر (Fatoora)',
         metrics: const [
           (label: 'فواتير معتمدة (Phase 2)', value: '318 فاتورة', sub: 'ختم تشفيري XML + QR'),
@@ -2156,7 +2179,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
     }
     if (tab == 'financial-requests') {
       return _buildSmaccSummaryBox(
-        badge: 'SMACC-04 • حسابات الموردين والوكلاء وأوامر الصرف',
+        badge: 'FIN-04 • حسابات الموردين والوكلاء وأوامر الصرف',
         title: 'ذمم الوكلاء الخارجيين، رسوم مساند، واعتمادات الصرف',
         metrics: const [
           (label: 'مستحقات الوكلاء الخارجيين', value: '184,000 ⃁', sub: '6 وكلاء دوليين'),
@@ -2172,7 +2195,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
     }
     if (tab == 'cost-centers') {
       return _buildSmaccSummaryBox(
-        badge: 'SMACC-05 • مراكز التكلفة والأصول الثابتة',
+        badge: 'FIN-05 • مراكز التكلفة والأصول الثابتة',
         title: 'توزيع الإيرادات والمصروفات على مراكز التكلفة وإهلاك الأصول',
         metrics: const [
           (label: 'مركز تكلفة الاستقدام (SAF)', value: '+ 612,000 ⃁', sub: 'هامش ربح 28%'),
@@ -2188,7 +2211,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
     }
     if (tab == 'trial-balance') {
       return _buildSmaccSummaryBox(
-        badge: 'SMACC-06 • ميزان المراجعة والقوائم المالية الختامية',
+        badge: 'FIN-06 • ميزان المراجعة والقوائم المالية الختامية',
         title: 'ميزان المراجعة بالمجاميع والأرصدة وقائمة الدخل والميزانية العمومية',
         metrics: const [
           (label: 'إجمالي المدين (Debit)', value: '4,820,500 ⃁', sub: 'متوازن 100%'),
@@ -2203,10 +2226,10 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
       );
     }
 
-    // Default SMACC-01: General Ledger & Chart of Accounts (`smacc-accounting` / `journals`)
+    // Default FIN-01: General Ledger & Chart of Accounts (`smacc-accounting` / `journals`)
     return _buildSmaccSummaryBox(
-      badge: 'SMACC-01 • الأستاذ العام وشجرة الحسابات وقيود اليومية',
-      title: 'شجرة الحسابات القياسية (نظام سماك) ودفتر القيود المزدوجة',
+      badge: 'FIN-01 • الأستاذ العام وشجرة الحسابات وقيود اليومية',
+      title: 'شجرة الحسابات القياسية الموحدة ودفتر القيود المزدوجة',
       metrics: const [
         (label: 'حسابات الدليل الشجري', value: '64 حساب رئيسي وفرعي', sub: 'الأصول • الخصوم • الإيرادات'),
         (label: 'قيود اليومية المرحلة', value: '1,420 قيد مزدوج', sub: 'توازن آلي 100%'),
@@ -2241,7 +2264,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
             children: [
               ErpTokens.pillTagMint(badge, fontSize: 10),
               const Text(
-                'تحديث لحظي • شجرة سماك المعتمدة',
+                'تحديث لحظي • شجرة الحسابات الموحدة المعتمدة',
                 style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFF71717A)),
               ),
             ],
@@ -2354,7 +2377,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
               Icon(Icons.account_tree_outlined, size: 15, color: ErpTokens.ink),
               SizedBox(width: 6),
               Text(
-                'التقسيم الهيكلي الموحد للقسم (على نمط نظام سماك SMACC):',
+                'التقسيم الهيكلي الموحد للقسم (وفق هيكلة النظام المالي الموحد):',
                 style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: ErpTokens.ink),
               ),
             ],

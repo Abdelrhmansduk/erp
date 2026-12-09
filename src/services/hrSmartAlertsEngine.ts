@@ -33,11 +33,19 @@ import {
 } from './hrLeaveLifecycleService';
 import { ENTITY_LEGAL_PROFILES } from './entityBrandingService';
 import { useAppStore } from '../stores/appStore';
+import { runLiveOperationsSmartRadar } from './operationsSmartAlertsRadar';
 import {
   composeReemHrOfficialEmail,
   REEM_HR_SIGNATORY,
   type ComposedReemHrEmail,
 } from './reemHrEmailTemplatesEngine';
+import {
+  scanHousingLeaseAndCapacityAlerts,
+  type HousingProperty,
+  type HousingRoom,
+  type HousingMaintenanceTicket,
+  type HousingUtilityOrSafetyLog,
+} from './employeeHousingEngine';
 import { dispatchComposedHrEmailDirect, getProviderDisplayNameAr } from './hrDirectEmailDispatchService';
 import { KAS_ALLOWED_EMPLOYEES, EXCLUDED_KAS_EMAILS } from '../config/kasAllowedEmails';
 
@@ -117,7 +125,8 @@ export type HrAlertCategory =
   | 'EWA_OR_SWAP_PENDING'
   | 'OFFBOARDING_GATE'
   | 'LEAVE_RETURN_OVERDUE'
-  | 'COMPANY_LICENSE_EXPIRY';
+  | 'COMPANY_LICENSE_EXPIRY'
+  | 'HOUSING_COMPLIANCE_ALERT';
 
 export type HrCorrectiveActionCode =
   | 'EXTEND_PROBATION_180_ART53'
@@ -248,6 +257,10 @@ export interface SmartAlertsScanInput {
   }>;
   leaveRequests?: Array<Record<string, any>>;
   companyLicenses?: CompanyLicenseRecord[];
+  housingProperties?: HousingProperty[];
+  housingRooms?: HousingRoom[];
+  housingMaintenanceTickets?: HousingMaintenanceTicket[];
+  housingUtilityLogs?: HousingUtilityOrSafetyLog[];
 }
 
 function parseIsoDay(iso: string): Date {
@@ -627,6 +640,45 @@ export function scanHrComplianceRadars(input: SmartAlertsScanInput): HrSmartAler
           createdAt: nowIso,
         });
       }
+    }
+  }
+
+  // 11. Employee Housing Management Radar (عقود الإيجار <= 90 يوم، تجاوز السعة، الصيانة العاجلة، السلامة)
+  if (
+    (input.housingProperties && input.housingProperties.length > 0) ||
+    (input.housingRooms && input.housingRooms.length > 0) ||
+    (input.housingMaintenanceTickets && input.housingMaintenanceTickets.length > 0) ||
+    (input.housingUtilityLogs && input.housingUtilityLogs.length > 0)
+  ) {
+    const housingAlerts = scanHousingLeaseAndCapacityAlerts(
+      input.housingProperties || [],
+      input.housingRooms || [],
+      input.housingMaintenanceTickets || [],
+      input.housingUtilityLogs || [],
+      new Date(`${refDate}T00:00:00Z`)
+    );
+    for (const ha of housingAlerts) {
+      alerts.push({
+        id: `HR-ALT-${ha.id}`,
+        company_id: input.companyId,
+        alertKey: `${input.companyId}::${ha.id}`,
+        category: 'HOUSING_COMPLIANCE_ALERT',
+        severity: ha.severity,
+        sourceRecordId: ha.propertyId || ha.id,
+        titleAr: ha.titleAr,
+        messageAr: ha.messageAr,
+        dueDate: ha.dueDate,
+        daysRemaining: ha.daysRemaining,
+        targetTab: 'employee-housing',
+        acknowledged: false,
+        dispatchedChannels: {
+          inApp: true,
+          popup: ha.severity === 'critical',
+          whatsapp: false,
+          voice: false,
+        },
+        createdAt: nowIso,
+      });
     }
   }
 
@@ -1320,6 +1372,12 @@ export async function runStartupGlobalSmartAlertsScan(
         });
       }
     }
+
+    await runLiveOperationsSmartRadar({
+      companyId: scope,
+      speakBriefing: false,
+      playChime: forceRefresh,
+    });
 
     return out.alerts;
   } catch {

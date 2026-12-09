@@ -7,10 +7,20 @@
  *
  * Ensures all additions, modifications, and deletions survive page reloads and browser restarts.
  */
-import { supabase, isDummySupabase, isSupabaseCircuitOpen } from './supabaseClient';
-import { journalEngine } from './accounting/journalEngine';
+import {
+  supabase,
+  isDummySupabase,
+  isSupabaseCircuitOpen,
+  hasActiveSupabaseAuthSession,
+  canAccessCloudTable,
+  SUPABASE_SESSION_EXPIRED_EVENT,
+} from './supabaseClient';
+export { hasActiveSupabaseAuthSession, SUPABASE_SESSION_EXPIRED_EVENT };
+import { journalEngine, resolveTransactionDedupFamily } from './accounting/journalEngine';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
 import { erpIndexedStorage } from './storage/erpIndexedStorage';
+import { SUPABASE_TABLE_COLUMNS } from './supabaseTableColumns';
+import { getCachedDeviceTelemetry } from './deviceTelemetryService';
 
 const STORAGE_PREFIX = 'ALSULAIM_ERP_DB_V1_';
 const DATA_MODE_KEY = 'ALSULAIM_ERP_DATA_MODE';
@@ -19,6 +29,142 @@ const REMOTE_READ_CACHE_TTL_MS = 5_000;
 
 const inFlightRemoteReads = new Map<string, Promise<any[] | null>>();
 const recentRemoteReads = new Map<string, { ts: number; rows: any[] | null }>();
+const missingRemoteTablesUntil = new Map<string, number>();
+const localWriteEpochs = new Map<string, number>();
+const MISSING_REMOTE_TABLE_COOLDOWN_MS = 60_000;
+let storeUniqueSeq = 0;
+
+function nextStoreId(prefix: string): string {
+  storeUniqueSeq = (storeUniqueSeq + 1) % 1_000_000;
+  return `${prefix}-${Date.now()}-${storeUniqueSeq}`;
+}
+
+const UUID_SCOPED_TABLES = new Set([
+  'iam_roles',
+  'iam_delegations',
+  'iam_departments',
+  'iam_access_reviews',
+  'iam_audit_logs',
+  'iam_branches',
+  'iam_access_requests',
+  'iam_memberships',
+  'kas_boq_items',
+  'kas_monafasat_master',
+  'kas_tenders',
+]);
+
+function isUuidValue(val: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+}
+
+function isMissingTableError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const status = Number(err.status || err.statusCode || 0);
+  const msg = String(err.message || err.details || '').toLowerCase();
+  return (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    status === 404 ||
+    msg.includes('could not find the table')
+  );
+}
+
+function extractMissingColumnFromError(err: any): string | null {
+  if (!err) return null;
+  const combined = `${err.message || ''} ${err.details || ''} ${err.hint || ''}`;
+  const m1 = combined.match(/Could not find the '([^']+)' column/i);
+  if (m1?.[1]) return m1[1];
+  const m2 = combined.match(/column "([^"]+)" of relation "[^"]+" does not exist/i);
+  if (m2?.[1]) return m2[1];
+  return null;
+}
+
+const learnedUnsupportedColumns = new Map<string, Set<string>>();
+
+function recordUnsupportedColumn(tableName: string, colName: string): void {
+  if (!colName || colName === 'id') return;
+  let set = learnedUnsupportedColumns.get(tableName);
+  if (!set) {
+    set = new Set<string>();
+    learnedUnsupportedColumns.set(tableName, set);
+  }
+  set.add(colName);
+}
+
+function canSyncEntityWithCloud(
+  _entityKey: string,
+  tableName: string,
+  operation: 'select' | 'insert' | 'write' = 'select'
+): boolean {
+  if (!SUPABASE_TABLE_COLUMNS[tableName] && !SUPABASE_HR_COLUMN_ALLOWLISTS[tableName]) {
+    return false;
+  }
+  return canAccessCloudTable(tableName, operation);
+}
+
+const NO_COMPANY_ID_TABLES = new Set([
+  'accounts',
+  'branch_departments',
+  'companies',
+  'iam_companies',
+  'iam_role_permissions',
+  'iam_sod_violations',
+  'iam_tenants',
+  'iam_user_roles',
+  'journal_entries',
+  'kas_audit_logs',
+  'kas_clients',
+  'kas_credit_notes',
+  'kas_email_templates',
+  'kas_estimate_requests',
+  'kas_invoice_items',
+  'kas_invoices',
+  'kas_subscriptions',
+  'kas_tasks',
+  'kas_tickets',
+  'leave_requests',
+  'master_constants',
+  'mena_checkout_obligations',
+  'mena_copyright_removal_logs',
+  'mena_copyright_reports',
+  'mena_cross_border_consents',
+  'mena_guardian_consents',
+  'mena_marketing_consents',
+  'module_visibility_settings',
+  'shared_master_reference',
+  'shelter_accommodation_cases',
+  'shelter_client_followups',
+  'shelter_transfer_cases',
+  'shelter_worker_first_sponsors',
+  'shelter_worker_movement_timeline',
+  'shelter_workers',
+]);
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const clearRemoteReadCaches = () => {
+    recentRemoteReads.clear();
+    missingRemoteTablesUntil.clear();
+  };
+  window.addEventListener('kas-supabase-session-ready', clearRemoteReadCaches);
+  window.addEventListener(SUPABASE_SESSION_EXPIRED_EVENT, clearRemoteReadCaches);
+  window.addEventListener('alsulaim-auth-updated', clearRemoteReadCaches);
+  window.addEventListener('online', clearRemoteReadCaches);
+}
+
+function isRemoteTableTemporarilyUnavailable(tableName: string): boolean {
+  const until = missingRemoteTablesUntil.get(tableName);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    missingRemoteTablesUntil.delete(tableName);
+    return false;
+  }
+  return true;
+}
+
+function markRemoteTableMissing(tableName: string): void {
+  missingRemoteTablesUntil.set(tableName, Date.now() + MISSING_REMOTE_TABLE_COOLDOWN_MS);
+}
 
 function invalidateRemoteTableCache(entityKey: string): void {
   const tableName = resolveSupabaseTableName(entityKey);
@@ -57,11 +203,20 @@ export function setDataMode(mode: ErpDataMode): void {
   }
 }
 
+const inMemoryStoreCache = new Map<string, any[]>();
+
 function getLocalStore<T>(key: string, initialSeed: T[] = []): T[] {
+  const isTestRuntime = (import.meta as any)?.env?.MODE === 'test';
   try {
     const isExplicitlyPurged = localStorage.getItem(EXPLICIT_PURGE_KEY) === 'true';
     const raw = decryptStoragePayload(localStorage.getItem(STORAGE_PREFIX + key));
     if (!raw) {
+      if (!isTestRuntime) {
+        const memCached = inMemoryStoreCache.get(key);
+        if (Array.isArray(memCached) && memCached.length > 0) {
+          return memCached as T[];
+        }
+      }
       const defaultData = isExplicitlyPurged ? [] : initialSeed;
       if (defaultData.length > 0 || isExplicitlyPurged) {
         localStorage.setItem(
@@ -72,31 +227,56 @@ function getLocalStore<T>(key: string, initialSeed: T[] = []): T[] {
       return defaultData;
     }
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length === 0 && initialSeed.length > 0 && !isExplicitlyPurged) {
-      localStorage.setItem(
-        STORAGE_PREFIX + key,
-        encryptStoragePayload(JSON.stringify(initialSeed))
-      );
-      return initialSeed;
+    if (Array.isArray(parsed)) {
+      if (!isTestRuntime) {
+        inMemoryStoreCache.set(key, parsed);
+      }
+      if (parsed.length === 0 && initialSeed.length > 0 && !isExplicitlyPurged) {
+        localStorage.setItem(
+          STORAGE_PREFIX + key,
+          encryptStoragePayload(JSON.stringify(initialSeed))
+        );
+        return initialSeed;
+      }
+      return parsed;
     }
-    return Array.isArray(parsed) ? parsed : initialSeed;
+    return initialSeed;
   } catch (e) {
+    if (!isTestRuntime) {
+      const memCached = inMemoryStoreCache.get(key);
+      if (Array.isArray(memCached)) return memCached as T[];
+    }
     return initialSeed;
   }
 }
 
 function saveLocalStore<T>(key: string, data: T[]): void {
+  localWriteEpochs.set(key, (localWriteEpochs.get(key) || 0) + 1);
+  const isTestRuntime = (import.meta as any)?.env?.MODE === 'test';
+  if (!isTestRuntime) {
+    inMemoryStoreCache.set(key, data);
+    if (erpIndexedStorage.isIndexedDbSupported()) {
+      void erpIndexedStorage.setIdbOnlyAsync(STORAGE_PREFIX + key, data);
+    }
+  }
   try {
     localStorage.setItem(STORAGE_PREFIX + key, encryptStoragePayload(JSON.stringify(data)));
   } catch (e) {
-    // Gracefully handle storage quota or privacy mode limits
+    // QuotaExceededError or storage limit: remove stale oversized LocalStorage key so IndexedDB + memoryCache remain authoritative
+    try {
+      localStorage.removeItem(STORAGE_PREFIX + key);
+    } catch {
+      // ignore
+    }
   }
 }
 
 function resolveSupabaseTableName(entityKey: string): string {
   const aliasMap: Record<string, string> = {
     'hr_employees': 'employees',
+    'custodies': 'hr_custodies',
     'recruitment-contracts': 'contracts',
+    'recruitment_contracts': 'contracts',
     'rent-contracts': 'rent_contracts',
     'sponsorship-transfers': 'sponsorship_transfers',
     'activity_log': 'activity_logs',
@@ -105,6 +285,12 @@ function resolveSupabaseTableName(entityKey: string): string {
     'content-calendar': 'crm_content_calendar',
     'promo-referrals': 'crm_promo_referrals',
     'csat-surveys': 'crm_csat_surveys',
+    'kas_finance_journals': 'finance_journals',
+    'kas_finance_vouchers': 'finance_vouchers',
+    'chart_of_accounts': 'company_chart_of_accounts',
+    'shelter': 'shelter_inmates',
+    'journals': 'company_journal_entries',
+    'vouchers': 'finance_vouchers',
   };
   return aliasMap[entityKey] || entityKey;
 }
@@ -113,67 +299,333 @@ const SUPABASE_HR_COLUMN_ALLOWLISTS: Record<string, Set<string>> = {
   employees: new Set([
     'id', 'company_id', 'employee_code', 'name', 'national_id', 'job_title', 'department',
     'branch', 'hire_date', 'salary', 'status', 'created_at', 'nationality', 'is_saudi',
-    'bank_code', 'iban', 'basic_salary', 'housing_allowance', 'transport_allowance',
-    'other_allowances', 'gosi_number', 'qiwa_contract_id', 'contract_type', 'iqama_expiry_date',
-    'passport_number', 'passport_expiry_date', 'contract_end_date', 'medical_insurance_expiry',
-    'leave_balance', 'grade', 'system_role', 'signature_status', 'compliance_hash', 'manager_id',
+    'bank_code', 'bank_name', 'iban', 'basic_salary', 'housing_allowance', 'transport_allowance',
+    'other_allowances', 'allowances', 'gosi_number', 'qiwa_contract_id', 'contract_type',
+    'iqama_expiry', 'iqama_expiry_date', 'passport_number', 'passport_expiry_date',
+    'contract_end_date', 'medical_insurance_expiry', 'medical_insurance_class', 'leave_balance',
+    'grade', 'role', 'system_role', 'signature_status', 'compliance_hash', 'manager_id',
     'pay_group', 'shift_id', 'cost_center_allocations', 'annual_ticket_allowance',
     'medical_insurance_annual_cost', 'prior_sick_days_used_ytd', 'religion', 'passport_expiry',
     'qiwa_contract_expiry', 'probation_days', 'is_disabled_saudi',
-    'is_student_or_flexible_saudi', 'name_en', 'marital_status', 'gender', 'qualification',
-    'birth_date', 'national_address', 'emergency_contact_name', 'emergency_contact_phone',
-    'qiwa_contract_no', 'medical_insurance_provider', 'default_shift_id', 'contract_family_status',
+    'is_student_or_flexible_saudi', 'is_new_gosi_subscriber', 'name_en', 'marital_status',
+    'gender', 'qualification', 'birth_date', 'national_address', 'emergency_contact_name',
+    'emergency_contact_phone', 'qiwa_contract_no', 'medical_insurance_provider',
+    'default_shift_id', 'contract_family_status', 'phone', 'email', 'notes', 'custom_fields',
+    'payload', 'updated_at',
   ]),
   hr_leave_requests: new Set([
     'id', 'company_id', 'employee_id', 'employee_name', 'vacation_type', 'pay_rate_percent',
     'balance_before', 'from_date', 'to_date', 'days_count', 'balance_after',
-    'replacement_employee', 'notes', 'approved_by', 'status', 'created_at',
+    'replacement_employee', 'notes', 'approved_by', 'status', 'payload', 'created_at',
   ]),
   hr_advances: new Set([
     'id', 'company_id', 'employee_id', 'employee_name', 'payment_method', 'amount',
     'paid_amount', 'remaining_amount', 'installments_count', 'monthly_installment', 'date',
-    'reason', 'approved_by', 'status', 'created_at', 'advance_type', 'deferred_months',
+    'reason', 'approved_by', 'status', 'created_at', 'advance_type', 'deferred_months', 'payload',
   ]),
   hr_promotions: new Set([
     'id', 'company_id', 'employee_id', 'employee_name', 'employee_code', 'previous_job_title',
     'new_job_title', 'previous_department', 'new_department', 'previous_grade', 'new_grade',
     'previous_salary', 'new_salary', 'increment_amount', 'increment_percentage', 'effective_date',
-    'performance_rating', 'promotion_reason', 'system_role_updated', 'approved_by', 'status', 'created_at',
+    'performance_rating', 'promotion_reason', 'system_role_updated', 'approved_by', 'status',
+    'payload', 'created_at',
   ]),
   hr_sanctions: new Set([
     'id', 'company_id', 'employee_id', 'employee_name', 'sanction_type', 'violation_degree',
-    'amount', 'date', 'deduct_from_salary', 'payroll_month', 'reason', 'status', 'created_at',
+    'amount', 'date', 'deduct_from_salary', 'payroll_month', 'reason', 'status', 'payload', 'created_at',
   ]),
   hr_permissions: new Set([
     'id', 'company_id', 'employee_id', 'employee_name', 'permission_type', 'date', 'time',
-    'hours_count', 'reason', 'status', 'created_at',
+    'hours_count', 'reason', 'status', 'payload', 'created_at',
   ]),
   hr_rewards: new Set([
     'id', 'company_id', 'employee_id', 'employee_name', 'reward_type', 'salary', 'net_reward',
-    'payout_timing', 'payroll_month', 'date', 'reason', 'status', 'created_at',
+    'payout_timing', 'payroll_month', 'date', 'reason', 'status', 'payload', 'created_at',
   ]),
   hr_digital_signage_screens: new Set([
     'id', 'company_id', 'screen_code', 'screen_name_ar', 'branch_name', 'location_zone',
-    'ip_or_host', 'orientation', 'connection_type', 'is_online', 'last_heartbeat_at', 'created_at',
+    'ip_or_host', 'orientation', 'connection_type', 'is_online', 'last_heartbeat_at', 'payload', 'created_at',
   ]),
   hr_welcome_broadcasts: new Set([
     'id', 'company_id', 'company_name_ar', 'employee_id', 'employee_code', 'employee_name',
     'job_title', 'department', 'branch', 'hire_date', 'buddy_name', 'headline_ar',
     'welcome_quote_ar', 'target_screen_ids', 'slide_duration_seconds', 'is_active',
-    'expires_at', 'broadcasted_by', 'created_at',
+    'expires_at', 'broadcasted_by', 'payload', 'created_at',
+  ]),
+  attendances: new Set([
+    'id', 'company_id', 'employee_id', 'employee_key', 'badge_code', 'emp_name', 'department',
+    'date', 'shift_id', 'shift_name', 'check_in', 'check_out', 'check_in_lat', 'check_in_lng',
+    'distance_meters', 'work_hours', 'late_minutes', 'early_leave_minutes', 'overtime_minutes',
+    'verification_method', 'check_in_channel', 'check_out_channel', 'mock_location_detected',
+    'is_holiday_work', 'payroll_synced', 'status', 'kiosk_photo_captured', 'kiosk_photo_hash',
+    'check_out_photo_hash', 'check_in_snapshot', 'check_out_snapshot', 'ip_address',
+    'browser_info', 'device_info', 'device_fingerprint', 'network_location',
+    'office_ip_matched', 'office_scene_verified', 'office_scene_verdict', 'office_scene_objects',
+    'payload', 'created_at',
+  ]),
+  hr_employee_biometric_profiles: new Set([
+    'id', 'company_id', 'employee_key', 'employee_id', 'email', 'username', 'full_name',
+    'badge_code', 'short_pin_code', 'barcode_version', 'gate_policy', 'require_live_camera',
+    'biometric_enrolled', 'biometric_enrolled_at', 'biometric_credential_hint',
+    'last_check_in_date', 'last_check_in_time', 'last_check_in_channel',
+    'last_check_out_date', 'last_check_out_time', 'last_work_hours',
+    'verified_sessions_count', 'last_ip_address', 'last_browser_info', 'last_device_info',
+    'registered_device_fingerprint', 'payload', 'created_at', 'updated_at',
+  ]),
+  activity_logs: new Set([
+    'id', 'company_id', 'user_name', 'role', 'action_type', 'action', 'module', 'module_name',
+    'entity_name', 'entity_id', 'details', 'severity', 'ip_address', 'browser_info',
+    'device_info', 'device_fingerprint', 'branch', 'timestamp', 'payload', 'created_at',
+  ]),
+  sent_messages: new Set([
+    'id', 'company_id', 'recipient', 'recipient_name', 'recipient_contact', 'recipient_phone',
+    'phone', 'channel', 'template', 'subject', 'content', 'message_body', 'module', 'status',
+    'cost_sar', 'sent_at', 'payload', 'created_at',
+  ]),
+  hr_interview_schedules: new Set([
+    'id', 'company_id', 'title', 'file_name', 'config', 'candidates', 'stages',
+    'active_stage_id', 'payload', 'created_at', 'updated_at',
+  ]),
+  hr_interview_eval_templates: new Set([
+    'id', 'company_id', 'type_code', 'title_ar', 'source_document_name',
+    'questions_weight_percent', 'questions', 'general_criteria', 'payload',
+    'created_at', 'updated_at',
+  ]),
+  hr_interview_archive_bank: new Set([
+    'id', 'company_id', 'title', 'source_batch_id', 'file_name', 'interview_date',
+    'stages_count', 'total_candidates_count', 'qualified_count', 'waitlist_count',
+    'rejected_count', 'pending_count', 'evaluated_count', 'cv_attached_count',
+    'closing_notes', 'stages', 'banked_candidates', 'archived_at', 'payload',
+    'created_at', 'updated_at',
+  ]),
+  hr_interview_trash_bin: new Set([
+    'id', 'company_id', 'kind', 'title_ar', 'subtitle_ar', 'deleted_count',
+    'source_batch_id', 'source_batch_title', 'source_stage_id', 'source_stage_name_ar',
+    'candidates_payload', 'stage_payload', 'batch_payload', 'bank_entry_payload',
+    'deleted_at', 'payload', 'created_at',
+  ]),
+  hr_probation_evaluations: new Set([
+    'id', 'company_id', 'employee_id', 'employee_code', 'employee_name', 'job_title',
+    'department', 'hire_date', 'probation_days', 'probation_end_date', 'evaluation_date',
+    'day_30_score', 'day_60_score', 'day_90_score', 'overall_score', 'overall_status',
+    'mentor_name', 'welcome_broadcast_id', 'recommendation', 'notes', 'status', 'payload',
+    'created_at', 'updated_at',
+  ]),
+  employee_executed_ops: new Set([
+    'id', 'company_id', 'employee_email', 'employee_name', 'operation_type', 'module_name',
+    'summary', 'payload', 'created_at',
+  ]),
+  hr_office_ip_anchors: new Set([
+    'id', 'company_id', 'branch_name', 'office_ip_address', 'desktop_fingerprint',
+    'desktop_os_browser', 'registered_by_email', 'registered_by_name',
+    'strict_same_building_mode', 'disable_auto_overtime_same_building', 'is_active',
+    'payload', 'created_at', 'updated_at',
+  ]),
+  hr_desktop_qr_attendance_challenges: new Set([
+    'id', 'company_id', 'employee_key', 'employee_email', 'employee_name', 'direction',
+    'desktop_ip', 'desktop_fingerprint', 'desktop_browser', 'challenge_secret', 'status',
+    'verified_at', 'phone_ip', 'phone_device_info', 'phone_fingerprint',
+    'office_snapshot_hash', 'office_snapshot_data_url', 'office_scene_verdict_ar',
+    'office_scene_objects', 'expires_at', 'payload', 'created_at',
+  ]),
+  hr_housing_properties: new Set([
+    'id', 'company_id', 'property_code', 'name_ar', 'city', 'district', 'branch_name',
+    'ownership_type', 'ejar_contract_no', 'landlord_name', 'landlord_phone',
+    'lease_start_date', 'lease_end_date', 'annual_rent', 'payment_cycle',
+    'cost_center_code', 'electricity_meter', 'water_meter', 'total_capacity',
+    'is_same_building_as_office', 'accounting_mode', 'status', 'notes',
+    'payload', 'created_at', 'updated_at',
+  ]),
+  hr_housing_rooms: new Set([
+    'id', 'company_id', 'property_id', 'unit_code', 'floor_label', 'room_number',
+    'room_type', 'gender_scope', 'bed_capacity', 'occupied_beds', 'monthly_cost_per_bed',
+    'amenities', 'status', 'notes', 'payload', 'created_at', 'updated_at',
+  ]),
+  hr_housing_assignments: new Set([
+    'id', 'company_id', 'property_id', 'room_id', 'employee_id', 'employee_code',
+    'employee_name', 'employee_email', 'department', 'bed_label', 'check_in_date',
+    'expected_check_out_date', 'actual_check_out_date', 'allowance_mode',
+    'monthly_deduction_sar', 'original_housing_allowance_sar', 'key_card_no',
+    'handover_condition', 'clearance_status', 'status', 'notes',
+    'payload', 'created_at', 'updated_at',
+  ]),
+  hr_housing_maintenance_tickets: new Set([
+    'id', 'company_id', 'property_id', 'room_id', 'ticket_no',
+    'reported_by_employee_id', 'reported_by_name', 'category', 'priority',
+    'title_ar', 'description_ar', 'assigned_vendor', 'estimated_cost_sar',
+    'actual_cost_sar', 'status', 'resolved_at', 'payload', 'created_at', 'updated_at',
+  ]),
+  hr_housing_utility_and_safety_logs: new Set([
+    'id', 'company_id', 'property_id', 'record_type', 'reference_no',
+    'billing_month', 'amount_sar', 'inspector_or_host', 'result_status',
+    'due_date', 'notes', 'payload', 'created_at', 'updated_at',
   ]),
 };
 
 const DATE_COLUMNS = new Set([
   'hire_date', 'iqama_expiry_date', 'passport_expiry_date', 'contract_end_date',
   'medical_insurance_expiry', 'birth_date', 'from_date', 'to_date', 'date', 'effective_date',
+  'due_date', 'start_date', 'end_date', 'issue_date', 'expiry_date', 'work_date',
+  'request_date', 'incident_date', 'discovery_date', 'completion_date',
+  'last_working_day', 'payment_date', 'evaluation_date', 'probation_end_date',
+  'expense_date', 'roster_date', 'swap_date',
+  'lease_start_date', 'lease_end_date', 'check_in_date', 'expected_check_out_date', 'actual_check_out_date',
 ]);
 
-function prepareSupabasePayload(tableName: string, raw: Record<string, any>): Record<string, any> {
-  const allowlist = SUPABASE_HR_COLUMN_ALLOWLISTS[tableName];
-  if (!allowlist) return raw;
+function unpackRowPayload(row: any): Record<string, any> {
+  if (!row || typeof row !== 'object') return row;
+  const basePayload =
+    row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+      ? row.payload
+      : null;
+  if (!basePayload) return row;
+  // Unpack camelCase / extended UI properties from payload first, while letting SQL columns override when non-null
+  const merged: Record<string, any> = { ...basePayload };
+  for (const [k, v] of Object.entries(row)) {
+    if (k === 'payload') continue;
+    if (v !== null && v !== undefined) {
+      merged[k] = v;
+    } else if (!(k in merged)) {
+      merged[k] = v;
+    }
+  }
+  return merged;
+}
 
+function normalizeRemoteRows(tableName: string, rows: any[]): any[] {
+  const unpacked = rows.map((r) => unpackRowPayload(r));
+  if (tableName === 'hr_interview_schedules' || tableName === 'executive_interview_schedules') {
+    return unpacked.map((r) => ({
+      ...r,
+      fileName: r.fileName ?? r.file_name ?? '',
+      activeStageId: r.activeStageId ?? r.active_stage_id ?? '',
+    }));
+  }
+  if (tableName === 'hr_interview_eval_templates' || tableName === 'executive_interview_eval_templates') {
+    return unpacked.map((r) => ({
+      ...r,
+      typeCode: r.typeCode ?? r.type_code ?? 'GENERAL_HR',
+      titleAr: r.titleAr ?? r.title_ar ?? '',
+      sourceDocumentName: r.sourceDocumentName ?? r.source_document_name ?? undefined,
+      questionsWeightPercent:
+        typeof r.questionsWeightPercent === 'number'
+          ? r.questionsWeightPercent
+          : Number(r.questions_weight_percent ?? 60),
+      generalCriteria: r.generalCriteria ?? r.general_criteria ?? [],
+      updatedAt: r.updatedAt ?? r.updated_at ?? r.created_at ?? new Date().toISOString(),
+    }));
+  }
+  if (tableName === 'hr_interview_archive_bank' || tableName === 'executive_interview_archive_bank') {
+    return unpacked.map((r) => ({
+      ...r,
+      sourceBatchId: r.sourceBatchId ?? r.source_batch_id ?? undefined,
+      fileName: r.fileName ?? r.file_name ?? '',
+      interviewDate: r.interviewDate ?? r.interview_date ?? '',
+      stagesCount: Number(r.stagesCount ?? r.stages_count ?? 1),
+      totalCandidatesCount: Number(r.totalCandidatesCount ?? r.total_candidates_count ?? 0),
+      qualifiedCount: Number(r.qualifiedCount ?? r.qualified_count ?? 0),
+      waitlistCount: Number(r.waitlistCount ?? r.waitlist_count ?? 0),
+      rejectedCount: Number(r.rejectedCount ?? r.rejected_count ?? 0),
+      pendingCount: Number(r.pendingCount ?? r.pending_count ?? 0),
+      evaluatedCount: Number(r.evaluatedCount ?? r.evaluated_count ?? 0),
+      cvAttachedCount: Number(r.cvAttachedCount ?? r.cv_attached_count ?? 0),
+      closingNotes: r.closingNotes ?? r.closing_notes ?? '',
+      stages: Array.isArray(r.stages) ? r.stages : [],
+      bankedCandidates: Array.isArray(r.bankedCandidates)
+        ? r.bankedCandidates
+        : Array.isArray(r.banked_candidates)
+          ? r.banked_candidates
+          : [],
+      archivedAt: r.archivedAt ?? r.archived_at ?? r.created_at ?? new Date().toISOString(),
+    }));
+  }
+  if (tableName === 'hr_interview_trash_bin' || tableName === 'executive_interview_trash_bin') {
+    return unpacked.map((r) => ({
+      ...r,
+      titleAr: r.titleAr ?? r.title_ar ?? '',
+      subtitleAr: r.subtitleAr ?? r.subtitle_ar ?? '',
+      deletedCount: Number(r.deletedCount ?? r.deleted_count ?? 1),
+      sourceBatchId: r.sourceBatchId ?? r.source_batch_id ?? undefined,
+      sourceBatchTitle: r.sourceBatchTitle ?? r.source_batch_title ?? undefined,
+      sourceStageId: r.sourceStageId ?? r.source_stage_id ?? undefined,
+      sourceStageNameAr: r.sourceStageNameAr ?? r.source_stage_name_ar ?? undefined,
+      candidatesPayload: r.candidatesPayload ?? r.candidates_payload ?? undefined,
+      stagePayload: r.stagePayload ?? r.stage_payload ?? undefined,
+      batchPayload: r.batchPayload ?? r.batch_payload ?? undefined,
+      bankEntryPayload: r.bankEntryPayload ?? r.bank_entry_payload ?? undefined,
+      deletedAt: r.deletedAt ?? r.deleted_at ?? r.created_at ?? new Date().toISOString(),
+    }));
+  }
+  return unpacked;
+}
+
+const LARGE_JSON_COLUMN_EXCLUSIONS: Record<string, Set<string>> = {
+  hr_interview_schedules: new Set(['candidates', 'stages', 'config']),
+  executive_interview_schedules: new Set(['candidates', 'stages', 'config']),
+  hr_interview_eval_templates: new Set(['questions', 'general_criteria', 'generalCriteria']),
+  executive_interview_eval_templates: new Set(['questions', 'general_criteria', 'generalCriteria']),
+  hr_interview_archive_bank: new Set(['stages', 'banked_candidates', 'bankedCandidates']),
+  executive_interview_archive_bank: new Set(['stages', 'banked_candidates', 'bankedCandidates']),
+  executive_to_hr_interview_handoffs: new Set(['ordered_candidates']),
+  hr_interview_trash_bin: new Set([
+    'candidates_payload',
+    'candidatesPayload',
+    'stage_payload',
+    'stagePayload',
+    'batch_payload',
+    'batchPayload',
+    'bank_entry_payload',
+    'bankEntryPayload',
+  ]),
+  executive_interview_trash_bin: new Set([
+    'candidates_payload',
+    'candidatesPayload',
+    'stage_payload',
+    'stagePayload',
+    'batch_payload',
+    'batchPayload',
+    'bank_entry_payload',
+    'bankEntryPayload',
+  ]),
+};
+
+function buildLosslessPayloadSnapshot(tableName: string, raw: Record<string, any>): Record<string, any> {
+  const exclusions = LARGE_JSON_COLUMN_EXCLUSIONS[tableName];
+  const existingPayload =
+    raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+      ? raw.payload
+      : {};
+  const snap: Record<string, any> = { ...existingPayload };
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === 'payload' || v === undefined) continue;
+    if (exclusions?.has(k)) continue;
+    snap[k] = v;
+  }
+  return snap;
+}
+
+export function prepareSupabasePayload(
+  tableName: string,
+  raw: Record<string, any>,
+  isPartial = false
+): Record<string, any> {
+  const schemaCols = SUPABASE_TABLE_COLUMNS[tableName] || SUPABASE_HR_COLUMN_ALLOWLISTS[tableName];
   const mapped: Record<string, any> = { ...raw };
+  if (!mapped.company_id && mapped.companyId && tableName !== 'test_entities') {
+    mapped.company_id = mapped.companyId;
+  }
+
+  // Automatic camelCase -> snake_case bridge for all known PostgreSQL columns
+  if (schemaCols) {
+    for (const [k, v] of Object.entries(raw)) {
+      if (v === undefined || k === 'payload') continue;
+      const snakeKey = k.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+      if (snakeKey !== k && schemaCols.has(snakeKey) && mapped[snakeKey] === undefined) {
+        mapped[snakeKey] = v;
+      }
+    }
+  }
+
   if (tableName === 'employees') {
     if (!mapped.iqama_expiry_date && mapped.iqama_expiry) {
       mapped.iqama_expiry_date = mapped.iqama_expiry;
@@ -184,6 +636,9 @@ function prepareSupabasePayload(tableName: string, raw: Record<string, any>): Re
     if (!mapped.bank_code && mapped.bank_name) {
       mapped.bank_code = String(mapped.bank_name);
     }
+    if (!isPartial) {
+      mapped.updated_at = mapped.updated_at || new Date().toISOString();
+    }
   } else if (tableName === 'hr_leave_requests') {
     if (!mapped.vacation_type && mapped.leave_type) mapped.vacation_type = mapped.leave_type;
     if (!mapped.from_date && mapped.start_date) mapped.from_date = mapped.start_date;
@@ -191,14 +646,315 @@ function prepareSupabasePayload(tableName: string, raw: Record<string, any>): Re
     if (mapped.balance_after === undefined && mapped.balance !== undefined) {
       mapped.balance_after = mapped.balance;
     }
+  } else if (tableName === 'attendances') {
+    if (!mapped.emp_name && mapped.employee_name) {
+      mapped.emp_name = mapped.employee_name;
+    }
+    if (!isPartial) {
+      const tel = getCachedDeviceTelemetry();
+      if (!mapped.ip_address) mapped.ip_address = tel.ipAddress;
+      if (!mapped.browser_info) mapped.browser_info = tel.browserLabel;
+      if (!mapped.device_info) mapped.device_info = tel.compactDeviceBrowser;
+      if (!mapped.device_fingerprint) mapped.device_fingerprint = tel.deviceFingerprint;
+    }
+  } else if (tableName === 'hr_employee_biometric_profiles') {
+    if (!mapped.company_id && mapped.companyCode) mapped.company_id = mapped.companyCode;
+    if (mapped.employee_key === undefined && mapped.employeeKey !== undefined) {
+      mapped.employee_key = mapped.employeeKey;
+    }
+    if (mapped.employee_id === undefined && mapped.employeeId !== undefined) {
+      mapped.employee_id = mapped.employeeId;
+    }
+    if (mapped.full_name === undefined && mapped.fullName !== undefined) {
+      mapped.full_name = mapped.fullName;
+    }
+    if (mapped.badge_code === undefined && mapped.badgeCode !== undefined) {
+      mapped.badge_code = mapped.badgeCode;
+    }
+    if (mapped.short_pin_code === undefined && mapped.shortPinCode !== undefined) {
+      mapped.short_pin_code = mapped.shortPinCode;
+    }
+    if (mapped.barcode_version === undefined && mapped.barcodeVersion !== undefined) {
+      mapped.barcode_version = mapped.barcodeVersion;
+    }
+    if (mapped.gate_policy === undefined && mapped.gatePolicy !== undefined) {
+      mapped.gate_policy = mapped.gatePolicy;
+    }
+    if (mapped.require_live_camera === undefined && mapped.requireLiveCamera !== undefined) {
+      mapped.require_live_camera = mapped.requireLiveCamera;
+    }
+    if (mapped.biometric_enrolled === undefined && mapped.biometricEnrolled !== undefined) {
+      mapped.biometric_enrolled = mapped.biometricEnrolled;
+    }
+    if (mapped.biometric_enrolled_at === undefined && mapped.biometricEnrolledAt !== undefined) {
+      mapped.biometric_enrolled_at = mapped.biometricEnrolledAt || null;
+    }
+    if (mapped.biometric_credential_hint === undefined && mapped.biometricCredentialHint !== undefined) {
+      mapped.biometric_credential_hint = mapped.biometricCredentialHint;
+    }
+    if (mapped.last_check_in_date === undefined && mapped.lastCheckInDate !== undefined) {
+      mapped.last_check_in_date = mapped.lastCheckInDate;
+    }
+    if (mapped.last_check_in_time === undefined && mapped.lastCheckInTime !== undefined) {
+      mapped.last_check_in_time = mapped.lastCheckInTime;
+    }
+    if (mapped.last_check_in_channel === undefined && mapped.lastCheckInChannel !== undefined) {
+      mapped.last_check_in_channel = mapped.lastCheckInChannel;
+    }
+    if (mapped.last_check_out_date === undefined && mapped.lastCheckOutDate !== undefined) {
+      mapped.last_check_out_date = mapped.lastCheckOutDate;
+    }
+    if (mapped.last_check_out_time === undefined && mapped.lastCheckOutTime !== undefined) {
+      mapped.last_check_out_time = mapped.lastCheckOutTime;
+    }
+    if (mapped.last_work_hours === undefined && mapped.lastWorkHours !== undefined) {
+      mapped.last_work_hours = mapped.lastWorkHours;
+    }
+    if (mapped.verified_sessions_count === undefined && mapped.verifiedSessionsCount !== undefined) {
+      mapped.verified_sessions_count = mapped.verifiedSessionsCount;
+    }
+    if (mapped.last_ip_address === undefined && mapped.lastIpAddress !== undefined) {
+      mapped.last_ip_address = mapped.lastIpAddress;
+    }
+    if (mapped.last_browser_info === undefined && mapped.lastBrowserInfo !== undefined) {
+      mapped.last_browser_info = mapped.lastBrowserInfo;
+    }
+    if (mapped.last_device_info === undefined && mapped.lastDeviceInfo !== undefined) {
+      mapped.last_device_info = mapped.lastDeviceInfo;
+    }
+    if (
+      mapped.registered_device_fingerprint === undefined &&
+      mapped.registeredDeviceFingerprint !== undefined
+    ) {
+      mapped.registered_device_fingerprint = mapped.registeredDeviceFingerprint;
+    }
+    mapped.updated_at = mapped.updated_at || new Date().toISOString();
+  } else if (tableName === 'activity_logs') {
+    const tel = getCachedDeviceTelemetry();
+    if (!isPartial) {
+      mapped.user_name = mapped.user_name || 'المستخدم الحالي';
+      mapped.action_type = mapped.action_type || mapped.action || 'عملية نظام';
+      mapped.module = mapped.module || mapped.module_name || 'النظام العام';
+      mapped.module_name = mapped.module_name || mapped.module || 'النظام العام';
+      mapped.details = mapped.details ?? '';
+      if (
+        !mapped.ip_address ||
+        mapped.ip_address === '127.0.0.1' ||
+        mapped.ip_address === 'kas-erp.com' ||
+        mapped.ip_address === 'localhost'
+      ) {
+        mapped.ip_address = tel.ipAddress;
+      }
+      if (!mapped.browser_info) mapped.browser_info = tel.browserLabel;
+      if (!mapped.device_info) {
+        mapped.device_info =
+          mapped.device && mapped.device !== 'Browser Session'
+            ? mapped.device
+            : tel.compactDeviceBrowser;
+      }
+      if (!mapped.device_fingerprint) mapped.device_fingerprint = tel.deviceFingerprint;
+    } else {
+      if (mapped.module && !mapped.module_name) mapped.module_name = mapped.module;
+      if (mapped.module_name && !mapped.module) mapped.module = mapped.module_name;
+    }
+    if (typeof mapped.created_at === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(mapped.created_at)) {
+      mapped.created_at = `${mapped.created_at.replace(' ', 'T')}:00Z`;
+    }
+  } else if (tableName === 'sent_messages') {
+    if (!isPartial) {
+      mapped.recipient_name = mapped.recipient_name || mapped.recipient || 'مستلم';
+      mapped.recipient_phone = mapped.recipient_phone || mapped.phone || mapped.recipient_contact || '-';
+      mapped.message_body = mapped.message_body || mapped.content || mapped.subject || '';
+      if (mapped.content === undefined) mapped.content = mapped.message_body;
+    } else {
+      if (mapped.phone && !mapped.recipient_phone) mapped.recipient_phone = mapped.phone;
+      if (mapped.content && !mapped.message_body) mapped.message_body = mapped.content;
+    }
+  } else if (tableName === 'hr_interview_schedules' || tableName === 'executive_interview_schedules') {
+    if (mapped.file_name === undefined && mapped.fileName !== undefined) {
+      mapped.file_name = mapped.fileName;
+    }
+    if (mapped.active_stage_id === undefined && mapped.activeStageId !== undefined) {
+      mapped.active_stage_id = mapped.activeStageId;
+    }
+    mapped.updated_at = mapped.updated_at || new Date().toISOString();
+  } else if (tableName === 'hr_interview_eval_templates' || tableName === 'executive_interview_eval_templates') {
+    if (mapped.type_code === undefined && mapped.typeCode !== undefined) {
+      mapped.type_code = mapped.typeCode;
+    }
+    if (mapped.title_ar === undefined && mapped.titleAr !== undefined) {
+      mapped.title_ar = mapped.titleAr;
+    }
+    if (mapped.source_document_name === undefined && mapped.sourceDocumentName !== undefined) {
+      mapped.source_document_name = mapped.sourceDocumentName;
+    }
+    if (mapped.questions_weight_percent === undefined && mapped.questionsWeightPercent !== undefined) {
+      mapped.questions_weight_percent = mapped.questionsWeightPercent;
+    }
+    if (mapped.general_criteria === undefined && mapped.generalCriteria !== undefined) {
+      mapped.general_criteria = mapped.generalCriteria;
+    }
+    mapped.updated_at = mapped.updated_at || mapped.updatedAt || new Date().toISOString();
+  } else if (tableName === 'hr_interview_archive_bank' || tableName === 'executive_interview_archive_bank') {
+    if (mapped.source_batch_id === undefined && mapped.sourceBatchId !== undefined) {
+      mapped.source_batch_id = mapped.sourceBatchId;
+    }
+    if (mapped.file_name === undefined && mapped.fileName !== undefined) {
+      mapped.file_name = mapped.fileName;
+    }
+    if (mapped.interview_date === undefined && mapped.interviewDate !== undefined) {
+      mapped.interview_date = mapped.interviewDate;
+    }
+    if (mapped.stages_count === undefined && mapped.stagesCount !== undefined) {
+      mapped.stages_count = mapped.stagesCount;
+    }
+    if (mapped.total_candidates_count === undefined && mapped.totalCandidatesCount !== undefined) {
+      mapped.total_candidates_count = mapped.totalCandidatesCount;
+    }
+    if (mapped.qualified_count === undefined && mapped.qualifiedCount !== undefined) {
+      mapped.qualified_count = mapped.qualifiedCount;
+    }
+    if (mapped.waitlist_count === undefined && mapped.waitlistCount !== undefined) {
+      mapped.waitlist_count = mapped.waitlistCount;
+    }
+    if (mapped.rejected_count === undefined && mapped.rejectedCount !== undefined) {
+      mapped.rejected_count = mapped.rejectedCount;
+    }
+    if (mapped.pending_count === undefined && mapped.pendingCount !== undefined) {
+      mapped.pending_count = mapped.pendingCount;
+    }
+    if (mapped.evaluated_count === undefined && mapped.evaluatedCount !== undefined) {
+      mapped.evaluated_count = mapped.evaluatedCount;
+    }
+    if (mapped.cv_attached_count === undefined && mapped.cvAttachedCount !== undefined) {
+      mapped.cv_attached_count = mapped.cvAttachedCount;
+    }
+    if (mapped.closing_notes === undefined && mapped.closingNotes !== undefined) {
+      mapped.closing_notes = mapped.closingNotes;
+    }
+    if (mapped.banked_candidates === undefined && mapped.bankedCandidates !== undefined) {
+      mapped.banked_candidates = mapped.bankedCandidates;
+    }
+    if (mapped.archived_at === undefined && mapped.archivedAt !== undefined) {
+      mapped.archived_at = mapped.archivedAt;
+    }
+    mapped.updated_at = mapped.updated_at || new Date().toISOString();
+  } else if (tableName === 'hr_interview_trash_bin' || tableName === 'executive_interview_trash_bin') {
+    if (mapped.title_ar === undefined && mapped.titleAr !== undefined) {
+      mapped.title_ar = mapped.titleAr;
+    }
+    if (mapped.subtitle_ar === undefined && mapped.subtitleAr !== undefined) {
+      mapped.subtitle_ar = mapped.subtitleAr;
+    }
+    if (mapped.deleted_count === undefined && mapped.deletedCount !== undefined) {
+      mapped.deleted_count = mapped.deletedCount;
+    }
+    if (mapped.source_batch_id === undefined && mapped.sourceBatchId !== undefined) {
+      mapped.source_batch_id = mapped.sourceBatchId;
+    }
+    if (mapped.source_batch_title === undefined && mapped.sourceBatchTitle !== undefined) {
+      mapped.source_batch_title = mapped.sourceBatchTitle;
+    }
+    if (mapped.source_stage_id === undefined && mapped.sourceStageId !== undefined) {
+      mapped.source_stage_id = mapped.sourceStageId;
+    }
+    if (mapped.source_stage_name_ar === undefined && mapped.sourceStageNameAr !== undefined) {
+      mapped.source_stage_name_ar = mapped.sourceStageNameAr;
+    }
+    if (mapped.candidates_payload === undefined && mapped.candidatesPayload !== undefined) {
+      mapped.candidates_payload = mapped.candidatesPayload;
+    }
+    if (mapped.stage_payload === undefined && mapped.stagePayload !== undefined) {
+      mapped.stage_payload = mapped.stagePayload;
+    }
+    if (mapped.batch_payload === undefined && mapped.batchPayload !== undefined) {
+      mapped.batch_payload = mapped.batchPayload;
+    }
+    if (mapped.bank_entry_payload === undefined && mapped.bankEntryPayload !== undefined) {
+      mapped.bank_entry_payload = mapped.bankEntryPayload;
+    }
+    if (mapped.deleted_at === undefined && mapped.deletedAt !== undefined) {
+      mapped.deleted_at = mapped.deletedAt;
+    }
+  } else if (tableName === 'hr_ewa_withdrawals') {
+    if (mapped.deducted_in_payroll === undefined && mapped.deductedInPayroll !== undefined) {
+      mapped.deducted_in_payroll = Boolean(mapped.deductedInPayroll);
+    }
+  } else if (tableName === 'hr_business_trips') {
+    if (mapped.destination_city === undefined && mapped.destination !== undefined) {
+      mapped.destination_city = mapped.destination;
+    }
+    if (mapped.total_trip_allowance === undefined && mapped.total_allowance !== undefined) {
+      mapped.total_trip_allowance = mapped.total_allowance;
+    }
+  } else if (tableName === 'hr_dependents') {
+    if (mapped.medical_insurance_class === undefined && mapped.insurance_plan !== undefined) {
+      mapped.medical_insurance_class = mapped.insurance_plan;
+    }
+  } else if (tableName === 'hr_smart_alerts') {
+    if (!isPartial) {
+      mapped.alert_key = mapped.alert_key || mapped.alertKey || String(mapped.id || 'alert');
+      mapped.category = mapped.category || 'GENERAL';
+      mapped.title_ar = mapped.title_ar || mapped.titleAr || mapped.title || 'تنبيه موارد بشرية';
+      mapped.message_ar = mapped.message_ar || mapped.messageAr || mapped.message || '';
+    }
+  } else if (tableName === 'financial_requests') {
+    if (!mapped.request_no && (mapped.request_number || mapped.requestNo)) {
+      mapped.request_no = mapped.request_number || mapped.requestNo;
+    }
+    if (!mapped.requester_name && (mapped.applicant || mapped.requesterName)) {
+      mapped.requester_name = mapped.applicant || mapped.requesterName;
+    }
+    if (mapped.reason === undefined && (mapped.description !== undefined || mapped.notes !== undefined)) {
+      mapped.reason = mapped.description ?? mapped.notes;
+    }
+    if (!mapped.request_type && (mapped.category || mapped.type)) {
+      mapped.request_type = mapped.category || mapped.type;
+    }
+  } else if (tableName === 'zatca_invoices') {
+    if (!mapped.hash && (mapped.xml_hash || mapped.invoice_hash || mapped.invoiceHash)) {
+      mapped.hash = mapped.xml_hash || mapped.invoice_hash || mapped.invoiceHash;
+    }
+    if (!mapped.uuid && (mapped.zatca_uuid || mapped.zatcaUuid)) {
+      mapped.uuid = mapped.zatca_uuid || mapped.zatcaUuid;
+    }
+    if (mapped.amount === undefined && (mapped.subtotal !== undefined || mapped.total_amount !== undefined)) {
+      mapped.amount = mapped.subtotal ?? mapped.total_amount;
+    }
+    if (mapped.tax === undefined && mapped.vat_amount !== undefined) {
+      mapped.tax = mapped.vat_amount;
+    }
   }
+
+  if (!isPartial && (!schemaCols || schemaCols.has('payload'))) {
+    mapped.payload = buildLosslessPayloadSnapshot(tableName, raw);
+  }
+
+  const unsupported = learnedUnsupportedColumns.get(tableName);
 
   const clean: Record<string, any> = {};
   for (const [k, v] of Object.entries(mapped)) {
-    if (!allowlist.has(k) || v === undefined) continue;
+    if (v === undefined) continue;
+    if (k === 'company_id' && (NO_COMPANY_ID_TABLES.has(tableName) || (schemaCols && !schemaCols.has('company_id')))) {
+      continue;
+    }
+    if (k === 'company_id' && UUID_SCOPED_TABLES.has(tableName) && !isUuidValue(String(v || '').trim())) {
+      continue;
+    }
+    if (unsupported?.has(k)) continue;
+    if (schemaCols && !schemaCols.has(k)) continue;
     if (DATE_COLUMNS.has(k)) {
       const s = typeof v === 'string' ? v.trim() : '';
       clean[k] = /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+    } else if (
+      (k === 'created_by' && (tableName === 'accounting_journal_entries' || tableName === 'kas_tenders')) ||
+      (k === 'user_id' && (tableName === 'legal_undertakings' || tableName === 'system_notifications' || tableName === 'kas_staff'))
+    ) {
+      clean[k] =
+        typeof v === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim())
+          ? v.trim()
+          : null;
     } else {
       clean[k] = v;
     }
@@ -206,15 +962,120 @@ function prepareSupabasePayload(tableName: string, raw: Record<string, any>): Re
   return clean;
 }
 
+const SERVICE_ROLE_WRITE_ONLY_TABLES = new Set(['user_biometrics', 'biometric_audit_log']);
+
+/**
+ * Resilient Supabase Upsert:
+ * Automatically strips any frontend-only top-level property rejected by PostgREST (`PGRST204`)
+ * while preserving 100% of fields inside `payload JSONB`, and resolves `(company_id, employee_code)`
+ * collisions on `employees`.
+ */
+async function executeResilientUpsert(
+  tableName: string,
+  rawRecords: Array<Record<string, any>>
+): Promise<{ error: any | null }> {
+  if (!rawRecords || rawRecords.length === 0) return { error: null };
+  if (SERVICE_ROLE_WRITE_ONLY_TABLES.has(tableName)) {
+    return { error: null };
+  }
+
+  let payloads = rawRecords.map((r) => prepareSupabasePayload(tableName, r, false));
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const { error } = await supabase.from(tableName).upsert(payloads as any);
+    if (!error) {
+      return { error: null };
+    }
+
+    const missingCol = extractMissingColumnFromError(error);
+    if (missingCol && missingCol !== 'id') {
+      recordUnsupportedColumn(tableName, missingCol);
+      payloads = payloads.map((p) => {
+        const next = { ...p };
+        delete next[missingCol];
+        return next;
+      });
+      continue;
+    }
+
+    // Handle duplicate (company_id, employee_code) when local id differed from existing cloud id
+    if (
+      tableName === 'employees' &&
+      String(error.code || '') === '23505' &&
+      payloads.length === 1 &&
+      payloads[0].employee_code
+    ) {
+      try {
+        let q = supabase
+          .from('employees')
+          .select('id')
+          .eq('employee_code', payloads[0].employee_code);
+        if (payloads[0].company_id) {
+          q = q.eq('company_id', payloads[0].company_id);
+        }
+        const { data: existing } = await q.limit(1).maybeSingle();
+        if (existing?.id && existing.id !== payloads[0].id) {
+          payloads = [{ ...payloads[0], id: existing.id }];
+          continue;
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    return { error };
+  }
+
+  return { error: { message: `Max column-adaptation retries exceeded for ${tableName}` } };
+}
+
+async function executeResilientUpdate(
+  tableName: string,
+  id: string | number,
+  patch: Record<string, any>,
+  fullMergedRecord?: Record<string, any>
+): Promise<{ error: any | null }> {
+  if (SERVICE_ROLE_WRITE_ONLY_TABLES.has(tableName)) {
+    return { error: null };
+  }
+  if (fullMergedRecord && fullMergedRecord.id !== undefined) {
+    return executeResilientUpsert(tableName, [fullMergedRecord]);
+  }
+
+  let cleanPatch = prepareSupabasePayload(tableName, patch, true);
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (Object.keys(cleanPatch).length === 0) return { error: null };
+    const { error } = await supabase.from(tableName).update(cleanPatch as any).eq('id', id);
+    if (!error) return { error: null };
+
+    const missingCol = extractMissingColumnFromError(error);
+    if (missingCol && missingCol !== 'id') {
+      recordUnsupportedColumn(tableName, missingCol);
+      const next = { ...cleanPatch };
+      delete next[missingCol];
+      cleanPatch = next;
+      continue;
+    }
+    return { error };
+  }
+  return { error: { message: `Max update retries exceeded for ${tableName}` } };
+}
+
 function syncEmployeeMirrorStore<T>(entityKey: string, data: T[]): void {
   if (entityKey === 'hr_employees') {
     saveLocalStore('employees', data);
   } else if (entityKey === 'employees') {
     saveLocalStore('hr_employees', data);
+  } else if (entityKey === 'custodies') {
+    saveLocalStore('hr_custodies', data);
+  } else if (entityKey === 'hr_custodies') {
+    saveLocalStore('custodies', data);
   }
 }
 
 const PENDING_SYNC_PREFIX = 'ALSULAIM_ERP_PENDING_V1_';
+const DELETED_IDS_PREFIX = 'ALSULAIM_ERP_DELETED_V1_';
+const CLOUD_BACKFILL_PREFIX = 'ALSULAIM_ERP_BACKFILLED_V6_';
 
 function getPendingSyncIds(tableName: string): Set<string> {
   if (typeof window === 'undefined' || !window.localStorage) return new Set();
@@ -231,6 +1092,10 @@ function getPendingSyncIds(tableName: string): Set<string> {
 function setPendingSyncIds(tableName: string, ids: Set<string>): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
+    if (ids.size === 0) {
+      window.localStorage.removeItem(PENDING_SYNC_PREFIX + tableName);
+      return;
+    }
     window.localStorage.setItem(
       PENDING_SYNC_PREFIX + tableName,
       encryptStoragePayload(JSON.stringify(Array.from(ids)))
@@ -253,34 +1118,333 @@ function clearPendingSyncId(tableName: string, id: string | number): void {
   }
 }
 
+function getDeletedRecordIds(tableName: string): Set<string> {
+  if (typeof window === 'undefined' || !window.localStorage) return new Set();
+  try {
+    const raw = decryptStoragePayload(window.localStorage.getItem(DELETED_IDS_PREFIX + tableName));
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.map((x) => String(x))) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function markDeletedRecordId(tableName: string, id: string | number): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const next = getDeletedRecordIds(tableName);
+    next.add(String(id));
+    const trimmed = Array.from(next).slice(-500);
+    window.localStorage.setItem(
+      DELETED_IDS_PREFIX + tableName,
+      encryptStoragePayload(JSON.stringify(trimmed))
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function clearDeletedRecordId(tableName: string, id: string | number): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const next = getDeletedRecordIds(tableName);
+    if (next.delete(String(id))) {
+      window.localStorage.setItem(
+        DELETED_IDS_PREFIX + tableName,
+        encryptStoragePayload(JSON.stringify(Array.from(next)))
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Merges remote Supabase rows with locally created/edited records that could not yet sync
- * (for example due to extended frontend-only fields such as custom_fields or network fallback),
- * ensuring local creations and edits are never overwritten by stale remote snapshots.
+ * (for example due to temporary offline fallback or pre-session creation),
+ * ensuring local creations and edits are never overwritten by stale remote snapshots,
+ * AND automatically backfills stranded local records to Supabase once per browser.
  */
-function mergeRemoteWithPendingLocal<T extends { id: string | number }>(
-  entityKey: string,
-  remoteRows: T[]
-): T[] {
-  const localRows = getLocalStore<T>(entityKey, []);
-  if (localRows.length === 0) return remoteRows;
-  const tableName = resolveSupabaseTableName(entityKey);
-  const pendingIds = getPendingSyncIds(tableName);
-  const localMap = new Map(localRows.map((row) => [String(row.id), row]));
-  const remoteIds = new Set(remoteRows.map((row) => String(row.id)));
+function toEpochMs(value: unknown): number {
+  if (typeof value !== 'string' || !value.trim()) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
-  const mergedRemote = remoteRows.map((remoteRow) => {
+function normalizeStoreCompanyScope(raw?: unknown): string {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return '';
+  if (s === 'ALL' || s === 'HQ' || s === 'HOLDING' || s === 'GRP') return 'ALL';
+  if (s === 'SAW' || s === 'SAWAED') return 'YAQ';
+  if (s === 'SHL' || s === 'SHELLA') return 'DAR';
+  return s;
+}
+
+function inferRecordCompanyScope(row: any, tableName?: string): string {
+  if (!row || typeof row !== 'object') return '';
+  const direct = normalizeStoreCompanyScope(
+    row.company_id ||
+      row.companyId ||
+      row.company_code ||
+      row.companyCode ||
+      row.payload?.company_id ||
+      row.payload?.companyId
+  );
+  if (direct) return direct;
+
+  const secondary = normalizeStoreCompanyScope(
+    row.office_code ||
+      row.officeCode ||
+      row.target_company_id ||
+      row.targetCompanyId ||
+      row.sponsor_company
+  );
+  if (secondary && ['SAF', 'YAQ', 'TOP', 'KAS', 'DAR', 'ALL'].includes(secondary)) {
+    return secondary;
+  }
+
+  if (tableName && tableName.toLowerCase().startsWith('kas_')) {
+    return 'KAS';
+  }
+
+  const codeCandidate = String(
+    row.id ||
+      row.contract_number ||
+      row.invoice_number ||
+      row.voucher_no ||
+      row.employee_code ||
+      row.tender_code ||
+      row.tenderCode ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+  const prefixMatch = codeCandidate.match(/^(SAF|YAQ|SAW|TOP|KAS|DAR|SHL)[-_]/);
+  if (prefixMatch?.[1]) {
+    return normalizeStoreCompanyScope(prefixMatch[1]);
+  }
+  return '';
+}
+
+export function recordMatchesCompanyScope(
+  row: any,
+  activeCompany?: string,
+  tableName?: string
+): boolean {
+  const activeNorm = normalizeStoreCompanyScope(activeCompany);
+  if (!activeNorm || activeNorm === 'ALL') return true;
+
+  const recComp = inferRecordCompanyScope(row, tableName);
+
+  // Standalone Commercial Company ('KAS') strict two-way isolation:
+  // 1. KAS records NEVER leak into non-KAS company views.
+  if (recComp === 'KAS') {
+    return activeNorm === 'KAS';
+  }
+  // 2. Non-KAS, 'ALL', and unscoped records NEVER leak into standalone 'KAS'.
+  if (activeNorm === 'KAS') {
+    return false;
+  }
+
+  // Unscoped legacy records without any company_id or foreign subsidiary indicator default to 'SAF' only,
+  // preventing unscoped records from polluting specific subsidiary filters (YAQ / TOP / DAR).
+  if (!recComp) {
+    return activeNorm === 'SAF' || tableName === 'test_entities';
+  }
+  return recComp === activeNorm || recComp === 'ALL';
+}
+
+function filterRemoteRowsForActiveCompany<T>(
+  tableName: string,
+  rows: T[],
+  activeCompany?: string
+): T[] {
+  const activeNorm = normalizeStoreCompanyScope(activeCompany);
+  if (!activeNorm || activeNorm === 'ALL' || NO_COMPANY_ID_TABLES.has(tableName)) {
+    return rows;
+  }
+  const activeIsUuid = isUuidValue(String(activeCompany || ''));
+  const isUuidScoped = UUID_SCOPED_TABLES.has(tableName);
+  return rows.filter((row: any) => {
+    const recComp = String(row?.company_id || row?.companyId || '').trim();
+    if (recComp && isUuidScoped && !activeIsUuid && isUuidValue(recComp)) {
+      return activeNorm === 'KAS' || !tableName.toLowerCase().startsWith('kas_');
+    }
+    return recordMatchesCompanyScope(row, activeCompany, tableName);
+  });
+}
+
+export function mergeRemoteWithPendingLocal<T extends { id: string | number }>(
+  entityKey: string,
+  remoteRows: T[],
+  activeCompany?: string
+): T[] {
+  const tableName = resolveSupabaseTableName(entityKey);
+  const scopedRemoteRows = filterRemoteRowsForActiveCompany(tableName, remoteRows, activeCompany);
+  const isServiceRoleWriteOnly = SERVICE_ROLE_WRITE_ONLY_TABLES.has(tableName);
+  if (isServiceRoleWriteOnly) {
+    setPendingSyncIds(tableName, new Set());
+  }
+  const deletedIds = getDeletedRecordIds(tableName);
+  const allLocalRows = getLocalStore<T>(entityKey, []);
+  const localRows = allLocalRows.filter((row) => recordMatchesCompanyScope(row, activeCompany, tableName));
+  if (localRows.length === 0) return scopedRemoteRows;
+
+  const pendingIds = isServiceRoleWriteOnly ? new Set<string>() : getPendingSyncIds(tableName);
+  const remoteIds = new Set(scopedRemoteRows.map((row) => String(row.id)));
+  const hasAuthJwt = hasActiveSupabaseAuthSession();
+
+  // One-time automatic backfill of stranded pre-existing local records created before cloud sync
+  const backfillStampKey = CLOUD_BACKFILL_PREFIX + entityKey;
+  const newlyDiscoveredStranded: T[] = [];
+  if (
+    !isServiceRoleWriteOnly &&
+    typeof window !== 'undefined' &&
+    window.localStorage &&
+    import.meta.env?.MODE !== 'test' &&
+    window.localStorage.getItem(backfillStampKey) !== 'done'
+  ) {
+    for (const localRow of localRows) {
+      const idStr = String(localRow?.id ?? '');
+      if (!idStr || remoteIds.has(idStr) || deletedIds.has(idStr)) continue;
+      markPendingSyncId(tableName, idStr);
+      pendingIds.add(idStr);
+      newlyDiscoveredStranded.push(localRow);
+    }
+    if (newlyDiscoveredStranded.length === 0 && (hasAuthJwt || scopedRemoteRows.length > 0)) {
+      try {
+        window.localStorage.setItem(backfillStampKey, 'done');
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // If Supabase returned 0 rows (e.g. RLS hid rows for anon/pre-JWT session or table not yet populated),
+  // NEVER discard non-deleted local records — preserve them and queue for cloud backfill (except service_role-only tables).
+  if (scopedRemoteRows.length === 0) {
+    const preservedLocal = localRows.filter((localRow) => {
+      const idStr = String(localRow?.id ?? '');
+      if (!idStr || deletedIds.has(idStr)) return false;
+      if (!isServiceRoleWriteOnly && !pendingIds.has(idStr)) {
+        markPendingSyncId(tableName, idStr);
+        pendingIds.add(idStr);
+        newlyDiscoveredStranded.push(localRow);
+      }
+      return true;
+    });
+    if (
+      !isServiceRoleWriteOnly &&
+      newlyDiscoveredStranded.length > 0 &&
+      !isDummySupabase &&
+      !isSupabaseCircuitOpen() &&
+      canSyncEntityWithCloud(entityKey, tableName, 'write') &&
+      !isRemoteTableTemporarilyUnavailable(tableName)
+    ) {
+      void executeResilientUpsert(
+        tableName,
+        newlyDiscoveredStranded as unknown as Array<Record<string, any>>
+      ).then(({ error }) => {
+        if (!error) {
+          for (const r of newlyDiscoveredStranded) {
+            clearPendingSyncId(tableName, r.id);
+          }
+          invalidateRemoteTableCache(entityKey);
+        }
+      });
+    }
+    return preservedLocal;
+  }
+
+  if (
+    !isServiceRoleWriteOnly &&
+    newlyDiscoveredStranded.length > 0 &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    canSyncEntityWithCloud(entityKey, tableName, 'write') &&
+    !isRemoteTableTemporarilyUnavailable(tableName)
+  ) {
+    void executeResilientUpsert(
+      tableName,
+      newlyDiscoveredStranded as unknown as Array<Record<string, any>>
+    ).then(({ error }) => {
+      if (!error) {
+        for (const r of newlyDiscoveredStranded) {
+          clearPendingSyncId(tableName, r.id);
+        }
+        try {
+          window.localStorage.setItem(backfillStampKey, 'done');
+        } catch {
+          // ignore
+        }
+        invalidateRemoteTableCache(entityKey);
+      }
+    });
+  }
+
+  const localMap = new Map(localRows.map((row) => [String(row.id), row]));
+
+  const countScheduleCandidates = (row: any): number => {
+    if (!row || typeof row !== 'object') return 0;
+    const direct = Array.isArray(row.candidates) ? row.candidates.length : 0;
+    const fromStages = Array.isArray(row.stages)
+      ? row.stages.reduce(
+          (acc: number, st: any) => acc + (Array.isArray(st?.candidates) ? st.candidates.length : 0),
+          0
+        )
+      : 0;
+    return Math.max(direct, fromStages);
+  };
+
+  const mergedRemote = scopedRemoteRows.map((remoteRow) => {
     const idStr = String(remoteRow.id);
     const localRow = localMap.get(idStr);
     if (!localRow) return remoteRow;
-    return pendingIds.has(idStr)
-      ? ({ ...remoteRow, ...localRow } as T)
-      : ({ ...localRow, ...remoteRow } as T);
+    if (pendingIds.has(idStr)) {
+      return { ...remoteRow, ...localRow } as T;
+    }
+    const localEpoch = toEpochMs((localRow as any)?.updated_at || (localRow as any)?.updatedAt);
+    const remoteEpoch = toEpochMs((remoteRow as any)?.updated_at || (remoteRow as any)?.updatedAt);
+
+    if (tableName === 'hr_interview_schedules') {
+      const localCount = countScheduleCandidates(localRow);
+      const remoteCount = countScheduleCandidates(remoteRow);
+      if (
+        (localCount > remoteCount && (remoteCount === 0 || localEpoch >= remoteEpoch)) ||
+        (localEpoch > 0 && localEpoch > remoteEpoch && localCount >= remoteCount)
+      ) {
+        markPendingSyncId(tableName, idStr);
+        return { ...remoteRow, ...localRow } as T;
+      }
+    } else if (tableName === 'hr_interview_archive_bank' || tableName === 'executive_interview_archive_bank') {
+      const localBankCount = Array.isArray((localRow as any)?.bankedCandidates)
+        ? (localRow as any).bankedCandidates.length
+        : 0;
+      const remoteBankCount = Array.isArray((remoteRow as any)?.bankedCandidates)
+        ? (remoteRow as any).bankedCandidates.length
+        : 0;
+      if (
+        (localBankCount > remoteBankCount && (remoteBankCount === 0 || localEpoch >= remoteEpoch)) ||
+        (localEpoch > 0 && localEpoch > remoteEpoch && localBankCount >= remoteBankCount)
+      ) {
+        markPendingSyncId(tableName, idStr);
+        return { ...remoteRow, ...localRow } as T;
+      }
+    } else if (!isServiceRoleWriteOnly && localEpoch > 0 && remoteEpoch > 0 && localEpoch > remoteEpoch) {
+      markPendingSyncId(tableName, idStr);
+      return { ...remoteRow, ...localRow } as T;
+    }
+
+    return { ...localRow, ...remoteRow } as T;
   });
 
-  const localOnlyPending = localRows.filter(
-    (localRow) => pendingIds.has(String(localRow.id)) && !remoteIds.has(String(localRow.id))
-  );
+  const localOnlyPending = localRows.filter((localRow) => {
+    const idStr = String(localRow.id);
+    if (remoteIds.has(idStr) || deletedIds.has(idStr)) return false;
+    // Keep explicitly pending records OR any non-deleted local records while JWT session is not active yet
+    return pendingIds.has(idStr) || !hasAuthJwt;
+  });
 
   return [...localOnlyPending, ...mergedRemote];
 }
@@ -325,31 +1489,14 @@ function runOneTimeZeroDemoMigration(): void {
     if ((import.meta as any)?.env?.MODE === 'test') return;
     if (window.localStorage.getItem(ZERO_DEMO_MIGRATION_KEY) === 'done') return;
 
-    for (const table of DEMO_TABLES_TO_PURGE) {
-      window.localStorage.removeItem(STORAGE_PREFIX + table);
-      window.localStorage.removeItem(PENDING_SYNC_PREFIX + resolveSupabaseTableName(table));
-    }
-
-    // Clear legacy shelter demo store keys
+    // Never wipe user-created or pending-sync records in operational tables (`cvs`, `ats_candidates`,
+    // `agency_candidates`, `hr_corporate_candidates`, `contracts`, etc.). Only clean up legacy synthetic
+    // demo-only keys that have no real user records.
     const legacyShelterKeys = [
-      'erp_shelter_workers_v1',
-      'erp_shelter_first_sponsors_v1',
-      'erp_shelter_accommodation_cases_v1',
-      'erp_shelter_transfer_cases_v1',
-      'erp_shelter_client_followups_v1',
-      'erp_shelter_worker_timeline_v1',
       'ALSULAIM_ALL_28_EMP_OPS_SEEDED_V2',
     ];
     for (const k of legacyShelterKeys) {
       window.localStorage.removeItem(k);
-    }
-
-    // Clear legacy synthetic COA / IFRS Trial Balance sample balances across LocalStorage + IndexedDB
-    erpIndexedStorage.removeSync('ALSULAIM_ERP_DB_V1_company_journal_entries');
-    for (const comp of ['SAF', 'YAQ', 'TOP', 'DAR', 'KAS', 'ALL', 'HOLDING']) {
-      erpIndexedStorage.removeSync(`ALSULAIM_COA_V7_${comp}`);
-      erpIndexedStorage.removeSync(`ALSULAIM_IFRS_TB_V3_${comp}`);
-      erpIndexedStorage.removeSync(`ALSULAIM_IFRS_SETTINGS_V3_${comp}`);
     }
 
     window.localStorage.setItem(ZERO_DEMO_MIGRATION_KEY, 'done');
@@ -363,6 +1510,13 @@ runOneTimeZeroDemoMigration();
 export const realErpDataStore = {
   getDataMode,
   setDataMode,
+  invalidateTableCache(entityKey?: string): void {
+    if (!entityKey) {
+      recentRemoteReads.clear();
+      return;
+    }
+    invalidateRemoteTableCache(entityKey);
+  },
 
   /**
    * Purge all demo / mock records from local storage across operational tables
@@ -377,12 +1531,13 @@ export const realErpDataStore = {
     DEMO_TABLES_TO_PURGE.forEach(table => {
       try {
         localStorage.removeItem(STORAGE_PREFIX + table);
-        localStorage.setItem(STORAGE_PREFIX + table, JSON.stringify([]));
+        saveLocalStore(table, []);
         localStorage.removeItem(PENDING_SYNC_PREFIX + resolveSupabaseTableName(table));
       } catch (e) {
         // ignore
       }
     });
+    recentRemoteReads.clear();
     setDataMode('production_real');
     window.dispatchEvent(new CustomEvent('erp-data-purged'));
   },
@@ -394,21 +1549,214 @@ export const realErpDataStore = {
     entityKey: string,
     records: T[]
   ): Promise<T[]> {
+    invalidateRemoteTableCache(entityKey);
     const current = getLocalStore<T>(entityKey, []);
     const merged = [...records, ...current.filter(c => !records.some(r => r.id === c.id))];
     saveLocalStore(entityKey, merged);
+    syncEmployeeMirrorStore(entityKey, merged);
 
-    if (!isDummySupabase) {
-      try {
-        await supabase.from(resolveSupabaseTableName(entityKey)).upsert(records as any);
-      } catch (e) {
-        console.warn(`Supabase upsert for ${entityKey}:`, e);
+    const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
+    const supabaseTable = resolveSupabaseTableName(entityKey);
+
+    if (
+      !isDummySupabase &&
+      !isTestOrDemo &&
+      records.length > 0 &&
+      !SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable)
+    ) {
+      if (
+        canSyncEntityWithCloud(entityKey, supabaseTable) &&
+        !isRemoteTableTemporarilyUnavailable(supabaseTable)
+      ) {
+        try {
+          const { error } = await executeResilientUpsert(
+            supabaseTable,
+            records as unknown as Array<Record<string, any>>
+          );
+          if (error) {
+            if (isMissingTableError(error)) markRemoteTableMissing(supabaseTable);
+            records.forEach((r) => markPendingSyncId(supabaseTable, r.id));
+          } else {
+            records.forEach((r) => clearPendingSyncId(supabaseTable, r.id));
+          }
+        } catch (e) {
+          records.forEach((r) => markPendingSyncId(supabaseTable, r.id));
+          console.warn(`Supabase upsert for ${entityKey}:`, e);
+        }
+      } else {
+        records.forEach((r) => markPendingSyncId(supabaseTable, r.id));
       }
     }
 
     // Trigger double entry for each imported record where relevant
     records.forEach(r => this.triggerAccountingIntegration(entityKey, r));
     return merged;
+  },
+
+  /**
+   * Flush all pending / offline-queued local records to Supabase across all tables.
+   */
+  async flushPendingSyncQueue(): Promise<number> {
+    if (
+      typeof window === 'undefined' ||
+      !window.localStorage ||
+      isDummySupabase ||
+      isSupabaseCircuitOpen() ||
+      import.meta.env.MODE === 'test' ||
+      getDataMode() === 'demo_preview'
+    ) {
+      return 0;
+    }
+
+    let syncedCount = 0;
+
+    // 1. Discover & backfill any pre-existing local stores created before Supabase JWT activation
+    const unbackfilledSet = new Set<string>();
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(STORAGE_PREFIX)) {
+        const ek = k.slice(STORAGE_PREFIX.length);
+        if (window.localStorage.getItem(CLOUD_BACKFILL_PREFIX + ek) !== 'done') {
+          unbackfilledSet.add(ek);
+        }
+      }
+    }
+    for (const ek of inMemoryStoreCache.keys()) {
+      if (window.localStorage.getItem(CLOUD_BACKFILL_PREFIX + ek) !== 'done') {
+        unbackfilledSet.add(ek);
+      }
+    }
+    const unbackfilledEntityKeys = Array.from(unbackfilledSet);
+
+    for (const ek of unbackfilledEntityKeys) {
+      const tableName = resolveSupabaseTableName(ek);
+      if (
+        SERVICE_ROLE_WRITE_ONLY_TABLES.has(tableName) ||
+        (!SUPABASE_TABLE_COLUMNS[tableName] && !SUPABASE_HR_COLUMN_ALLOWLISTS[tableName])
+      ) {
+        try {
+          window.localStorage.setItem(CLOUD_BACKFILL_PREFIX + ek, 'done');
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      if (!canSyncEntityWithCloud(ek, tableName, 'write')) {
+        continue;
+      }
+      const deletedIds = getDeletedRecordIds(tableName);
+      const localRows = getLocalStore<any>(ek, []);
+      const validRows = localRows.filter(
+        (r) => r && r.id !== undefined && r.id !== null && String(r.id).trim() !== '' && !deletedIds.has(String(r.id))
+      );
+      if (validRows.length === 0) {
+        try {
+          window.localStorage.setItem(CLOUD_BACKFILL_PREFIX + ek, 'done');
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      try {
+        const { error } = await executeResilientUpsert(tableName, validRows);
+        if (!error) {
+          for (const r of validRows) {
+            clearPendingSyncId(tableName, r.id);
+          }
+          try {
+            window.localStorage.setItem(CLOUD_BACKFILL_PREFIX + ek, 'done');
+          } catch {
+            // ignore
+          }
+          invalidateRemoteTableCache(ek);
+          syncedCount += validRows.length;
+        } else {
+          const errStatus = Number((error as any)?.status || (error as any)?.statusCode || 0);
+          const errCode = String((error as any)?.code || '');
+          // Stop infinite boot retry loops on non-transient schema/tenant-RLS rejections
+          if (
+            errStatus === 400 ||
+            errStatus === 403 ||
+            errStatus === 404 ||
+            errStatus === 409 ||
+            errCode === '42501' ||
+            errCode === '22P02' ||
+            errCode === '23503'
+          ) {
+            try {
+              window.localStorage.setItem(CLOUD_BACKFILL_PREFIX + ek, 'done');
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } catch {
+        // retry on next flush
+      }
+    }
+
+    // 2. Flush explicitly queued pending record IDs
+    const pendingKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(PENDING_SYNC_PREFIX)) {
+        pendingKeys.push(k.slice(PENDING_SYNC_PREFIX.length));
+      }
+    }
+
+    for (const tableName of pendingKeys) {
+      if (SERVICE_ROLE_WRITE_ONLY_TABLES.has(tableName)) {
+        setPendingSyncIds(tableName, new Set());
+        continue;
+      }
+      if (!canSyncEntityWithCloud(tableName, tableName, 'write')) {
+        continue;
+      }
+      const pendingIds = getPendingSyncIds(tableName);
+      if (pendingIds.size === 0) continue;
+
+      const candidateKeys =
+        tableName === 'employees'
+          ? ['hr_employees', 'employees']
+          : tableName === 'hr_custodies'
+            ? ['hr_custodies', 'custodies']
+            : [tableName];
+      const recordsMap = new Map<string, Record<string, any>>();
+      for (const ek of candidateKeys) {
+        const localRows = getLocalStore<any>(ek, []);
+        for (const r of localRows) {
+          const rid = String(r?.id ?? '');
+          if (rid && pendingIds.has(rid)) {
+            recordsMap.set(rid, { ...(recordsMap.get(rid) || {}), ...r });
+          }
+        }
+      }
+
+      const toPush = Array.from(recordsMap.values());
+      if (toPush.length === 0) {
+        setPendingSyncIds(tableName, new Set());
+        continue;
+      }
+
+      try {
+        const { error } = await executeResilientUpsert(tableName, toPush);
+        if (!error) {
+          for (const r of toPush) {
+            clearPendingSyncId(tableName, r.id);
+          }
+          invalidateRemoteTableCache(tableName);
+          syncedCount += toPush.length;
+        }
+      } catch {
+        // retain pending IDs for next retry
+      }
+    }
+
+    if (syncedCount > 0 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('erp-cloud-synced', { detail: { syncedCount } }));
+      window.dispatchEvent(new Event('erp-data-updated'));
+    }
+    return syncedCount;
   },
 
   /**
@@ -447,35 +1795,48 @@ export const realErpDataStore = {
     const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
     const supabaseTable = resolveSupabaseTableName(entityKey);
 
-    if (!isDummySupabase && !isSupabaseCircuitOpen() && !isTestOrDemo && entityKey !== 'employee_executed_ops') {
+    // Hydrate from IndexedDB first if LocalStorage/memory cache is empty (e.g. large candidate batches >5MB)
+    if (!isTestOrDemo && erpIndexedStorage.isIndexedDbSupported()) {
+      const currentLocal = getLocalStore<T>(entityKey, []);
+      if (currentLocal.length === 0) {
+        const idbRows = await erpIndexedStorage.getIdbOnlyAsync<T[]>(STORAGE_PREFIX + entityKey);
+        if (Array.isArray(idbRows) && idbRows.length > 0) {
+          saveLocalStore(entityKey, idbRows);
+        }
+      }
+    }
+
+    if (
+      !isDummySupabase &&
+      !isSupabaseCircuitOpen() &&
+      !isTestOrDemo &&
+      canSyncEntityWithCloud(entityKey, supabaseTable) &&
+      !isRemoteTableTemporarilyUnavailable(supabaseTable)
+    ) {
       const cacheKey = `${supabaseTable}:${activeCompany || 'all'}`;
       const cached = recentRemoteReads.get(cacheKey);
-      if (cached && Date.now() - cached.ts < REMOTE_READ_CACHE_TTL_MS) {
-        if (Array.isArray(cached.rows) && cached.rows.length > 0) {
-          return mergeRemoteWithPendingLocal(entityKey, cached.rows as T[]);
+      if (cached && Date.now() - cached.ts < REMOTE_READ_CACHE_TTL_MS && Array.isArray(cached.rows)) {
+        const mergedCached = mergeRemoteWithPendingLocal(
+          entityKey,
+          normalizeRemoteRows(supabaseTable, cached.rows) as T[],
+          activeCompany
+        );
+        if (mergedCached.length > 0 || initialSeed.length === 0) {
+          return mergedCached;
         }
       } else {
         try {
+          const writeEpochBeforeRead = localWriteEpochs.get(entityKey) || 0;
           let pending = inFlightRemoteReads.get(cacheKey);
           if (!pending) {
-            const uuidScopedTables = new Set([
-              'iam_roles',
-              'iam_delegations',
-              'iam_departments',
-              'iam_access_reviews',
-              'iam_audit_logs',
-              'iam_branches',
-              'iam_access_requests',
-              'kas_boq_items',
-              'kas_tenders',
-            ]);
-            const isUuid = (val: string) =>
-              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-
             pending = (async () => {
               let query = supabase.from(supabaseTable).select('*').order('created_at', { ascending: false });
-              if (activeCompany && activeCompany !== 'all') {
-                if (!uuidScopedTables.has(supabaseTable) || isUuid(activeCompany)) {
+              if (
+                activeCompany &&
+                activeCompany !== 'all' &&
+                !NO_COMPANY_ID_TABLES.has(supabaseTable)
+              ) {
+                if (!UUID_SCOPED_TABLES.has(supabaseTable) || isUuidValue(activeCompany)) {
                   query = query.eq('company_id', activeCompany);
                 }
               }
@@ -484,8 +1845,11 @@ export const realErpDataStore = {
                 recentRemoteReads.set(cacheKey, { ts: Date.now(), rows: data });
                 return data;
               }
-              // Briefly cache failure/empty result for 3s to prevent storm loops on 429/404 tables
-              recentRemoteReads.set(cacheKey, { ts: Date.now() - 2_000, rows: null });
+              if (isMissingTableError(error)) {
+                markRemoteTableMissing(supabaseTable);
+              }
+              // Cache failure result for full TTL (5s) to prevent burst retry loops
+              recentRemoteReads.set(cacheKey, { ts: Date.now(), rows: null });
               return null;
             })().finally(() => {
               inFlightRemoteReads.delete(cacheKey);
@@ -494,11 +1858,34 @@ export const realErpDataStore = {
           }
 
           const remoteData = await pending;
-          if (Array.isArray(remoteData) && remoteData.length > 0) {
-            const merged = mergeRemoteWithPendingLocal(entityKey, remoteData as unknown as T[]);
-            saveLocalStore(entityKey, merged);
-            syncEmployeeMirrorStore(entityKey, merged);
-            return merged;
+          if (Array.isArray(remoteData)) {
+            const normalized = normalizeRemoteRows(supabaseTable, remoteData);
+            const merged = mergeRemoteWithPendingLocal(
+              entityKey,
+              normalized as unknown as T[],
+              activeCompany
+            );
+            if (merged.length > 0 || initialSeed.length === 0) {
+              // Skip overwriting local store if a concurrent local mutation completed while reading remotely
+              if ((localWriteEpochs.get(entityKey) || 0) === writeEpochBeforeRead) {
+                if (activeCompany && activeCompany !== 'all') {
+                  const fullLocal = getLocalStore<T>(entityKey, []);
+                  const mergedIds = new Set(merged.map((m) => String(m.id)));
+                  const otherCompanies = fullLocal.filter((item: any) => {
+                    if (mergedIds.has(String(item?.id))) return false;
+                    const recComp = item?.company_id || item?.companyId;
+                    return recComp && recComp !== activeCompany && recComp !== 'all';
+                  });
+                  const combinedAll = [...merged, ...otherCompanies];
+                  saveLocalStore(entityKey, combinedAll);
+                  syncEmployeeMirrorStore(entityKey, combinedAll);
+                } else {
+                  saveLocalStore(entityKey, merged);
+                  syncEmployeeMirrorStore(entityKey, merged);
+                }
+              }
+              return merged;
+            }
           }
         } catch (e) {
           console.warn(`Supabase connection notice for ${entityKey}:`, e);
@@ -514,15 +1901,21 @@ export const realErpDataStore = {
         localData = mirrorData;
         saveLocalStore(entityKey, mirrorData);
       }
+    } else if (localData.length === 0 && (entityKey === 'hr_custodies' || entityKey === 'custodies')) {
+      const mirrorKey = entityKey === 'hr_custodies' ? 'custodies' : 'hr_custodies';
+      const mirrorData = getLocalStore<T>(mirrorKey, []);
+      if (mirrorData.length > 0) {
+        localData = mirrorData;
+        saveLocalStore(entityKey, mirrorData);
+      }
     }
     if (localData.length === 0) {
       localData = getLocalStore<T>(entityKey, initialSeed);
     }
-    if (activeCompany && activeCompany !== 'all') {
-      return localData.filter((item: any) => {
-        const recCompany = item.company_id || item.companyId;
-        return !recCompany || recCompany === activeCompany || recCompany === 'all';
-      });
+    if (activeCompany && normalizeStoreCompanyScope(activeCompany) !== 'ALL') {
+      return localData.filter((item: any) =>
+        recordMatchesCompanyScope(item, activeCompany, supabaseTable)
+      );
     }
     return localData;
   },
@@ -548,6 +1941,9 @@ export const realErpDataStore = {
             company_id: activeCompany === 'all' ? 'SAF' : activeCompany,
           } as T);
 
+    const supabaseTable = resolveSupabaseTableName(entityKey);
+    clearDeletedRecordId(supabaseTable, scopedRecord.id);
+
     // 1. Local Storage Persistence
     invalidateRemoteTableCache(entityKey);
     const current = getLocalStore<T>(entityKey, initialSeed);
@@ -555,29 +1951,42 @@ export const realErpDataStore = {
     saveLocalStore(entityKey, updated);
     syncEmployeeMirrorStore(entityKey, updated);
 
-    // 2. Supabase Sync (if active)
-    const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
-    const supabaseTable = resolveSupabaseTableName(entityKey);
-    if (!isDummySupabase && !isTestOrDemo) {
-      try {
-        const cleanPayload = prepareSupabasePayload(
-          supabaseTable,
-          scopedRecord as unknown as Record<string, any>
-        );
-        const { error } = await supabase.from(supabaseTable).upsert([cleanPayload]);
-        if (error) {
-          markPendingSyncId(supabaseTable, scopedRecord.id);
-        } else {
-          clearPendingSyncId(supabaseTable, scopedRecord.id);
-        }
-      } catch (e) {
-        markPendingSyncId(supabaseTable, scopedRecord.id);
-        console.warn(`Could not sync new record for ${entityKey} to Supabase`, e);
-      }
+    // 1. Trigger Automated Double-Entry Accounting Entry where relevant BEFORE cloud upsert
+    // so locked-period errors roll back cleanly without leaving orphaned cloud/derived records.
+    const accountingRes = this.triggerAccountingIntegration(entityKey, scopedRecord);
+    if (!accountingRes.ok && accountingRes.error) {
+      saveLocalStore(entityKey, current);
+      syncEmployeeMirrorStore(entityKey, current);
+      throw new Error(accountingRes.error);
     }
 
-    // 3. Trigger Automated Double-Entry Accounting Entry where relevant
-    this.triggerAccountingIntegration(entityKey, scopedRecord);
+    // 2. Supabase Sync (if active)
+    const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
+    if (!isDummySupabase && !isTestOrDemo && !SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable)) {
+      if (
+        canSyncEntityWithCloud(entityKey, supabaseTable, 'insert') &&
+        !isRemoteTableTemporarilyUnavailable(supabaseTable)
+      ) {
+        try {
+          const { error } = await executeResilientUpsert(supabaseTable, [
+            scopedRecord as unknown as Record<string, any>,
+          ]);
+          if (error) {
+            if (isMissingTableError(error)) {
+              markRemoteTableMissing(supabaseTable);
+            }
+            markPendingSyncId(supabaseTable, scopedRecord.id);
+          } else {
+            clearPendingSyncId(supabaseTable, scopedRecord.id);
+          }
+        } catch (e) {
+          markPendingSyncId(supabaseTable, scopedRecord.id);
+          console.warn(`Could not sync new record for ${entityKey} to Supabase`, e);
+        }
+      } else {
+        markPendingSyncId(supabaseTable, scopedRecord.id);
+      }
+    }
 
     return updated;
   },
@@ -611,31 +2020,54 @@ export const realErpDataStore = {
   /**
    * Update an existing record permanently
    */
-  async updateRecord<T extends { id: string | number }>(
+  async updateRecord<T extends { id: string | number } = ({ id: string | number } & Record<string, any>)>(
     entityKey: string,
     id: string | number,
-    patch: Partial<T>,
+    patch: Partial<NoInfer<T>>,
     initialSeed: T[] = []
   ): Promise<T[]> {
     invalidateRemoteTableCache(entityKey);
     const current = getLocalStore<T>(entityKey, initialSeed);
-    const updated = current.map((item) => (item.id === id ? { ...item, ...patch } : item));
+    let fullMergedRecord: Record<string, any> | undefined;
+    const updated = current.map((item) => {
+      if (String(item.id) === String(id)) {
+        const mergedItem = { ...item, ...patch };
+        fullMergedRecord = mergedItem as unknown as Record<string, any>;
+        return mergedItem;
+      }
+      return item;
+    });
     saveLocalStore(entityKey, updated);
     syncEmployeeMirrorStore(entityKey, updated);
 
+    const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
     const supabaseTable = resolveSupabaseTableName(entityKey);
-    if (!isDummySupabase) {
-      try {
-        const cleanPatch = prepareSupabasePayload(supabaseTable, patch as Record<string, any>);
-        const { error } = await supabase.from(supabaseTable).update(cleanPatch as any).eq('id', id);
-        if (error) {
+    if (!isDummySupabase && !isTestOrDemo && !SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable)) {
+      if (
+        canSyncEntityWithCloud(entityKey, supabaseTable, 'write') &&
+        !isRemoteTableTemporarilyUnavailable(supabaseTable)
+      ) {
+        try {
+          const { error } = await executeResilientUpdate(
+            supabaseTable,
+            id,
+            patch as Record<string, any>,
+            fullMergedRecord
+          );
+          if (error) {
+            if (isMissingTableError(error)) {
+              markRemoteTableMissing(supabaseTable);
+            }
+            markPendingSyncId(supabaseTable, id);
+          } else {
+            clearPendingSyncId(supabaseTable, id);
+          }
+        } catch (e) {
           markPendingSyncId(supabaseTable, id);
-        } else {
-          clearPendingSyncId(supabaseTable, id);
+          console.warn(`Could not sync update for ${entityKey} to Supabase`, e);
         }
-      } catch (e) {
+      } else {
         markPendingSyncId(supabaseTable, id);
-        console.warn(`Could not sync update for ${entityKey} to Supabase`, e);
       }
     }
 
@@ -652,15 +2084,26 @@ export const realErpDataStore = {
   ): Promise<T[]> {
     invalidateRemoteTableCache(entityKey);
     const current = getLocalStore<T>(entityKey, initialSeed);
-    const updated = current.filter((item) => item.id !== id);
+    const updated = current.filter((item) => String(item.id) !== String(id));
     saveLocalStore(entityKey, updated);
     syncEmployeeMirrorStore(entityKey, updated);
 
+    const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
     const supabaseTable = resolveSupabaseTableName(entityKey);
     clearPendingSyncId(supabaseTable, id);
-    if (!isDummySupabase) {
+    markDeletedRecordId(supabaseTable, id);
+    if (
+      !isDummySupabase &&
+      !isTestOrDemo &&
+      !SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable) &&
+      canSyncEntityWithCloud(entityKey, supabaseTable, 'write') &&
+      !isRemoteTableTemporarilyUnavailable(supabaseTable)
+    ) {
       try {
-        await supabase.from(supabaseTable).delete().eq('id', id);
+        const { error } = await supabase.from(supabaseTable).delete().eq('id', id);
+        if (error && isMissingTableError(error)) {
+          markRemoteTableMissing(supabaseTable);
+        }
       } catch (e) {
         console.warn(`Could not sync delete for ${entityKey} to Supabase`, e);
       }
@@ -670,21 +2113,113 @@ export const realErpDataStore = {
   },
 
   /**
-   * Save or overwrite a list of records permanently
+   * Save or overwrite a list of records permanently and sync with Supabase
    */
   async saveRecords<T extends { id: string | number }>(
     entityKey: string,
     data: T[]
   ): Promise<T[]> {
+    const activeCompany =
+      (typeof window !== 'undefined'
+        ? decryptStoragePayload(localStorage.getItem('alsulaim_active_company'))
+        : null) || 'SAF';
+    const supabaseTable = resolveSupabaseTableName(entityKey);
+    const scopedData: T[] = (Array.isArray(data) ? data : []).map((rec) => {
+      const recAny = rec as Record<string, any>;
+      if (
+        recAny.company_id ||
+        recAny.companyId ||
+        entityKey === 'test_entities' ||
+        UUID_SCOPED_TABLES.has(supabaseTable) ||
+        NO_COMPANY_ID_TABLES.has(supabaseTable)
+      ) {
+        return rec;
+      }
+      return {
+        ...rec,
+        company_id: activeCompany === 'all' ? 'SAF' : activeCompany,
+      } as T;
+    });
+
     invalidateRemoteTableCache(entityKey);
-    saveLocalStore(entityKey, data);
-    return data;
+    saveLocalStore(entityKey, scopedData);
+    syncEmployeeMirrorStore(entityKey, scopedData);
+
+    const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
+    if (
+      !isDummySupabase &&
+      !isTestOrDemo &&
+      scopedData.length > 0 &&
+      !SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable)
+    ) {
+      if (
+        canSyncEntityWithCloud(entityKey, supabaseTable, 'write') &&
+        !isRemoteTableTemporarilyUnavailable(supabaseTable)
+      ) {
+        try {
+          const { error } = await executeResilientUpsert(
+            supabaseTable,
+            scopedData as unknown as Array<Record<string, any>>
+          );
+          if (error) {
+            if (isMissingTableError(error)) markRemoteTableMissing(supabaseTable);
+            scopedData.forEach((r) => markPendingSyncId(supabaseTable, r.id));
+          } else {
+            scopedData.forEach((r) => clearPendingSyncId(supabaseTable, r.id));
+          }
+        } catch (e) {
+          scopedData.forEach((r) => markPendingSyncId(supabaseTable, r.id));
+          console.warn(`Could not sync saveRecords for ${entityKey} to Supabase`, e);
+        }
+      } else {
+        scopedData.forEach((r) => markPendingSyncId(supabaseTable, r.id));
+      }
+    }
+
+    return scopedData;
   },
 
   /**
-   * Trigger double-entry accounting posting & cross-module synchronization automatically
+   * Trigger double-entry accounting posting & cross-module synchronization automatically.
+   * Surfaces journalEngine validation/fiscal-period lock errors instead of silently creating orphaned records.
    */
-  triggerAccountingIntegration(entityKey: string, record: any) {
+  triggerAccountingIntegration(
+    entityKey: string,
+    record: any
+  ): { ok: boolean; error: string | null; entry: any | null } {
+    const surfaceAccountingError = (companyCode: string, errorMsg: string) => {
+      try {
+        const auditLog = getLocalStore<any>('activity_log', []);
+        const errAudit = {
+          id: nextStoreId('act-err'),
+          user_name: 'نظام الرقابة المحاسبية الآلي',
+          action: `رفض ترحيل قيد محاسبي (${entityKey})`,
+          entity_name: entityKey,
+          entity_id: String(record?.id || record?.contract_number || record?.invoice_number || ''),
+          company_id: companyCode,
+          details: errorMsg,
+          timestamp: new Date().toISOString(),
+        };
+        saveLocalStore('activity_log', [errAudit, ...auditLog]);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('alsulaim_erp_accounting_error', {
+              detail: {
+                entityKey,
+                recordId: record?.id,
+                companyId: companyCode,
+                error: errorMsg,
+              },
+            })
+          );
+        }
+      } catch {
+        // non-blocking telemetry
+      }
+      console.warn(`[AccountingIntegration] Blocked/Failed for ${entityKey}:`, errorMsg);
+      return { ok: false, error: errorMsg, entry: null };
+    };
+
     try {
       const now = new Date().toISOString();
       const todayDate = now.split('T')[0];
@@ -711,58 +2246,102 @@ export const realErpDataStore = {
       }
 
       const auditLog = getLocalStore<any>('activity_log', []);
+      const liveTel = getCachedDeviceTelemetry();
       const newAudit = {
-        id: `act-${Date.now()}`,
+        id: nextStoreId('act'),
         user_name: actorName,
         action: `إضافة / تحديث في ${entityKey}`,
         entity_name: entityKey,
         entity_id: String(record.id || record.contract_number || record.invoice_number || ''),
         company_id: record.company_id || record.companyId || 'SAF',
         timestamp: now,
-        ip_address: typeof window !== 'undefined' ? window.location.hostname : 'server-internal',
+        ip_address: liveTel.ipAddress,
+        browser_info: liveTel.browserLabel,
+        device_info: liveTel.compactDeviceBrowser,
+        device: liveTel.compactDeviceBrowser,
+        device_fingerprint: liveTel.deviceFingerprint,
         branch: actorBranch,
       };
       saveLocalStore('activity_log', [newAudit, ...auditLog]);
 
+      // Skip auto-journal posting when caller explicitly marks record as already posted or opted out
+      if (record?.skipAutoJournal === true || record?._autoJournalPosted === true) {
+        return { ok: true, error: null, entry: null };
+      }
+
+      const findExistingDedupJournal = (
+        compCode: string,
+        refNo: string | undefined,
+        family: string
+      ) => {
+        const cleanRef = String(refNo || '').trim();
+        const targetFam = resolveTransactionDedupFamily(family);
+        if (!cleanRef || !targetFam) return null;
+        return (
+          journalEngine
+            .getJournalsByCompany(compCode as any)
+            .find(
+              (j) =>
+                j.status !== 'REVERSED' &&
+                j.entryType !== 'REVERSAL' &&
+                String(j.sourceReference || '').trim() === cleanRef &&
+                resolveTransactionDedupFamily(j.sourceModule) === targetFam
+            ) || null
+        );
+      };
+
       // 2. Recruitment Contracts Cross-Module Sync
       if (entityKey === 'recruitment-contracts' || entityKey === 'contracts') {
-        const contractAmount = parseFloat(record.amount || record.total_cost || 14500);
-        const subtotal = contractAmount / 1.15;
-        const vatAmount = contractAmount - subtotal;
+        const contractAmount = Math.round(parseFloat(record.amount || record.total_cost || record.total_amount || 0) * 100) / 100;
+        const subtotal = Math.round((contractAmount / 1.15) * 100) / 100;
+        const vatAmount = Math.round((contractAmount - subtotal) * 100) / 100;
         const companyCode = record.company_id || 'SAF';
+        const contractRef = String(record.contract_number || record.id || '').trim();
 
-        // Auto Double-Entry Posting
-        journalEngine.createJournalEntry(companyCode, {
-          entryDate: record.contract_date || todayDate,
-          description: `إثبات عقد استقدام مساند #${record.contract_number || record.id} - العميل: ${record.client_name}`,
-          createdBy: 'النظام المحاسبي التلقائي',
-          autoPost: true,
-          branchName: record.branch || 'فرع الرياض',
-          lines: [
-            { accountCode: '11030', accountName: 'حساب أمانات مساند (SAF Escrow)', debit: contractAmount, credit: 0 },
-            { accountCode: '41100', accountName: 'إيرادات عقود استقدام مساند', debit: 0, credit: subtotal },
-            { accountCode: '21050', accountName: 'ضريبة القيمة المضافة المستحقة (15%)', debit: 0, credit: vatAmount }
-          ]
-        });
+        let createdEntry: any = findExistingDedupJournal(companyCode, contractRef, 'CONTRACT');
+        if (contractAmount > 0 && !createdEntry) {
+          const jeRes = journalEngine.createJournalEntry(companyCode, {
+            entryDate: record.contract_date || todayDate,
+            entryType: 'AUTOMATIC',
+            sourceModule: 'RECRUITMENT_CONTRACT',
+            sourceReference: contractRef,
+            description: `إثبات عقد استقدام مساند #${contractRef} - العميل: ${record.client_name}`,
+            createdBy: 'النظام المحاسبي التلقائي',
+            autoPost: true,
+            branchName: record.branch || 'فرع الرياض',
+            lines: [
+              { accountCode: '110301', accountName: 'حساب أمانات مساند (SAF Escrow)', debit: contractAmount, credit: 0 },
+              { accountCode: '410101', accountName: 'إيرادات عقود استقدام مساند', debit: 0, credit: subtotal },
+              { accountCode: '210301', accountName: 'ضريبة القيمة المضافة المستحقة (15%)', debit: 0, credit: vatAmount },
+            ],
+          });
+          if (jeRes.error || !jeRes.entry) {
+            return surfaceAccountingError(companyCode, jeRes.error || 'تعذر ترحيل القيد المحاسبي للعقد');
+          }
+          createdEntry = jeRes.entry;
 
-        // Auto Invoice Generation (ZATCA compliant)
-        const invoices = getLocalStore<any>('invoices', []);
-        const newInvoice = {
-          id: `inv-${Date.now()}`,
-          invoice_number: `INV-2026-${String(invoices.length + 1).padStart(4, '0')}`,
-          contract_number: record.contract_number || record.id,
-          client_name: record.client_name,
-          client_phone: record.client_phone || '',
-          invoice_date: record.contract_date || todayDate,
-          subtotal: Math.round(subtotal * 100) / 100,
-          vat_amount: Math.round(vatAmount * 100) / 100,
-          total: contractAmount,
-          status: 'مدفوعة',
-          payment_method: 'مدفوع عبر مساند (Escrow)',
-          zatca_status: 'مفسوحة وموثقة (REPORTED)',
-          created_at: now,
-        };
-        saveLocalStore('invoices', [newInvoice, ...invoices]);
+          // Auto Invoice Generation (ZATCA compliant)
+          const invoices = getLocalStore<any>('invoices', []);
+          if (!invoices.some((inv: any) => inv.contract_number === contractRef && inv.company_id === companyCode)) {
+            const newInvoice = {
+              id: nextStoreId('inv'),
+              company_id: companyCode,
+              invoice_number: `INV-2026-${String(invoices.length + 1).padStart(4, '0')}`,
+              contract_number: contractRef,
+              client_name: record.client_name,
+              client_phone: record.client_phone || '',
+              invoice_date: record.contract_date || todayDate,
+              subtotal,
+              vat_amount: vatAmount,
+              total: contractAmount,
+              status: 'مدفوعة',
+              payment_method: 'مدفوع عبر مساند (Escrow)',
+              zatca_status: 'مفسوحة وموثقة (REPORTED)',
+              created_at: now,
+            };
+            saveLocalStore('invoices', [newInvoice, ...invoices]);
+          }
+        }
 
         // Auto CV Status Update (Prevent double booking)
         if (record.worker_name || record.passport_number) {
@@ -794,229 +2373,457 @@ export const realErpDataStore = {
           });
           saveLocalStore('clients', updatedClients);
         }
+        return { ok: true, error: null, entry: createdEntry };
       }
 
       // 3. Rent Contracts Cross-Module Sync
       else if (entityKey === 'rent-contracts' || entityKey === 'rent_contracts') {
-        const monthlyRate = parseFloat(record.monthly_rate || record.total_amount || 3450);
-        const subtotal = monthlyRate / 1.15;
-        const vatAmount = monthlyRate - subtotal;
+        const monthlyRate = Math.round(parseFloat(record.monthly_rate || record.total_amount || 0) * 100) / 100;
+        const subtotal = Math.round((monthlyRate / 1.15) * 100) / 100;
+        const vatAmount = Math.round((monthlyRate - subtotal) * 100) / 100;
         const companyCode = record.company_id || 'SAF';
+        const rentRef = String(record.contract_number || record.id || '').trim();
 
-        journalEngine.createJournalEntry(companyCode, {
-          entryDate: record.start_date || todayDate,
-          description: `إثبات عقد تأجير تشغيلي #${record.contract_number || record.id} - العميل: ${record.client_name}`,
-          createdBy: 'النظام المحاسبي التلقائي',
-          autoPost: true,
-          branchName: record.branch || 'فرع الرياض',
-          lines: [
-            { accountCode: '11020', accountName: 'مدينون وحسابات التأجير', debit: monthlyRate, credit: 0 },
-            { accountCode: '41200', accountName: 'إيرادات خدمات التأجير والتشغيل', debit: 0, credit: subtotal },
-            { accountCode: '21050', accountName: 'ضريبة القيمة المضافة (15%)', debit: 0, credit: vatAmount }
-          ]
-        });
+        if (monthlyRate > 0) {
+          const existingRentJe = findExistingDedupJournal(companyCode, rentRef, 'RENT_CONTRACT');
+          if (existingRentJe) {
+            return { ok: true, error: null, entry: existingRentJe };
+          }
+          const jeRes = journalEngine.createJournalEntry(companyCode, {
+            entryDate: record.start_date || todayDate,
+            entryType: 'AUTOMATIC',
+            sourceModule: 'RENT_CONTRACT',
+            sourceReference: rentRef,
+            description: `إثبات عقد تأجير تشغيلي #${rentRef} - العميل: ${record.client_name}`,
+            createdBy: 'النظام المحاسبي التلقائي',
+            autoPost: true,
+            branchName: record.branch || 'فرع الرياض',
+            lines: [
+              { accountCode: '110402', accountName: 'ذمم عملاء قطاع الأعمال والتأجير', debit: monthlyRate, credit: 0 },
+              { accountCode: '410201', accountName: 'إيرادات خدمات التأجير والتشغيل', debit: 0, credit: subtotal },
+              { accountCode: '210301', accountName: 'ضريبة القيمة المضافة (15%)', debit: 0, credit: vatAmount },
+            ],
+          });
+          if (jeRes.error || !jeRes.entry) {
+            return surfaceAccountingError(companyCode, jeRes.error || 'تعذر ترحيل قيد عقد التأجير');
+          }
 
-        // Auto Invoice for first installment
-        const invoices = getLocalStore<any>('invoices', []);
-        const newInvoice = {
-          id: `inv-${Date.now()}`,
-          invoice_number: `INV-2026-${String(invoices.length + 1).padStart(4, '0')}`,
-          contract_number: record.contract_number || record.id,
-          client_name: record.client_name,
-          client_phone: record.client_phone || '',
-          invoice_date: record.start_date || todayDate,
-          subtotal: Math.round(subtotal * 100) / 100,
-          vat_amount: Math.round(vatAmount * 100) / 100,
-          total: monthlyRate,
-          status: 'سارية',
-          payment_method: 'تحويل بنكي / مدى',
-          zatca_status: 'مفسوحة وموثقة (REPORTED)',
-          created_at: now,
-        };
-        saveLocalStore('invoices', [newInvoice, ...invoices]);
+          // Auto Invoice for first installment
+          const invoices = getLocalStore<any>('invoices', []);
+          if (!invoices.some((inv: any) => inv.contract_number === rentRef && inv.company_id === companyCode)) {
+            const newInvoice = {
+              id: nextStoreId('inv'),
+              company_id: companyCode,
+              invoice_number: `INV-2026-${String(invoices.length + 1).padStart(4, '0')}`,
+              contract_number: rentRef,
+              client_name: record.client_name,
+              client_phone: record.client_phone || '',
+              invoice_date: record.start_date || todayDate,
+              subtotal,
+              vat_amount: vatAmount,
+              total: monthlyRate,
+              status: 'سارية',
+              payment_method: 'تحويل بنكي / مدى',
+              zatca_status: 'مفسوحة وموثقة (REPORTED)',
+              created_at: now,
+            };
+            saveLocalStore('invoices', [newInvoice, ...invoices]);
+          }
+          return { ok: true, error: null, entry: jeRes.entry };
+        }
+        return { ok: true, error: null, entry: null };
       }
 
       // 4. Vouchers Cross-Module Sync
-      else if (entityKey === 'vouchers') {
-        const isReceipt = record.type === 'قبض';
-        const amount = parseFloat(record.amount || 1000);
+      else if (entityKey === 'vouchers' || entityKey === 'finance_vouchers') {
+        const rawVoucherType = String(record.type || record.voucher_type || '').trim();
+        const upperVoucherType = rawVoucherType.toUpperCase();
+        const isReceipt =
+          rawVoucherType === 'قبض' ||
+          rawVoucherType === 'سند قبض' ||
+          upperVoucherType === 'RECEIPT' ||
+          upperVoucherType === 'RECEIPT_VOUCHER' ||
+          rawVoucherType.includes('قبض');
+        const amount = Math.round(parseFloat(record.amount || 0) * 100) / 100;
         const companyCode = record.company_id || 'SAF';
+        const voucherRef = String(record.voucher_no || record.voucher_number || record.id || '').trim();
 
-        journalEngine.createJournalEntry(companyCode, {
-          entryDate: record.date || todayDate,
-          description: `سند ${record.type} #${record.voucher_no || record.id} - ${record.payee_payer}`,
-          createdBy: 'النظام المحاسبي الآلي',
-          autoPost: true,
-          lines: [
-            { accountCode: isReceipt ? '11010' : '51100', accountName: isReceipt ? 'الصندوق الرئيسي' : 'مصروفات تشغيلية', debit: amount, credit: 0 },
-            { accountCode: isReceipt ? '11020' : '11010', accountName: isReceipt ? 'حساب العميل / المستفيد' : 'الصندوق الرئيسي', debit: 0, credit: amount }
-          ]
-        });
+        if (amount > 0) {
+          const existingVoucherJe = findExistingDedupJournal(
+            companyCode,
+            voucherRef,
+            isReceipt ? 'RECEIPT' : 'PAYMENT'
+          );
+          if (existingVoucherJe) {
+            return { ok: true, error: null, entry: existingVoucherJe };
+          }
+
+          const treasuryHint = String(record.treasury || record.payment_method || '');
+          const isBankTreasury = /بنك|مصرف|راجحي|رياض|أهلي|تحويل|مدى|BANK|POS|TRANSFER/i.test(treasuryHint);
+          const treasuryCode = isBankTreasury ? '110201' : '110101';
+          const treasuryName = isBankTreasury
+            ? 'مصرف الراجحي - الحساب التشغيلي الرئيسي'
+            : 'الصندوق الرئيسي - الخزينة المركزية بالرياض';
+          const customerArCode = record.receivable_account_code || record.customer_account_code || '110401';
+          const expenseCode = record.account_code || record.expense_account_code || '530201';
+          const partyLabel = record.payee_payer || record.payee || record.payer || '';
+
+          const voucherLines = isReceipt
+            ? [
+                {
+                  accountCode: treasuryCode,
+                  accountName: treasuryName,
+                  debit: amount,
+                  credit: 0,
+                },
+                {
+                  accountCode: customerArCode === '110201' ? '110401' : customerArCode,
+                  accountName: 'ذمم العملاء التجارية والمدينون',
+                  debit: 0,
+                  credit: amount,
+                },
+              ]
+            : [
+                {
+                  accountCode: expenseCode,
+                  accountName: 'مصروفات تشغيلية وإدارية وعمومية',
+                  debit: amount,
+                  credit: 0,
+                },
+                {
+                  accountCode: treasuryCode,
+                  accountName: treasuryName,
+                  debit: 0,
+                  credit: amount,
+                },
+              ];
+
+          const jeRes = journalEngine.createJournalEntry(companyCode, {
+            entryDate: record.date || todayDate,
+            entryType: 'AUTOMATIC',
+            sourceModule: isReceipt ? 'RECEIPT_VOUCHER' : 'PAYMENT_VOUCHER',
+            sourceReference: voucherRef,
+            description: `${isReceipt ? 'سند قبض' : 'سند صرف'} #${voucherRef} - ${partyLabel}`,
+            createdBy: 'النظام المحاسبي الآلي',
+            autoPost: true,
+            lines: voucherLines,
+          });
+          if (jeRes.error || !jeRes.entry) {
+            return surfaceAccountingError(companyCode, jeRes.error || 'تعذر ترحيل قيد السند');
+          }
+          return { ok: true, error: null, entry: jeRes.entry };
+        }
+        return { ok: true, error: null, entry: null };
       }
 
-        // 5. Sponsorship Transfers Cross-Module Sync
+      // 5. Sponsorship Transfers Cross-Module Sync
       else if (entityKey === 'sponsorship_transfers' || entityKey === 'sponsorship-transfers') {
-        const transferFee = parseFloat(record.transfer_fee || 18000);
+        const transferFee = Math.round(parseFloat(record.transfer_fee || record.agreed_amount || 0) * 100) / 100;
         const companyCode = record.company_id || 'SAF';
 
-        journalEngine.createJournalEntry(companyCode, {
-          entryDate: record.request_date || todayDate,
-          description: `تسوية نقل كفالة وتنازل - العاملة: ${record.worker_name} (من: ${record.current_sponsor} إلى: ${record.new_sponsor || 'طرف جديد'})`,
-          createdBy: 'نظام تسوية نقل الخدمات',
-          autoPost: true,
-          branchName: record.branch || 'فرع الرياض',
-          lines: [
-            { accountCode: '11010', accountName: 'الصندوق / بنك الراجحي', debit: transferFee, credit: 0 },
-            { accountCode: '21010', accountName: 'مستحقات الكفيل المتنازل', debit: 0, credit: transferFee * 0.8 },
-            { accountCode: '41300', accountName: 'إيرادات رسوم وساطة التنازل', debit: 0, credit: transferFee * 0.2 }
-          ]
-        });
+        if (transferFee > 0) {
+          const agentCredit = Math.round(transferFee * 0.8 * 100) / 100;
+          const feeCredit = Math.round((transferFee - agentCredit) * 100) / 100;
+          const jeRes = journalEngine.createJournalEntry(companyCode, {
+            entryDate: record.request_date || todayDate,
+            description: `تسوية نقل كفالة وتنازل - العاملة: ${record.worker_name} (من: ${record.current_sponsor} إلى: ${record.new_sponsor || 'طرف جديد'})`,
+            createdBy: 'نظام تسوية نقل الخدمات',
+            autoPost: true,
+            branchName: record.branch || 'فرع الرياض',
+            lines: [
+              { accountCode: '110101', accountName: 'الصندوق / بنك الراجحي', debit: transferFee, credit: 0 },
+              { accountCode: '210101', accountName: 'مستحقات الكفيل المتنازل', debit: 0, credit: agentCredit },
+              { accountCode: '420101', accountName: 'إيرادات رسوم وساطة التنازل', debit: 0, credit: feeCredit },
+            ],
+          });
+          if (jeRes.error || !jeRes.entry) {
+            return surfaceAccountingError(companyCode, jeRes.error || 'تعذر ترحيل قيد نقل الكفالة');
+          }
+          return { ok: true, error: null, entry: jeRes.entry };
+        }
+        return { ok: true, error: null, entry: null };
       }
 
       // 6. Government Tenders & BOQ Awards (KAS Monafasat)
       else if (entityKey === 'kas_monafasat_master' || entityKey === 'tenders') {
-        const bidVal = parseFloat(record.bidValue || record.winningBidValue || record.bid_amount || 0);
+        const bidVal = Math.round(parseFloat(record.bidValue || record.winningBidValue || record.bid_amount || 0) * 100) / 100;
         const notes = (record.notes || record.rejectionReason || '').toLowerCase();
-        
+
         if (bidVal > 0 && (notes.includes('ترسية') || notes.includes('معتمد') || notes.includes('فائز'))) {
           const companyCode = record.company_id || 'KAS';
-          journalEngine.createJournalEntry(companyCode, {
+          const jeRes = journalEngine.createJournalEntry(companyCode, {
             entryDate: record.deadlineDate || todayDate,
             description: `إثبات ترسية منافسة حكومية #${record.tenderCode || record.referenceNumber} - ${record.title || record.name} (${record.entity || 'الجهة الحكومية'})`,
             createdBy: 'نظام منافسات كاس التلقائي',
             autoPost: true,
             branchName: record.city || 'الرياض',
             lines: [
-              { accountCode: '11050', accountName: 'مشاريع ومنافسات حكومية تحت التنفيذ', debit: bidVal, credit: 0 },
-              { accountCode: '41200', accountName: 'إيرادات المناقصات والتوريدات الحكومية', debit: 0, credit: bidVal }
-            ]
+              { accountCode: '110402', accountName: 'مشاريع ومنافسات حكومية تحت التنفيذ', debit: bidVal, credit: 0 },
+              { accountCode: '410201', accountName: 'إيرادات المناقصات والتوريدات الحكومية', debit: 0, credit: bidVal },
+            ],
           });
+          if (jeRes.error || !jeRes.entry) {
+            return surfaceAccountingError(companyCode, jeRes.error || 'تعذر ترحيل قيد ترسية المنافسة');
+          }
+          return { ok: true, error: null, entry: jeRes.entry };
         }
+        return { ok: true, error: null, entry: null };
       }
 
-        // 7. Payroll & WPS Monthly Salary Release
+      // 7. Payroll & WPS Monthly Salary Release
       else if (entityKey === 'payrolls' || entityKey === 'payroll') {
-        const netSal = parseFloat(record.net_salary || record.netPayable || record.total_salary || 0);
-        const deductions = parseFloat(record.deductions || 0);
-        const totalGross = netSal + deductions;
+        const netSal = Math.round(parseFloat(record.net_salary || record.netPayable || record.total_salary || 0) * 100) / 100;
+        const deductions = Math.round(parseFloat(record.deductions || 0) * 100) / 100;
+        const totalGross = Math.round((netSal + deductions) * 100) / 100;
         const companyCode = record.company_id || 'SAF';
 
         if (netSal > 0) {
-          journalEngine.createJournalEntry(companyCode, {
+          const payrollLines = [
+            { accountCode: '530101', accountName: 'مصروف رواتب وأجور الموظفين', debit: totalGross, credit: 0 },
+            ...(deductions > 0
+              ? [{ accountCode: '210201', accountName: 'استقطاعات وتأمينات مستحقة', debit: 0, credit: deductions }]
+              : []),
+            { accountCode: '110201', accountName: 'بنك الراجحي - الحساب التشغيلي', debit: 0, credit: netSal },
+          ];
+          const jeRes = journalEngine.createJournalEntry(companyCode, {
             entryDate: record.payment_date || todayDate,
             description: `مسير الرواتب المعتمد لحماية الأجور (WPS) - شهر: ${record.month || todayDate.slice(0, 7)} - موظف: ${record.employee_name || record.name}`,
             createdBy: 'نظام حماية الأجور WPS',
             autoPost: true,
             branchName: record.branch || 'الفرع الرئيسي',
-            lines: [
-              { accountCode: '51010', accountName: 'مصروف رواتب وأجور الموظفين', debit: totalGross, credit: 0 },
-              { accountCode: '21040', accountName: 'استقطاعات وتأمينات مستحقة', debit: 0, credit: deductions },
-              { accountCode: '11020', accountName: 'بنك الراجحي - الحساب التشغيلي', debit: 0, credit: netSal }
-            ]
+            lines: payrollLines,
           });
+          if (jeRes.error || !jeRes.entry) {
+            return surfaceAccountingError(companyCode, jeRes.error || 'تعذر ترحيل قيد مسير الرواتب');
+          }
+          return { ok: true, error: null, entry: jeRes.entry };
         }
+        return { ok: true, error: null, entry: null };
       }
 
-      // 8. Invoices & ZATCA Tax Invoices -> Isolated Per-Company SMACC Ledger
+      // 8. Invoices & ZATCA Tax Invoices -> Canonical journalEngine + erpIndexedStorage sync
       else if (entityKey === 'invoices' || entityKey === 'zatca_invoices') {
         const companyCode = record.company_id || 'SAF';
-        const subtotal = parseFloat(record.subtotal || record.amount || 10000);
-        const vatAmount = parseFloat(record.vat_amount ?? (subtotal * 0.15));
-        const totalAmount = parseFloat(record.total_amount || record.total || (subtotal + vatAmount));
-        const invNo = record.invoice_number || `INV-${Date.now().toString().slice(-5)}`;
-        const clientName = record.client_name || record.vendor_name || 'عميل / مورد معتمد';
+        const rawSub = Math.abs(parseFloat(record.subtotal || record.amount || 0));
+        const rawVat = Math.abs(parseFloat(record.vat_amount ?? record.tax ?? rawSub * 0.15));
+        const totalAmount = Math.round(
+          Math.abs(parseFloat(record.total_amount || record.total || rawSub + rawVat)) * 100
+        ) / 100;
+        const vatAmount = Math.round(rawVat * 100) / 100;
+        const subtotal = Math.round((totalAmount - vatAmount) * 100) / 100;
+        const invNo = String(record.invoice_number || `INV-${Date.now().toString().slice(-5)}`).trim();
+        const clientName = record.client_name || record.vendor_name || 'عميل / مورد';
         const issueDate = record.issue_date || record.invoice_date || todayDate;
+        const invType = String(record.invoice_type || record.invoiceType || 'STANDARD').trim().toUpperCase();
+        const isCreditNote =
+          invType === 'CREDIT_NOTE' || invType === '381' || invType.includes('إشعار دائن');
 
-        // Ensure synced in zatca_invoices if added via 'invoices'
-        if (entityKey === 'invoices') {
-          const zList = getLocalStore<any>('zatca_invoices', []);
-          if (!zList.some((z: any) => z.invoice_number === invNo && z.company_id === companyCode)) {
-            const zRec = {
-              id: record.id || `z-imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              company_id: companyCode,
-              invoice_number: invNo,
-              invoice_type: record.invoice_type || 'STANDARD',
-              issue_date: issueDate,
-              client_name: clientName,
-              client_vat_number: record.client_vat_number || '310123456700003',
-              subtotal: Math.round(subtotal * 100) / 100,
-              vat_amount: Math.round(vatAmount * 100) / 100,
-              total_amount: Math.round(totalAmount * 100) / 100,
-              zatca_status: 'CLEARED',
-              contract_ref: record.contract_ref || record.description || 'استخلاص مستند آلي',
-              attachment_url: record.attachment_url || '',
-              attachment_name: record.attachment_name || '',
-              file_format: record.file_format || '',
-              created_at: now,
-            };
-            saveLocalStore('zatca_invoices', [zRec, ...zList]);
+        if (totalAmount > 0) {
+          const existingInvJe = findExistingDedupJournal(
+            companyCode,
+            invNo,
+            isCreditNote ? 'CREDIT_NOTE' : 'INVOICE'
+          );
+          if (existingInvJe) {
+            return { ok: true, error: null, entry: existingInvJe };
           }
-        }
 
-        // Auto-post to isolated company SMACC journal entries
-        const smaccJournals = getLocalStore<any>('company_journal_entries', []);
-        const autoJv = {
-          id: `jv-inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          company_id: companyCode,
-          ref_no: `JV-${invNo}`,
-          date: issueDate,
-          branch: record.branch || 'الفرع الرئيسي - الرياض',
-          description: `قيد فاتورة ضريبية مستخلصة #${invNo} - ${clientName} (${record.file_format || 'ZATCA'})`,
-          total_debit: Math.round(totalAmount * 100) / 100,
-          total_credit: Math.round(totalAmount * 100) / 100,
-          status: 'معتمد',
-          attachment_url: record.attachment_url || '',
-          attachment_name: record.attachment_name || '',
-          lines: [
-            { accountCode: '1102', accountName: 'ذمم العملاء / البنك التشغيلي', debit: Math.round(totalAmount * 100) / 100, credit: 0, memo: clientName, costCenter: 'CC-FIN-01' },
-            { accountCode: '4101', accountName: 'إيرادات المبيعات والعقود', debit: 0, credit: Math.round(subtotal * 100) / 100, memo: `صافي فاتورة ${invNo}`, costCenter: 'CC-FIN-01' },
-            { accountCode: '2103', accountName: 'ضريبة القيمة المضافة ZATCA (15%)', debit: 0, credit: Math.round(vatAmount * 100) / 100, memo: `ضريبة فاتورة ${invNo}`, costCenter: 'CC-FIN-01' },
-          ],
-          created_at: now,
-        };
-        saveLocalStore('company_journal_entries', [autoJv, ...smaccJournals]);
+          const statusHint = String(record.status || record.payment_status || '').trim();
+          const methodHint = String(record.payment_method || '').trim();
+          const isExplicitlyPaid = /مدفوع|مسدد|PAID/i.test(statusHint);
+          const isB2BReceivable =
+            record.receivable_account_code === '110402' ||
+            record.customer_type === 'B2B';
+
+          let counterpartyAccountCode = record.receivable_account_code || (isB2BReceivable ? '110402' : '110401');
+          let counterpartyAccountName =
+            counterpartyAccountCode === '110402'
+              ? 'ذمم عملاء قطاع الأعمال وعقود التأجير والتشغيل (B2B)'
+              : 'ذمم العملاء التجارية والمدينون';
+
+          if (!isCreditNote && isExplicitlyPaid && !record.receivable_account_code) {
+            if (/مساند|ESCROW/i.test(methodHint)) {
+              counterpartyAccountCode = '110301';
+              counterpartyAccountName = 'مستحقات عقود مساند المعلقة تحت التحصيل';
+            } else if (/نقد|صندوق|CASH/i.test(methodHint)) {
+              counterpartyAccountCode = '110101';
+              counterpartyAccountName = 'الصندوق الرئيسي - الخزينة المركزية بالرياض';
+            } else {
+              counterpartyAccountCode = '110201';
+              counterpartyAccountName = 'مصرف الراجحي - الحساب التشغيلي الرئيسي';
+            }
+          }
+
+          const invLines = isCreditNote
+            ? [
+                {
+                  accountCode: '410101',
+                  accountName: 'عكس إيرادات المبيعات والعقود (إشعار دائن)',
+                  description: `عكس صافي فاتورة — إشعار دائن ${invNo}`,
+                  debit: subtotal,
+                  credit: 0,
+                  costCenterCode: 'CC-FIN-01',
+                },
+                ...(vatAmount > 0
+                  ? [
+                      {
+                        accountCode: '210301',
+                        accountName: 'تخفيض ضريبة القيمة المضافة للمخرجات ZATCA (15%)',
+                        description: `عكس ضريبة مخرجات — إشعار دائن ${invNo}`,
+                        debit: vatAmount,
+                        credit: 0,
+                        costCenterCode: 'CC-FIN-01',
+                      },
+                    ]
+                  : []),
+                {
+                  accountCode: counterpartyAccountCode,
+                  accountName: counterpartyAccountName,
+                  description: `تخفيض ذمة العميل ${clientName} — إشعار دائن ${invNo}`,
+                  debit: 0,
+                  credit: totalAmount,
+                  costCenterCode: 'CC-FIN-01',
+                },
+              ]
+            : [
+                {
+                  accountCode: counterpartyAccountCode,
+                  accountName: counterpartyAccountName,
+                  description: clientName,
+                  debit: totalAmount,
+                  credit: 0,
+                  costCenterCode: 'CC-FIN-01',
+                },
+                {
+                  accountCode: '410101',
+                  accountName: 'إيرادات المبيعات والعقود',
+                  description: `صافي فاتورة ${invNo}`,
+                  debit: 0,
+                  credit: subtotal,
+                  costCenterCode: 'CC-FIN-01',
+                },
+                ...(vatAmount > 0
+                  ? [
+                      {
+                        accountCode: '210301',
+                        accountName: 'ضريبة القيمة المضافة للمخرجات وصافي الإقرار الضريبي (VAT 15%)',
+                        description: `ضريبة فاتورة ${invNo}`,
+                        debit: 0,
+                        credit: vatAmount,
+                        costCenterCode: 'CC-FIN-01',
+                      },
+                    ]
+                  : []),
+              ];
+
+          const jeRes = journalEngine.createJournalEntry(companyCode, {
+            entryDate: issueDate,
+            entryType: 'AUTOMATIC',
+            sourceModule: isCreditNote
+              ? 'ZATCA_CREDIT_NOTE'
+              : entityKey === 'invoices'
+              ? 'INVOICE'
+              : 'ZATCA_INVOICE',
+            sourceReference: invNo,
+            description: isCreditNote
+              ? `قيد إشعار دائن ضريبي #${invNo} - ${clientName}`
+              : `قيد فاتورة ضريبية #${invNo} - ${clientName} (${record.file_format || 'ZATCA'})`,
+            branchName: record.branch || 'الفرع الرئيسي - الرياض',
+            costCenterCode: 'CC-FIN-01',
+            createdBy: 'النظام المحاسبي التلقائي',
+            autoPost: true,
+            lines: invLines,
+          });
+          if (jeRes.error || !jeRes.entry) {
+            return surfaceAccountingError(companyCode, jeRes.error || 'تعذر ترحيل قيد الفاتورة الضريبية');
+          }
+
+          // Ensure synced in zatca_invoices if added via 'invoices' only after GL succeeds
+          if (entityKey === 'invoices') {
+            const zList = getLocalStore<any>('zatca_invoices', []);
+            if (!zList.some((z: any) => z.invoice_number === invNo && z.company_id === companyCode)) {
+              const zRec = {
+                id: record.id || nextStoreId('z-imp'),
+                company_id: companyCode,
+                invoice_number: invNo,
+                invoice_type: record.invoice_type || 'STANDARD',
+                issue_date: issueDate,
+                client_name: clientName,
+                client_vat_number: record.client_vat_number || '',
+                subtotal,
+                vat_amount: vatAmount,
+                total_amount: totalAmount,
+                zatca_status: 'CLEARED',
+                contract_ref: record.contract_ref || record.description || 'استخلاص مستند آلي',
+                attachment_url: record.attachment_url || '',
+                attachment_name: record.attachment_name || '',
+                file_format: record.file_format || '',
+                created_at: now,
+              };
+              saveLocalStore('zatca_invoices', [zRec, ...zList]);
+            }
+          }
+          return { ok: true, error: null, entry: jeRes.entry };
+        }
+        return { ok: true, error: null, entry: null };
       }
 
-      // 9. External Accounting System Journal Entries -> Isolated Per-Company SMACC Ledger
+      // 9. External Accounting System Journal Entries -> Canonical journalEngine + erpIndexedStorage sync
       else if (entityKey === 'journal_entries') {
         const companyCode = record.company_id || 'SAF';
         const debitVal = parseFloat(record.debit || record.amount || 0);
         const creditVal = parseFloat(record.credit || debitVal || 0);
-        const totalVal = Math.max(debitVal, creditVal, 1000);
-        const smaccJournals = getLocalStore<any>('company_journal_entries', []);
-        const importedJv = {
-          id: record.id || `jv-ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          company_id: companyCode,
-          ref_no: record.reference || `JV-EXT-${Date.now().toString().slice(-4)}`,
-          date: record.entry_date || todayDate,
-          branch: record.cost_center || 'الفرع الرئيسي',
-          description: record.description || 'قيد مستورد من نظام محاسبي خارجي',
-          total_debit: totalVal,
-          total_credit: totalVal,
-          status: 'معتمد',
-          attachment_url: record.attachment_url || '',
-          attachment_name: record.attachment_name || '',
-          lines: [
-            { accountCode: record.account_code || '1102', accountName: record.account_name || 'حساب مستورد (مدين)', debit: totalVal, credit: 0, memo: record.description || '', costCenter: record.cost_center || 'CC-01' },
-            { accountCode: '4101', accountName: 'الحساب المقابل (تسوية نظام خارجي)', debit: 0, credit: totalVal, memo: record.reference || '', costCenter: record.cost_center || 'CC-01' },
-          ],
-          created_at: now,
-        };
-        saveLocalStore('company_journal_entries', [importedJv, ...smaccJournals]);
+        const totalVal = Math.round(Math.max(debitVal, creditVal, 0) * 100) / 100;
+        if (totalVal > 0) {
+          const jeRes = journalEngine.createJournalEntry(companyCode, {
+            entryDate: record.entry_date || todayDate,
+            entryType: 'AUTOMATIC',
+            sourceModule: 'EXTERNAL_IMPORT',
+            sourceReference: record.reference || `JV-EXT-${Date.now().toString().slice(-4)}`,
+            description: record.description || 'قيد مستورد من نظام محاسبي خارجي',
+            branchName: record.cost_center || 'الفرع الرئيسي',
+            costCenterCode: record.cost_center || 'CC-01',
+            createdBy: 'مستورد القيود المحاسبية',
+            autoPost: true,
+            lines: [
+              {
+                accountCode: record.account_code || '110201',
+                accountName: record.account_name || 'حساب مستورد (مدين)',
+                description: record.description || '',
+                debit: totalVal,
+                credit: 0,
+                costCenterCode: record.cost_center || 'CC-01',
+              },
+              {
+                accountCode: '410101',
+                accountName: 'الحساب المقابل (تسوية نظام خارجي)',
+                description: record.reference || '',
+                debit: 0,
+                credit: totalVal,
+                costCenterCode: record.cost_center || 'CC-01',
+              },
+            ],
+          });
+          if (jeRes.error || !jeRes.entry) {
+            return surfaceAccountingError(companyCode, jeRes.error || 'تعذر ترحيل القيد المستورد');
+          }
+          return { ok: true, error: null, entry: jeRes.entry };
+        }
+        return { ok: true, error: null, entry: null };
       }
 
-      // 10. Financial Requests / Supplier Invoices -> Isolated Per-Company SMACC Voucher & Journal
+      // 10. Financial Requests / Supplier Invoices -> Isolated Per-Company KAS Finance ERP Voucher & Journal
       else if (entityKey === 'financial_requests') {
         const companyCode = record.company_id || 'SAF';
-        const amountVal = parseFloat(record.amount || 1500);
+        const amountVal = parseFloat(record.amount || 0);
         const smaccVouchers = getLocalStore<any>('finance_vouchers', []);
         const newVou = {
-          id: `vou-req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: nextStoreId('vou-req'),
           company_id: companyCode,
           voucher_no: record.request_no || `PV-${Date.now().toString().slice(-4)}`,
           date: record.request_date || todayDate,
           type: 'صرف',
-          account_code: '5101',
+          account_code: '530201',
           amount: amountVal,
           payee: record.requester_name || 'مورد / مستفيد',
           treasury: 'بنك الراجحي الرئيسي',
@@ -1029,8 +2836,28 @@ export const realErpDataStore = {
         };
         saveLocalStore('finance_vouchers', [newVou, ...smaccVouchers]);
       }
-    } catch (e) {
+      return { ok: true, error: null, entry: null };
+    } catch (e: any) {
       console.warn('Cross-module business trigger notice:', e);
+      return { ok: false, error: e?.message || 'خطأ في التكامل المحاسبي', entry: null };
     }
   }
 };
+
+// Automatically flush offline/pending sync queue whenever a Supabase JWT session activates or network reconnects
+if (typeof window !== 'undefined' && import.meta.env?.MODE !== 'test') {
+  const handleCloudReconnect = () => {
+    missingRemoteTablesUntil.clear();
+    recentRemoteReads.clear();
+    void realErpDataStore.flushPendingSyncQueue().finally(() => {
+      window.dispatchEvent(new Event('erp-data-updated'));
+    });
+  };
+  window.addEventListener('kas-supabase-session-ready', handleCloudReconnect);
+  window.addEventListener('online', handleCloudReconnect);
+  setTimeout(() => {
+    if (hasActiveSupabaseAuthSession()) {
+      void realErpDataStore.flushPendingSyncQueue();
+    }
+  }, 1200);
+}

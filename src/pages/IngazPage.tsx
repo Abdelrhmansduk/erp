@@ -62,14 +62,14 @@ export const IngazPage: React.FC = () => {
     realErpDataStore.getRecords<any>('ingaz_delegations', MOCK_INGAZ_DELEGATIONS).then(data => {
       const normalized: IngazDelegation[] = data.map((d: any, idx: number) => ({
         id: String(d.id || idx + 1),
-        delegation_number: d.delegation_number || d.delegation_no || `#EGZ-2026-0${890 + idx}`,
-        client_name: d.client_name || 'عميل استقدام',
-        sponsor_id: d.sponsor_id || '1088741920',
-        visa_number: d.visa_number || d.musaned_contract_no || `1902837${idx}`,
-        foreign_office: d.foreign_office || "PLATINUM BROTHERS INT'L",
-        profession: d.profession || 'عاملة منزلية',
-        nationality: d.nationality || d.country || 'الفلبين',
-        fee_amount: Number(d.fee_amount) || 185.5,
+        delegation_number: d.delegation_number || d.delegation_no || d.id || '—',
+        client_name: d.client_name || '—',
+        sponsor_id: d.sponsor_id || '—',
+        visa_number: d.visa_number || d.musaned_contract_no || '—',
+        foreign_office: d.foreign_office || '—',
+        profession: d.profession || '—',
+        nationality: d.nationality || d.country || '—',
+        fee_amount: Number(d.fee_amount) || 0,
         status: d.status === 'تم التفويض' || d.status === 'تم التوثيق' ? 'تم التوثيق' : 'بانتظار الموافقة',
         created_at: d.created_at || d.delegation_date || new Date().toISOString().slice(0, 10),
       }));
@@ -132,12 +132,12 @@ export const IngazPage: React.FC = () => {
       id: String(delegations.length + 1),
       delegation_number: `#EGZ-2026-0${894 + delegations.length}`,
       client_name: formData.client_name,
-      sponsor_id: formData.sponsor_id || '1000000000',
+      sponsor_id: formData.sponsor_id || '',
       visa_number: formData.visa_number,
       foreign_office: formData.foreign_office,
       profession: formData.profession,
       nationality: formData.nationality,
-      fee_amount: parseFloat(formData.fee_amount) || 350,
+      fee_amount: parseFloat(formData.fee_amount) || 0,
       status: 'بانتظار الموافقة',
       created_at: new Date().toISOString().split('T')[0]
     };
@@ -319,8 +319,8 @@ export const IngazPage: React.FC = () => {
                     chamber: 'غرفة الرياض التجارية',
                     name: activeCompany.name || 'مجموعة خالد السليم للاستقدام',
                     doc: `تصديق عقد وتفويض استقدام رقم #${995 + chamberRecords.length}`,
-                    cr: '1010784920',
-                    fee: 35,
+                    cr: (activeCompany as any)?.crNumber || (activeCompany as any)?.cr || '',
+                    fee: 0,
                     date: new Date().toISOString().slice(0, 10),
                     status: 'مصدق إلكترونياً',
                   };

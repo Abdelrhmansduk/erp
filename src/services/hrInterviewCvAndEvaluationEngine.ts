@@ -11,7 +11,19 @@ import { erpIndexedStorage } from './storage/erpIndexedStorage';
 import { realErpDataStore } from './realErpDataStore';
 import { downloadThemedXlsxWorkbook } from './excelThemeEngine';
 import { cryptoRandomInt } from '../utils/securitySanitizers';
-import type { InterviewQualificationStatus } from './hrInterviewSchedulerEngine';
+import {
+  decodeTextBytesSmartArabic,
+  detectFileMagicKind,
+  extractCleanPdfText,
+  extractLegacyDocText,
+  isCorruptedGibberishText,
+} from './pdfAndTextCleanExtractor';
+import {
+  normalizeDigitsToAscii,
+  parseInterviewWorkbookAllSheets,
+  type DetectedSheetPreview,
+  type InterviewQualificationStatus,
+} from './hrInterviewSchedulerEngine';
 
 // ─── Types & Interfaces ──────────────────────────────────────────────────────
 
@@ -30,6 +42,7 @@ export interface InterviewQuestionItem {
   categoryLabel: string;
   maxScore: number;
   expectedHint?: string;
+  redFlagWarning?: string;
 }
 
 export interface GeneralEvaluationCriterion {
@@ -52,6 +65,9 @@ export interface InterviewEvaluationTemplate {
 export interface CandidateQuestionScoreEntry {
   questionId: string;
   questionText: string;
+  categoryLabel?: string;
+  expectedHint?: string;
+  redFlagWarning?: string;
   score: number;
   maxScore: number;
   answerNotes: string;
@@ -321,12 +337,17 @@ export function createDefaultEvaluationTemplates(): InterviewEvaluationTemplate[
 }
 
 export async function loadInterviewQuestionTemplates(
-  companyId: string
+  companyId: string,
+  workspaceScope: 'hr' | 'executive' = 'hr'
 ): Promise<InterviewEvaluationTemplate[]> {
   const defaults = createDefaultEvaluationTemplates();
+  const entityName =
+    workspaceScope === 'executive'
+      ? 'executive_interview_eval_templates'
+      : 'hr_interview_eval_templates';
   try {
     const stored = await realErpDataStore.getRecords<InterviewEvaluationTemplate>(
-      'hr_interview_eval_templates',
+      entityName,
       [],
       companyId || 'SAF'
     );
@@ -344,32 +365,25 @@ export async function loadInterviewQuestionTemplates(
 
 export async function saveInterviewQuestionTemplate(
   companyId: string,
-  template: InterviewEvaluationTemplate
+  template: InterviewEvaluationTemplate,
+  workspaceScope: 'hr' | 'executive' = 'hr'
 ): Promise<void> {
   const scopeKey = companyId || 'SAF';
+  const entityName =
+    workspaceScope === 'executive'
+      ? 'executive_interview_eval_templates'
+      : 'hr_interview_eval_templates';
+  const nowIso = new Date().toISOString();
   const clean = {
     ...template,
     company_id: scopeKey,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
+    updated_at: nowIso,
   };
-  const existing = await realErpDataStore.getRecords<InterviewEvaluationTemplate>(
-    'hr_interview_eval_templates',
-    [],
-    scopeKey
+  await realErpDataStore.addRecord<InterviewEvaluationTemplate>(
+    entityName,
+    clean
   );
-  if (existing.some((r) => r.id === clean.id)) {
-    await realErpDataStore.updateRecord<InterviewEvaluationTemplate>(
-      'hr_interview_eval_templates',
-      clean.id,
-      clean,
-      []
-    );
-  } else {
-    await realErpDataStore.addRecord<InterviewEvaluationTemplate>(
-      'hr_interview_eval_templates',
-      clean
-    );
-  }
 }
 
 // ─── Universal Document Text Extractor (.docx / .pdf / .xlsx / .txt / images) ─
@@ -546,30 +560,41 @@ export async function extractDocumentTextUniversal(file: File): Promise<{
   dataUrl: string;
 }> {
   const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const arrayBuffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  const magic = detectFileMagicKind(bytes);
+
   const mimeType =
     file.type ||
-    (ext === 'pdf'
+    (magic === 'pdf' || ext === 'pdf'
       ? 'application/pdf'
       : ext === 'docx'
         ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-        : ext === 'png'
-          ? 'image/png'
-          : ext === 'jpg' || ext === 'jpeg'
-            ? 'image/jpeg'
-            : 'text/plain');
+        : ext === 'doc'
+          ? 'application/msword'
+          : magic === 'png' || ext === 'png'
+            ? 'image/png'
+            : magic === 'jpeg' || ext === 'jpg' || ext === 'jpeg'
+              ? 'image/jpeg'
+              : magic === 'webp' || ext === 'webp'
+                ? 'image/webp'
+                : 'text/plain');
 
-  const arrayBuffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
   const dataUrl = uint8ToDataUrl(bytes, mimeType);
 
   if (ext === 'txt' || ext === 'md' || ext === 'csv' || ext === 'tsv') {
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    const text = decodeTextBytesSmartArabic(bytes);
     return { rawText: text, mimeType, dataUrl };
   }
 
   if (ext === 'docx') {
     const docxText = await extractDocxText(bytes);
     return { rawText: docxText, mimeType, dataUrl };
+  }
+
+  if (ext === 'doc' || (magic === 'ole2' && ext !== 'xls')) {
+    const legacyDoc = extractLegacyDocText(bytes);
+    return { rawText: legacyDoc, mimeType, dataUrl };
   }
 
   if (ext === 'xlsx' || ext === 'xls') {
@@ -581,7 +606,7 @@ export async function extractDocumentTextUniversal(file: File): Promise<{
       matrix.forEach((row) => {
         const joined = (row || [])
           .map((c) => String(c ?? '').trim())
-          .filter(Boolean)
+          .filter((v) => v && !isCorruptedGibberishText(v))
           .join(' | ');
         if (joined) lines.push(joined);
       });
@@ -589,24 +614,46 @@ export async function extractDocumentTextUniversal(file: File): Promise<{
     return { rawText: lines.join('\n'), mimeType, dataUrl };
   }
 
-  if (ext === 'pdf') {
+  if (ext === 'pdf' || magic === 'pdf') {
+    const cleanPdfText = await extractCleanPdfText(bytes);
+    if (cleanPdfText && cleanPdfText.trim().length >= 12) {
+      return { rawText: cleanPdfText, mimeType: 'application/pdf', dataUrl };
+    }
+    // Secondary safe fallback if PDF had plain uncompressed text literals
     const flate = await decompressPdfFlateStreams(bytes);
-    const utf8Raw = new TextDecoder('utf-8', { fatal: false }).decode(
-      bytes.subarray(0, Math.min(bytes.length, 1_500_000))
-    );
-    const unicodeHex = decodePdfUnicodeHexBlocks(`${flate}\n${utf8Raw}`);
-    const combined = [flate, unicodeHex, file.name.replace(/[_\-.]+/g, ' ')]
-      .filter(Boolean)
-      .join('\n');
-    return { rawText: combined, mimeType: 'application/pdf', dataUrl };
+    const unicodeHex = decodePdfUnicodeHexBlocks(flate);
+    const safeLines = [cleanPdfText, unicodeHex, flate]
+      .join('\n')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length >= 3 && !isCorruptedGibberishText(l));
+    return {
+      rawText: safeLines.join('\n'),
+      mimeType: 'application/pdf',
+      dataUrl,
+    };
   }
 
-  // Fallback for images or generic files: decode any embedded UTF-8 text + filename
-  const fallbackText = new TextDecoder('utf-8', { fatal: false }).decode(
-    bytes.subarray(0, Math.min(bytes.length, 250_000))
-  );
+  // For images (PNG/JPG/WEBP), never dump raw compressed pixel bytes as UTF-8 text!
+  if (
+    magic === 'png' ||
+    magic === 'jpeg' ||
+    magic === 'webp' ||
+    mimeType.startsWith('image/')
+  ) {
+    return {
+      rawText: '',
+      mimeType,
+      dataUrl,
+    };
+  }
+
+  const fallbackText = decodeTextBytesSmartArabic(bytes.subarray(0, Math.min(bytes.length, 250_000)))
+    .split(/\r?\n/)
+    .filter((l) => !isCorruptedGibberishText(l))
+    .join('\n');
   return {
-    rawText: `${file.name.replace(/[_\-.]+/g, ' ')}\n${fallbackText}`,
+    rawText: fallbackText,
     mimeType,
     dataUrl,
   };
@@ -639,13 +686,23 @@ export async function deleteCandidateCvBinary(cvStorageId?: string): Promise<voi
 
 function normalizeMatchText(s: string): string {
   return String(s || '')
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/[\u064B-\u065F\u0640]/g, '')
     .replace(/[أإآ]/g, 'ا')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
     .replace(/[_\-./\\()[\],;:]+/g, ' ')
-    .replace(/\b(cv|resume|سيره|ذاتيه|السيره|الذاتيه|ملف|pdf|docx|doc)\b/gi, ' ')
+    // Unify compound Arabic names ("عبد الرحمن" -> "عبدالرحمن", "أبو بكر" -> "ابوبكر")
+    .replace(/(^|\s)عبد\s+ال/g, '$1عبدال')
+    .replace(/(^|\s)ابو\s+/g, '$1ابو')
+    .replace(/(^|\s)بن(?=\s|$)/g, ' ')
+    .replace(
+      /(?:^|\s)(cv|resume|curriculum|vitae|سيره|ذاتيه|السيره|الذاتيه|ملف|مرشح|pdf|docx|doc)(?=\s|$)/gi,
+      ' '
+    )
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -666,15 +723,20 @@ function transliterateArabicRough(text: string): string {
 }
 
 function normalizeLast9Phone(phone: string): string {
-  const digits = String(phone || '').replace(/\D/g, '');
+  const digits = normalizeDigitsToAscii(String(phone || '')).replace(/\D/g, '');
   return digits.length >= 9 ? digits.slice(-9) : '';
 }
 
 function summarizeCvText(rawText: string, fileName: string): string {
   const cleanLines = String(rawText || '')
     .split(/\r?\n/)
-    .map((l) => l.replace(/[^\u0600-\u06FFa-zA-Z0-9@.+:\-/\s]/g, ' ').replace(/\s+/g, ' ').trim())
-    .filter((l) => l.length >= 4 && !/^(obj|endobj|stream|endstream|xref)/i.test(l));
+    .map((l) => l.replace(/[^\u0600-\u06FFa-zA-Z0-9@.+:\-/\s()،]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(
+      (l) =>
+        l.length >= 4 &&
+        !isCorruptedGibberishText(l) &&
+        !/^(obj|endobj|stream|endstream|xref)/i.test(l)
+    );
 
   if (cleanLines.length === 0) {
     return `ملف سيرة ذاتية مرفق (${fileName})`;
@@ -696,12 +758,42 @@ export async function parseAndMatchUploadedCvs(
   const assignedCandidateIds = new Set<string>();
 
   for (const file of files) {
-    const { rawText, mimeType, dataUrl } = await extractDocumentTextUniversal(file);
+    const extractedDoc = await extractDocumentTextUniversal(file);
+    let rawText = extractedDoc.rawText;
+    const { mimeType, dataUrl } = extractedDoc;
+
+    // If image CV or scanned PDF with empty text, attempt Vision OCR for accurate matching
+    if (
+      rawText.trim().length < 15 &&
+      mimeType.startsWith('image/') &&
+      typeof fetch === 'function'
+    ) {
+      try {
+        const visionResp = await fetch('/api/hr-extract-candidates-vision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageDataUrl: dataUrl, fileName: file.name }),
+        });
+        if (visionResp.ok) {
+          const vJson = await visionResp.json().catch(() => ({}));
+          if (vJson?.content) {
+            rawText = String(vJson.content);
+          }
+        }
+      } catch {
+        // continue with filename matching
+      }
+    }
+
     const cvStorageId = `CV-${Date.now()}-${cryptoRandomInt(1000, 9999)}`;
     const baseFileNameNoExt = file.name.replace(/\.[^.]+$/, '');
     const normFileName = normalizeMatchText(baseFileNameNoExt);
-    const normBody = normalizeMatchText(rawText.slice(0, 80_000));
-    const digitsInCv = `${file.name} ${rawText.slice(0, 40_000)}`.replace(/[^\d+]/g, ' ');
+    const asciiRawText = normalizeDigitsToAscii(rawText.slice(0, 80_000));
+    const normBody = normalizeMatchText(asciiRawText);
+    const digitsInCv = normalizeDigitsToAscii(`${file.name} ${asciiRawText.slice(0, 45_000)}`).replace(
+      /\D/g,
+      ''
+    );
 
     let bestCandidate: (typeof candidates)[number] | null = null;
     let bestScore = 0;
@@ -717,41 +809,44 @@ export async function parseAndMatchUploadedCvs(
         cleanEmail &&
         cleanEmail.includes('@') &&
         !cleanEmail.startsWith('email@') &&
-        rawText.toLowerCase().includes(cleanEmail)
+        asciiRawText.toLowerCase().includes(cleanEmail)
       ) {
         score += 95;
         reasons.push('تطابق البريد الإلكتروني');
       }
 
-      // 2. Phone Last-9-Digits Match
+      // 2. Phone Last-9-Digits Match (works across 055..., +966 55..., 96655..., Arabic digits)
       const phone9 = normalizeLast9Phone(cand.phone);
-      if (phone9 && digitsInCv.replace(/\s+/g, '').includes(phone9)) {
+      if (phone9 && digitsInCv.includes(phone9)) {
         score += 92;
         reasons.push('تطابق رقم الجوال');
       }
 
       // 3. National ID / Passport Match
-      const cleanId = String(cand.nationalId || '').trim();
-      if (cleanId.length >= 6 && rawText.includes(cleanId)) {
+      const cleanId = normalizeDigitsToAscii(String(cand.nationalId || '')).trim();
+      if (cleanId.length >= 6 && (asciiRawText.includes(cleanId) || digitsInCv.includes(cleanId))) {
         score += 90;
         reasons.push('تطابق رقم الهوية/الإقامة');
       }
 
       // 4. Candidate Name Match against Filename & Body
       const normCandName = normalizeMatchText(cand.candidateName);
+      const stripDefArticle = (w: string) => (w.startsWith('ال') && w.length >= 5 ? w.slice(2) : w);
       const nameTokens = normCandName.split(' ').filter((t) => t.length >= 2);
 
       if (normCandName && normFileName) {
-        if (normFileName.includes(normCandName) || normCandName.includes(normFileName)) {
+        if (normFileName.includes(normCandName) || (normFileName.length >= 5 && normCandName.includes(normFileName))) {
           score += 88;
           reasons.push('تطابق الاسم مع اسم ملف السيرة الذاتية');
         } else if (nameTokens.length > 0) {
-          const matchedFileTokens = nameTokens.filter((t) => normFileName.includes(t));
+          const matchedFileTokens = nameTokens.filter(
+            (t) => normFileName.includes(t) || normFileName.includes(stripDefArticle(t))
+          );
           if (matchedFileTokens.length >= 2) {
             score += 80;
             reasons.push(`تطابق الاسم في عنوان الملف (${matchedFileTokens.join(' ')})`);
-          } else if (matchedFileTokens.length === 1 && nameTokens.length === 1) {
-            score += 70;
+          } else if (matchedFileTokens.length === 1 && (nameTokens.length === 1 || matchedFileTokens[0] === nameTokens[0])) {
+            score += 68;
             reasons.push('تطابق الاسم الأول في عنوان الملف');
           } else {
             // Cross-script rough transliteration check (e.g. Arabic list name vs English CV filename)
@@ -760,22 +855,30 @@ export async function parseAndMatchUploadedCvs(
             const latinTokens = candLatin.split(' ').filter((t) => t.length >= 3);
             const latinHits = latinTokens.filter((lt) => fileLatin.includes(lt));
             if (latinHits.length >= 2) {
-              score += 74;
+              score += 75;
               reasons.push('تطابق صوتي للاسم بين العربية والإنجليزية');
+            } else if (latinHits.length === 1 && latinTokens.length >= 1 && fileLatin.startsWith(latinHits[0])) {
+              score += 66;
+              reasons.push('تطابق صوتي للاسم الأول في عنوان الملف');
             }
           }
         }
       }
 
-      if (score < 75 && nameTokens.length >= 2 && normBody) {
+      if (score < 78 && nameTokens.length >= 2 && normBody) {
         if (normBody.includes(normCandName)) {
-          score += 82;
+          score += 84;
           reasons.push('تطابق الاسم الكامل داخل نص السيرة الذاتية');
         } else {
-          const bodyHits = nameTokens.filter((t) => normBody.includes(t));
+          const bodyHits = nameTokens.filter(
+            (t) => normBody.includes(t) || normBody.includes(stripDefArticle(t))
+          );
           if (bodyHits.length >= Math.min(3, nameTokens.length)) {
-            score += 68;
+            score += 72;
             reasons.push('تطابق مقاطع الاسم داخل محتوى السيرة الذاتية');
+          } else if (bodyHits.length >= 2 && bodyHits.includes(nameTokens[0])) {
+            score += 66;
+            reasons.push('تطابق الاسم الأول والعائلة داخل نص السيرة الذاتية');
           }
         }
       }
@@ -826,7 +929,74 @@ export async function parseAndMatchUploadedCvs(
   return results;
 }
 
-// ─── Smart Interview Question Extractor from Uploaded Document / Raw Text ────
+// ─── Smart Structured Question Bank Extractor (Excel Sheets + Word + PDF) ────
+
+export function extractQuestionsFromWorksheetPreview(
+  sheet: DetectedSheetPreview,
+  defaultCategory = 'أسئلة عملية وتخصصية'
+): InterviewQuestionItem[] {
+  const headers = sheet.headers || [];
+  if (headers.length === 0 || !Array.isArray(sheet.rawRows) || sheet.rawRows.length === 0) {
+    return [];
+  }
+
+  const normHeader = (h: string) =>
+    String(h || '')
+      .toLowerCase()
+      .replace(/[\u064B-\u065F\u0640]/g, '')
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .trim();
+
+  const findHeader = (regex: RegExp): string | undefined =>
+    headers.find((h) => regex.test(normHeader(h)) || regex.test(h));
+
+  const questionCol =
+    findHeader(/(السوال العملي|السؤال العملي|نص السوال|السوال|سوال|question|prompt)/i) ||
+    headers[1] ||
+    headers[0];
+  const categoryCol = findHeader(/(المحور|التصنيف|المجال|القسم|النوع|category|axis|pillar|topic)/i);
+  const expectedCol = findHeader(
+    /(الاجابه النموذجيه|الإجابة النموذجية|الاجابه المتوقعه|معيار الاجابه|التلميح|expected|model\s*answer|ideal\s*answer|hint)/i
+  );
+  const redFlagCol = findHeader(
+    /(علامه الخطر|علامة الخطر|مؤشر الخطر|تحذير|محاذير|red\s*flag|warning|disqualifier)/i
+  );
+  const maxScoreCol = findHeader(/(الدرجه|الوزن|النقاط|العلامه|max\s*score|score|points|marks|weight)/i);
+
+  const items: InterviewQuestionItem[] = [];
+  const seen = new Set<string>();
+
+  sheet.rawRows.forEach((row, idx) => {
+    const qRaw = String((questionCol ? row[questionCol] : '') ?? '').replace(/\s+/g, ' ').trim();
+    if (!qRaw || qRaw.length < 5 || isCorruptedGibberishText(qRaw)) return;
+    if (/^(السؤال|السؤال العملي|سؤال|question|#)$/i.test(qRaw)) return;
+
+    const normKey = qRaw.toLowerCase();
+    if (seen.has(normKey)) return;
+    seen.add(normKey);
+
+    const catRaw = categoryCol ? String(row[categoryCol] ?? '').replace(/\s+/g, ' ').trim() : '';
+    const expRaw = expectedCol ? String(row[expectedCol] ?? '').replace(/\s+/g, ' ').trim() : '';
+    const flagRaw = redFlagCol ? String(row[redFlagCol] ?? '').replace(/\s+/g, ' ').trim() : '';
+    const scoreNum = maxScoreCol
+      ? Number(normalizeDigitsToAscii(String(row[maxScoreCol] ?? '')).replace(/[^\d.]/g, ''))
+      : NaN;
+    const maxScore =
+      Number.isFinite(scoreNum) && scoreNum > 0 && scoreNum <= 100 ? Math.round(scoreNum) : 10;
+
+    items.push({
+      id: `Q-XLS-${Date.now()}-${idx + 1}-${cryptoRandomInt(10, 99)}`,
+      questionText: qRaw,
+      categoryLabel: catRaw && !isCorruptedGibberishText(catRaw) ? catRaw : defaultCategory,
+      maxScore,
+      expectedHint: expRaw && !isCorruptedGibberishText(expRaw) ? expRaw : undefined,
+      redFlagWarning: flagRaw && !isCorruptedGibberishText(flagRaw) ? flagRaw : undefined,
+    });
+  });
+
+  return items;
+}
 
 export function extractQuestionsFromRawText(
   rawText: string,
@@ -835,7 +1005,7 @@ export function extractQuestionsFromRawText(
   const lines = String(rawText || '')
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
+    .filter((l) => Boolean(l) && !isCorruptedGibberishText(l));
 
   const extracted: InterviewQuestionItem[] = [];
   const seenNormalized = new Set<string>();
@@ -847,33 +1017,56 @@ export function extractQuestionsFromRawText(
       rawLine.length <= 55 &&
       !rawLine.includes('؟') &&
       !rawLine.includes('?') &&
+      !rawLine.includes(' | ') &&
       (/^(أولا|ثانيا|ثالثا|رابعا|خامسا|القسم|المحور|section|part|category)\b/i.test(rawLine) ||
         rawLine.endsWith(':')) &&
-      !/^(س\s*\d|سؤال\s*\d|q\s*\d|\d+[.)\-])/i.test(rawLine)
+      !/^(س\s*\d|سؤال\s*\d|q\s*\d|\d+[.)-])/i.test(rawLine)
     ) {
       currentSection = rawLine.replace(/[:#\-*]+$/g, '').trim() || currentSection;
       continue;
     }
 
-    // Check pipe-separated Excel rows: Question | Category | MaxScore | Hint
+    // Check pipe-separated Excel/Table rows:
+    // Supports BOTH [المحور | السؤال العملي | الإجابة النموذجية | علامة الخطر] AND [السؤال | المحور | الدرجة | التلميح]
     if (rawLine.includes(' | ')) {
       const parts = rawLine.split(' | ').map((p) => p.trim());
-      const firstCol = parts[0] || '';
-      if (/^(السؤال|سؤال|question|#)$/i.test(firstCol)) continue;
-      if (firstCol.length >= 8) {
-        const maybeScore = Number(parts[2] || parts[1]);
-        const maxScore = Number.isFinite(maybeScore) && maybeScore > 0 && maybeScore <= 100 ? maybeScore : 10;
-        const cat =
-          parts[1] && Number.isNaN(Number(parts[1])) ? parts[1] : currentSection;
-        const normKey = firstCol.toLowerCase();
+      if (parts.some((p) => /^(السؤال|السؤال العملي للمرشح|المؤشر|اسم المرشح|question)$/i.test(p))) {
+        continue;
+      }
+      // Detect if column 0 is short category (`المحور`) and column 1 is the longer question (`السؤال العملي للمرشح`)
+      const col0 = parts[0] || '';
+      const col1 = parts[1] || '';
+      const isAxisFirstLayout =
+        parts.length >= 2 &&
+        col0.length >= 2 &&
+        col0.length <= 40 &&
+        !col0.includes('؟') &&
+        !col0.includes('?') &&
+        (col1.length > col0.length + 6 || col1.includes('؟') || col1.includes('?'));
+
+      const qText = isAxisFirstLayout ? col1 : col0;
+      const catText = isAxisFirstLayout
+        ? col0
+        : parts[1] && Number.isNaN(Number(parts[1]))
+          ? parts[1]
+          : currentSection;
+      const hintText = isAxisFirstLayout ? parts[2] : parts[3];
+      const redFlagText = isAxisFirstLayout ? parts[3] : parts[4];
+
+      if (qText.length >= 8 && !isCorruptedGibberishText(qText)) {
+        const maybeScore = Number(isAxisFirstLayout ? parts[4] : parts[2] || parts[1]);
+        const maxScore =
+          Number.isFinite(maybeScore) && maybeScore > 0 && maybeScore <= 100 ? maybeScore : 10;
+        const normKey = qText.toLowerCase();
         if (!seenNormalized.has(normKey)) {
           seenNormalized.add(normKey);
           extracted.push({
             id: `Q-DOC-${Date.now()}-${extracted.length + 1}-${cryptoRandomInt(10, 99)}`,
-            questionText: firstCol,
-            categoryLabel: cat,
+            questionText: qText,
+            categoryLabel: catText || currentSection,
             maxScore,
-            expectedHint: parts[3] || undefined,
+            expectedHint: hintText || undefined,
+            redFlagWarning: redFlagText || undefined,
           });
         }
         continue;
@@ -889,12 +1082,11 @@ export function extractQuestionsFromRawText(
     if (!numberedMatch && !endsWithQuestionMark) continue;
 
     let body = (numberedMatch ? numberedMatch[1] : rawLine).trim();
-    if (body.length < 8) continue;
+    if (body.length < 8 || isCorruptedGibberishText(body)) continue;
 
-    // Extract optional inline score tag e.g. "(10 درجات)" or "[15 pts]" or "(5 علامات)"
     let maxScore = 10;
     const scoreTag = body.match(
-      /[(\[]\s*(\d{1,3})\s*(?:درجة|درجات|نقطة|نقاط|علامة|علامات|pts?|points?|marks?)\s*[)\]]/i
+      /[([]\s*(\d{1,3})\s*(?:درجة|درجات|نقطة|نقاط|علامة|علامات|pts?|points?|marks?)\s*[)\]]/i
     );
     if (scoreTag) {
       const parsedScore = Number(scoreTag[1]);
@@ -919,7 +1111,7 @@ export function extractQuestionsFromRawText(
   // Fallback if document had plain unnumbered paragraphs (each line is a question)
   if (extracted.length === 0) {
     lines
-      .filter((l) => l.length >= 12 && l.length <= 350)
+      .filter((l) => l.length >= 12 && l.length <= 350 && !isCorruptedGibberishText(l))
       .slice(0, 25)
       .forEach((line, idx) => {
         extracted.push({
@@ -939,6 +1131,29 @@ export async function extractQuestionsFromDocumentFile(file: File): Promise<{
   questions: InterviewQuestionItem[];
   rawText: string;
 }> {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (ext === 'xlsx' || ext === 'xls' || ext === 'csv' || ext === 'tsv') {
+    const sheets = await parseInterviewWorkbookAllSheets(file);
+    const questionSheets = sheets.filter((s) => s.sheetRole === 'questions');
+    const targetSheets = questionSheets.length > 0 ? questionSheets : sheets.filter((s) => s.sheetRole !== 'summary_ignore');
+    const structuredQuestions: InterviewQuestionItem[] = [];
+    for (const sh of targetSheets) {
+      structuredQuestions.push(
+        ...extractQuestionsFromWorksheetPreview(sh, sh.sheetName || `مستند: ${file.name}`)
+      );
+    }
+    if (structuredQuestions.length > 0) {
+      return {
+        fileName:
+          questionSheets.length > 0
+            ? `${file.name} (${questionSheets.map((q) => q.sheetName).join(' + ')})`
+            : file.name,
+        questions: structuredQuestions,
+        rawText: structuredQuestions.map((q) => `${q.categoryLabel} | ${q.questionText}`).join('\n'),
+      };
+    }
+  }
+
   const { rawText } = await extractDocumentTextUniversal(file);
   const questions = extractQuestionsFromRawText(rawText, `مستند: ${file.name}`);
   return {
@@ -958,6 +1173,9 @@ export function buildInitialCandidateEvaluation(
   const questionScores: CandidateQuestionScoreEntry[] = template.questions.map((q) => ({
     questionId: q.id,
     questionText: q.questionText,
+    categoryLabel: q.categoryLabel,
+    expectedHint: q.expectedHint,
+    redFlagWarning: q.redFlagWarning,
     score: Math.round(q.maxScore * 0.8),
     maxScore: q.maxScore,
     answerNotes: '',

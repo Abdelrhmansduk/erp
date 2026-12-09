@@ -185,7 +185,7 @@ describe('KAS Enterprise WMS v2 — Full Cloud, Accounting, FIFO/FEFO, Governanc
       .getJournalsByCompany('KAS')
       .find((j) => j.entryNumber === landed.record!.journalEntryId);
     expect(lcJournal).toBeDefined();
-    expect(lcJournal!.lines.some((l) => l.accountCode === '210401' && l.credit === 100)).toBe(true);
+    expect(lcJournal!.lines.some((l) => l.accountCode === '210102' && l.credit === 100)).toBe(true);
 
     // Issue 7 units -> consumes 5 * 100 + 2 * 220 = 940 SAR, leaving 3 * 220 in layer2
     const gin = wmsEngineService.createAndPostVoucher(

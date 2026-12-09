@@ -123,6 +123,16 @@ import {
   isDemoOrSimulatedEmployeeRecord,
   sanitizeHrDemoDataPreservingUserAdditions,
 } from '../services/hrUserAddedDataSanitizer';
+import {
+  computeSingleEmployeeHousingPayrollImpact,
+  checkEmployeeHousingClearance,
+  employeeMatchesAssignment,
+  type HousingProperty,
+  type HousingRoom,
+  type HousingAssignment,
+  type HousingMaintenanceTicket,
+  type HousingUtilityOrSafetyLog,
+} from '../services/employeeHousingEngine';
 import { UserAddedHrDataModal } from '../components/hr/UserAddedHrDataModal';
 import { HrInterviewScheduleHub } from '../components/hr/HrInterviewScheduleHub';
 
@@ -469,6 +479,9 @@ export const HRPage: React.FC = () => {
   const [custodiesList, setCustodiesList] = useState<Array<{ employee_name?: string; item_name?: string; status?: string }>>([]);
   const [postedPayrollRuns, setPostedPayrollRuns] = useState<Array<{ id: string; company_id?: string; payroll_month?: string }>>([]);
   const [syncedAttendanceMap, setSyncedAttendanceMap] = useState<Array<{ employeeId?: string; employeeName?: string; overtimePayAmount?: number; lateAndEarlyDeductionAmount?: number }>>([]);
+  const [housingPropertiesList, setHousingPropertiesList] = useState<HousingProperty[]>([]);
+  const [housingRoomsList, setHousingRoomsList] = useState<HousingRoom[]>([]);
+  const [housingAssignmentsList, setHousingAssignmentsList] = useState<HousingAssignment[]>([]);
   const [ewaWithdrawals, setEwaWithdrawals] = useState<EwaWithdrawalRecordStored[]>([]);
   const [disciplinaryRecords, setDisciplinaryRecords] = useState<DisciplinaryRecordStored[]>([]);
   const [publicHolidays, setPublicHolidays] = useState<SaudiPublicHoliday[]>(DEFAULT_SAUDI_PUBLIC_HOLIDAYS);
@@ -561,6 +574,9 @@ export const HRPage: React.FC = () => {
           realErpDataStore.getRecords<any>('custodies', [], companyScope).then((d) => setCustodiesList(Array.isArray(d) ? d : [])),
           realErpDataStore.getRecords<any>('payroll_runs', [], companyScope).then((d) => setPostedPayrollRuns(Array.isArray(d) ? d : [])),
           realErpDataStore.getRecords<any>('hr_attendance_payroll_sync', [], companyScope).then((d) => setSyncedAttendanceMap(Array.isArray(d) ? d : [])),
+          realErpDataStore.getRecords<HousingProperty>('hr_housing_properties', [], companyScope).then((d) => setHousingPropertiesList(Array.isArray(d) ? d : [])),
+          realErpDataStore.getRecords<HousingRoom>('hr_housing_rooms', [], companyScope).then((d) => setHousingRoomsList(Array.isArray(d) ? d : [])),
+          realErpDataStore.getRecords<HousingAssignment>('hr_housing_assignments', [], companyScope).then((d) => setHousingAssignmentsList(Array.isArray(d) ? d : [])),
           realErpDataStore
             .getRecords<EwaWithdrawalRecordStored>('hr_ewa_withdrawals', [], effectiveCompanyCode)
             .then((d) => setEwaWithdrawals(Array.isArray(d) ? d : [])),
@@ -607,9 +623,13 @@ export const HRPage: React.FC = () => {
       }, 300);
     };
     window.addEventListener('erp-data-updated', handleDebouncedUpdate);
+    window.addEventListener('kas-supabase-session-ready', handleDebouncedUpdate);
+    window.addEventListener('erp-cloud-synced', handleDebouncedUpdate);
     return () => {
       if (hrReloadDebounceRef.current) clearTimeout(hrReloadDebounceRef.current);
       window.removeEventListener('erp-data-updated', handleDebouncedUpdate);
+      window.removeEventListener('kas-supabase-session-ready', handleDebouncedUpdate);
+      window.removeEventListener('erp-cloud-synced', handleDebouncedUpdate);
     };
   }, [reloadHrData]);
 
@@ -1364,10 +1384,22 @@ export const HRPage: React.FC = () => {
 
     let cancelled = false;
     const syncCompanyRadars = async () => {
-      const [approvalRequests, pendingShiftSwaps, pendingOffboardings] = await Promise.all([
+      const [
+        approvalRequests,
+        pendingShiftSwaps,
+        pendingOffboardings,
+        housingProperties,
+        housingRooms,
+        housingMaintenanceTickets,
+        housingUtilityLogs,
+      ] = await Promise.all([
         realErpDataStore.getRecords<any>('hr_approval_requests', [], effectiveCompanyCode),
         realErpDataStore.getRecords<any>('hr_shift_swap_requests', [], effectiveCompanyCode),
         realErpDataStore.getRecords<any>('hr_offboarding_clearances', [], effectiveCompanyCode),
+        realErpDataStore.getRecords<HousingProperty>('hr_housing_properties', [], effectiveCompanyCode),
+        realErpDataStore.getRecords<HousingRoom>('hr_housing_rooms', [], effectiveCompanyCode),
+        realErpDataStore.getRecords<HousingMaintenanceTicket>('hr_housing_maintenance_tickets', [], effectiveCompanyCode),
+        realErpDataStore.getRecords<HousingUtilityOrSafetyLog>('hr_housing_utility_and_safety_logs', [], effectiveCompanyCode),
       ]);
       const scanInput = {
         companyId: effectiveCompanyCode,
@@ -1375,6 +1407,10 @@ export const HRPage: React.FC = () => {
         approvalRequests: Array.isArray(approvalRequests) ? approvalRequests : [],
         pendingShiftSwaps: Array.isArray(pendingShiftSwaps) ? pendingShiftSwaps : [],
         pendingOffboardings: Array.isArray(pendingOffboardings) ? pendingOffboardings : [],
+        housingProperties: Array.isArray(housingProperties) ? housingProperties : [],
+        housingRooms: Array.isArray(housingRooms) ? housingRooms : [],
+        housingMaintenanceTickets: Array.isArray(housingMaintenanceTickets) ? housingMaintenanceTickets : [],
+        housingUtilityLogs: Array.isArray(housingUtilityLogs) ? housingUtilityLogs : [],
       };
       try {
         const res = await runAndDispatchHrSmartAlerts(scanInput, { showPopups: false });
@@ -1458,14 +1494,15 @@ export const HRPage: React.FC = () => {
       .reduce((s, a) => s + (a.remaining_amount ?? a.amount), 0);
     setEosRemainingAdvance(empAdvances);
 
-    // Automatically inspect unreturned custodies for this employee
+    // Automatically inspect unreturned custodies and active employee housing assignments
+    const housingClearance = checkEmployeeHousingClearance(emp, housingAssignmentsList);
     const unreturnedCustodies = custodiesList.filter(
       (c) =>
-        c.status === 'في حوزة الموظف' &&
+        (c.status === 'في حوزة الموظف' || c.status === 'مسلمة للموظف') &&
         c.employee_name &&
         (c.employee_name.includes(emp.name) || emp.name.includes(c.employee_name))
     );
-    setEosCustodyCleared(unreturnedCustodies.length === 0);
+    setEosCustodyCleared(unreturnedCustodies.length === 0 && housingClearance.cleared);
   };
 
   // --- CRUD & Approval Handlers for Leaves, Advances, Sanctions, Permissions, Rewards ---
@@ -1927,10 +1964,39 @@ export const HRPage: React.FC = () => {
 
   // Computed Comprehensive Payroll Items (incorporating Advances, EWA, HRSD Disciplinary, Sanctions, Rewards, Attendance & Art. 92 50% cap)
   const computedPayrollRecords: EmployeePayrollRecord[] = companyScopedEmployees.map((emp, idx) => {
+    const activeHousingAssignment = housingAssignmentsList.find(
+      (a) => a.status === 'نشط' && employeeMatchesAssignment(a, emp)
+    );
+    const assignedHousingProperty = activeHousingAssignment
+      ? housingPropertiesList.find((p) => p.id === activeHousingAssignment.property_id)
+      : undefined;
+    const assignedHousingRoom = activeHousingAssignment
+      ? housingRoomsList.find((r) => r.id === activeHousingAssignment.room_id)
+      : undefined;
+    const housingImpact = activeHousingAssignment
+      ? computeSingleEmployeeHousingPayrollImpact(
+          emp,
+          activeHousingAssignment,
+          assignedHousingProperty,
+          assignedHousingRoom
+        )
+      : null;
+
     const basic = emp.basic_salary || emp.salary * 0.7;
-    const housing = emp.housing_allowance || emp.salary * 0.2;
+    const rawHousing =
+      typeof emp.housing_allowance === 'number'
+        ? emp.housing_allowance
+        : emp.salary * 0.2;
+    const housing =
+      housingImpact && activeHousingAssignment?.allowance_mode === 'REPLACE_ALLOWANCE'
+        ? 0
+        : rawHousing;
     const transport = emp.transport_allowance || emp.salary * 0.1;
     const other = Number((emp as any).other_allowances ?? emp.allowances ?? 0);
+    const housingMonthlyDeduction =
+      housingImpact && activeHousingAssignment?.allowance_mode === 'MONTHLY_DEDUCTION'
+        ? housingImpact.appliedMonthlyDeduction
+        : 0;
     const isSaudi = emp.national_id ? emp.national_id.startsWith('1') : true;
     const isPostJuly2024 =
       typeof emp.is_new_gosi_subscriber === 'boolean'
@@ -2024,7 +2090,7 @@ export const HRPage: React.FC = () => {
       otherAllowances: other,
       overtimeHours: 0,
       rewardsAmount: Number((empRewards + syncedOvertime + empRetroAmount).toFixed(2)),
-      advanceInstallment: Number((empAdvanceInstallment + empEwaDeduction + upfrontLeaveDed).toFixed(2)),
+      advanceInstallment: Number((empAdvanceInstallment + empEwaDeduction + upfrontLeaveDed + housingMonthlyDeduction).toFixed(2)),
       sanctionAmount: Number((empSanctions + empDisciplinaryDeduction + syncedLateDeduction).toFixed(2)),
       unpaidAbsenceDays: Number((unpaidVacationDays + attendanceAbsenceDays).toFixed(2)),
       workingDays: 30,
@@ -4424,6 +4490,10 @@ export const HRPage: React.FC = () => {
         const leaveEncashment = Number(((eosSalary / 30) * eosUnusedLeaveDays).toFixed(2));
         const netFinalClearance = Number((finalAmount + leaveEncashment - eosRemainingAdvance).toFixed(2));
         const selectedEosEmp = employeesList.find((e) => e.id === selectedEosEmpId) || employeesList[0];
+        const eosHousingClearance = selectedEosEmp
+          ? checkEmployeeHousingClearance(selectedEosEmp, housingAssignmentsList)
+          : { cleared: true };
+        const eosAllClearancesPassed = eosCustodyCleared && eosHousingClearance.cleared;
 
         return (
           <div className="space-y-6 font-sans">
@@ -4488,7 +4558,7 @@ export const HRPage: React.FC = () => {
                           },
                         })
                       }
-                      disabled={!eosCustodyCleared}
+                      disabled={!eosAllClearancesPassed}
                       className="button-primary-pill text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
                       style={{ minHeight: '34px', padding: '6px 16px' }}
                     >
@@ -4528,9 +4598,9 @@ export const HRPage: React.FC = () => {
                         aria-label="الأجر الفعلي الأخير شامل البدلات"
                         value={eosSalary}
                         onChange={e => setEosSalary(Math.max(0, Number(e.target.value)))}
-                        className="w-full bg-white border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
+                        className="w-full bg-white border border-[#e0e0e0] rounded-xl py-2 pl-8 pr-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
                       />
-                      <span className="absolute left-3 top-2 text-xs text-[#707070]">⃁</span>
+                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-[#707070]">⃁</span>
                     </div>
                   </div>
 
@@ -4612,6 +4682,22 @@ export const HRPage: React.FC = () => {
                       تم تسليم وإخلاء كافة العهد العينية والمالية للموظف
                     </span>
                   </label>
+
+                  {!eosHousingClearance.cleared && (
+                    <div className="p-3 rounded-xl bg-white border border-[#141414] text-xs text-[#141414] space-y-2">
+                      <p className="font-bold m-0">عائق إخلاء طرف سكني (سكن الموظفين):</p>
+                      <p className="text-[11px] text-[#525252] m-0 leading-relaxed">
+                        {eosHousingClearance.reasonAr}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveGlobalTab('employee-housing')}
+                        className="px-3.5 py-1.5 rounded-full bg-[#141414] text-white text-[11px] font-bold hover:bg-[#262626] cursor-pointer"
+                      >
+                        فتح إدارة سكن الموظفين لإخلاء الغرفة
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Calculation Results Column — Mobbin Monochrome Stat Grid */}
@@ -4996,6 +5082,7 @@ export const HRPage: React.FC = () => {
         <HrInterviewScheduleHub
           companyId={effectiveCompanyCode}
           companyName={activeCompany.name}
+          isGroupScope={activeCompanyId === 'all'}
         />
       )}
 
@@ -5158,9 +5245,9 @@ export const HRPage: React.FC = () => {
                         aria-label="الراتب الأساسي للتأمينات"
                         value={gosiBasic}
                         onChange={e => setGosiBasic(Math.max(0, Number(e.target.value)))}
-                        className="w-full bg-white border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
+                        className="w-full bg-white border border-[#e0e0e0] rounded-xl py-2 pl-8 pr-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
                       />
-                      <span className="absolute left-3 top-2 text-xs text-[#707070]">⃁</span>
+                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-[#707070]">⃁</span>
                     </div>
                   </div>
 
@@ -5172,9 +5259,9 @@ export const HRPage: React.FC = () => {
                         aria-label="بدل السكن الخاضع للتأمينات"
                         value={gosiHousing}
                         onChange={e => setGosiHousing(Math.max(0, Number(e.target.value)))}
-                        className="w-full bg-white border border-[#e0e0e0] rounded-xl py-2 px-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
+                        className="w-full bg-white border border-[#e0e0e0] rounded-xl py-2 pl-8 pr-3 text-xs font-mono font-bold text-[#141414] focus:border-[#141414] focus:outline-none"
                       />
-                      <span className="absolute left-3 top-2 text-xs text-[#707070]">⃁</span>
+                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-[#707070]">⃁</span>
                     </div>
                   </div>
 

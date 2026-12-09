@@ -212,15 +212,20 @@ export const Header: React.FC<HeaderProps> = ({
     const handleOpenErrorMonitor = () => {
       setShowErrorMonitorModal(true);
     };
+    const handleToggleMobileNotifications = () => {
+      setShowNotifications((prev) => !prev);
+    };
     window.addEventListener('open-document-extractor', handleOpenDocExtractor);
     window.addEventListener('open-universal-extractor', handleOpenDocExtractor);
     window.addEventListener('erp-error-monitor-updated', handleSyncErrorMonitor);
     window.addEventListener('open-error-monitor', handleOpenErrorMonitor);
+    window.addEventListener('toggle-mobile-notifications', handleToggleMobileNotifications);
     return () => {
       window.removeEventListener('open-document-extractor', handleOpenDocExtractor);
       window.removeEventListener('open-universal-extractor', handleOpenDocExtractor);
       window.removeEventListener('erp-error-monitor-updated', handleSyncErrorMonitor);
       window.removeEventListener('open-error-monitor', handleOpenErrorMonitor);
+      window.removeEventListener('toggle-mobile-notifications', handleToggleMobileNotifications);
     };
   }, []);
 
@@ -237,8 +242,8 @@ export const Header: React.FC<HeaderProps> = ({
   const branches = isKasTradeStandalone
     ? [
         { id: 'kas_hq', name: 'المقر الرئيسي لشركة كاس للتجارة - الرياض', city: 'الرياض - طريق الملك فهد' },
-        { id: 'kas_showroom', name: 'المعرض التجاري الرئيسي - الرياض', city: 'الرياض' },
-        { id: 'kas_imal', name: 'فرع قطاع الأميال التجاري - الرياض', city: 'الرياض' },
+        { id: 'kas_showroom', name: 'معرض السيارات الرئيسي - الرياض', city: 'الرياض' },
+        { id: 'kas_imal', name: 'فرع قطاع الأميال المستقل - الرياض', city: 'الرياض' },
         { id: 'kas_warehouse', name: 'مستودعات كاس المركزية - الرياض', city: 'الرياض - الصناعية' },
       ]
     : [
@@ -277,9 +282,13 @@ export const Header: React.FC<HeaderProps> = ({
       )}
 
       {/* Mobbin Clean Top Bar: #ffffff surface, 1px #f0f0f0 hairline, zero shadow, zero collision */}
-      <header data-slot="header" className="h-16 bg-[#ffffff] border-b border-[#f0f0f0] px-3 sm:px-5 flex items-center justify-between sticky top-0 z-[90] gap-4">
+      <header
+        data-slot="header"
+        className="min-h-16 bg-[#ffffff] border-b border-[#f0f0f0] px-2.5 sm:px-4 lg:px-5 flex items-center justify-between sticky top-0 z-[90] gap-1.5 sm:gap-3"
+        style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
+      >
         {/* Right Section: Sidebar Toggle, App Launcher Pill, Branch Switcher, Active Title */}
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
           <button
             type="button"
             className="w-10 h-10 sm:w-9 sm:h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] flex items-center justify-center shrink-0 cursor-pointer transition-colors motion-spring-press"
@@ -292,27 +301,28 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             type="button"
-            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer transition-colors"
+            className="hidden lg:inline-flex items-center justify-center gap-1.5 w-9 min-[1850px]:w-auto min-[1850px]:px-3.5 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer transition-colors"
             onClick={onOpenAppLauncher}
             title={t('appLauncherTitle', 'شاشات القسم المصرح بها')}
+            aria-label={t('header.departmentScreens', 'شاشات القسم')}
           >
             <Grid className="w-3.5 h-3.5 shrink-0 text-[#707070]" data-colored-icon="true" />
-            <span>{t('header.departmentScreens', 'شاشات القسم')}</span>
+            <span className="hidden min-[1850px]:inline">{t('header.departmentScreens', 'شاشات القسم')}</span>
           </button>
 
-          {/* Mobile & Tablet Active Screen Title (< 768px) */}
+          {/* Mobile Active Screen Title (< 768px) */}
           <div className="block md:hidden min-w-0 flex-1 overflow-hidden">
-            <h1 className="text-xs font-bold text-[#141414] m-0 truncate">
+            <h1 className="text-xs font-bold text-[#141414] m-0 truncate" title={resolvedTabTitle}>
               {resolvedTabTitle}
             </h1>
           </div>
 
-          {/* Active Branch Switcher — Responsive width with safe truncation & zero overflow */}
-          <div className="relative hidden md:block min-w-0 shrink">
+          {/* Active Branch Switcher — Shrink-safe responsive width with truncation & zero overflow */}
+          <div className="relative hidden md:block lg:hidden xl:block min-w-0 shrink">
             <button
               type="button"
               onClick={() => setShowBranchDropdown(!showBranchDropdown)}
-              className="max-w-full px-3.5 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] cursor-pointer flex items-center gap-1.5 text-xs font-semibold transition-colors overflow-hidden"
+              className="max-w-[155px] 2xl:max-w-[195px] px-3 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] cursor-pointer flex items-center gap-1.5 text-xs font-semibold transition-colors overflow-hidden"
               title={selectedBranch}
             >
               <MapPin className="w-3.5 h-3.5 text-[#262626] shrink-0" data-colored-icon="true" />
@@ -347,9 +357,16 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
+          {/* Tablet, Laptop & Standard Wide Desktop Active Screen Title (768px - 1799px) */}
+          <div className="hidden md:block min-[1800px]:hidden min-w-0 flex-1 overflow-hidden">
+            <h1 className="text-xs font-bold text-[#141414] m-0 truncate" title={resolvedTabTitle}>
+              {resolvedTabTitle}
+            </h1>
+          </div>
+
           <nav
             aria-label="Breadcrumb"
-            className="hidden xl:flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden text-xs"
+            className="hidden min-[1800px]:flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden text-xs"
           >
             <button
               type="button"
@@ -392,12 +409,12 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Left Section: Clean Non-Overlapping Mobbin Pills */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {resolvedScope.departmentId === 'executive' && !isKhalidAnalyticsOnly && (
             <button
               type="button"
               onClick={() => setShowDataHubModal(true)}
-              className="w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] cursor-pointer shrink-0 flex items-center justify-center transition-colors"
+              className="hidden 2xl:flex w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] cursor-pointer shrink-0 items-center justify-center transition-colors"
               title="حالة الاتصال بقاعدة البيانات السحابية"
               aria-label="قاعدة البيانات"
             >
@@ -410,17 +427,17 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setShowErrorMonitorModal(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+              className="hidden xl:inline-flex items-center gap-1.5 px-2.5 h-9 bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
               title="رادار مراقبة وتشخيص الأخطاء المباشر ومحرك الإصلاح الذاتي"
             >
               <Activity className="w-3.5 h-3.5 text-[#707070] shrink-0" data-colored-icon="true" />
-              <span className="hidden 2xl:inline">
+              <span className="hidden min-[1900px]:inline">
                 {openErrorCount > 0
                   ? t('header.systemErrors', 'الأخطاء')
                   : t('header.systemHealth', 'سلامة النظام')}
               </span>
               <span className="px-2 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[10px] font-bold font-mono leading-none">
-                {openErrorCount > 0 ? openErrorCount : '100%'}
+                {openErrorCount > 0 ? openErrorCount : 'سليم'}
               </span>
             </button>
           )}
@@ -430,11 +447,12 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setShowUniversalExtractor(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#141414] hover:bg-[#262626] text-[#ffffff] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+              className="hidden md:inline-flex items-center justify-center gap-1.5 w-9 2xl:w-auto 2xl:px-3 h-9 bg-[#141414] hover:bg-[#262626] text-[#ffffff] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
               title="رفع واستخلاص آلي لأي مستند (100 صورة فاتورة / PDF / Word / Excel)"
+              aria-label={t('header.docExtractor', 'مستخرج المستندات')}
             >
               <UploadCloud className="w-3.5 h-3.5 text-[#707070] shrink-0" data-colored-icon="true" />
-              <span className="hidden xl:inline">{t('header.docExtractor', 'مستخرج المستندات')}</span>
+              <span className="hidden 2xl:inline">{t('header.docExtractor', 'مستخرج المستندات')}</span>
             </button>
           )}
 
@@ -444,11 +462,12 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => {
               window.dispatchEvent(new CustomEvent('open-faris-assistant'));
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+            className="hidden md:inline-flex items-center justify-center gap-1.5 w-9 min-[1850px]:w-auto min-[1850px]:px-2.5 h-9 bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer whitespace-nowrap"
             title="استدعاء المستشار المؤسسي الصوتي والنصي (فارس / نُورة)"
+            aria-label={t('header.aiAdvisor', 'فارس ونُورة')}
           >
             <Sparkles className="w-3.5 h-3.5 text-[#707070] shrink-0" data-colored-icon="true" />
-            <span className="hidden 2xl:inline">{t('header.aiAdvisor', 'فارس ونُورة')}</span>
+            <span className="hidden min-[1850px]:inline">{t('header.aiAdvisor', 'فارس ونُورة')}</span>
           </button>
 
           {/* Language Selector */}
@@ -458,11 +477,11 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={() => {
                 setShowLangDropdown(!showLangDropdown);
               }}
-              className="flex items-center gap-1 px-2.5 py-1.5 bg-[#f3f3f3] hover:bg-[#e0e0e0] rounded-full transition-colors text-xs font-semibold text-[#141414] cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1 px-2 sm:px-2.5 h-8 sm:h-9 bg-[#f3f3f3] hover:bg-[#e0e0e0] rounded-full transition-colors text-xs font-semibold text-[#141414] cursor-pointer whitespace-nowrap"
               title="تغيير لغة المنظومة"
             >
               <span className="text-xs font-mono font-bold">{currentLanguage.code.toUpperCase()}</span>
-              <span className="hidden 2xl:inline text-xs">{currentLanguage.nativeName}</span>
+              <span className="hidden min-[1950px]:inline text-xs">{currentLanguage.nativeName}</span>
               <ChevronDown className="w-3 h-3 text-[#707070] shrink-0" />
             </button>
 
@@ -538,7 +557,7 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             data-slot="theme-toggle-btn"
             onClick={toggleUiTheme}
-            className={`px-2.5 h-9 rounded-full border flex items-center gap-1.5 text-xs font-semibold transition-all shrink-0 cursor-pointer active:scale-95 ${
+            className={`hidden sm:flex w-9 h-9 rounded-full border items-center justify-center text-xs font-semibold transition-all shrink-0 cursor-pointer active:scale-95 ${
               uiTheme === 'corporate-color'
                 ? 'bg-[#eff6ff] text-[#0f3a60] border-[#93c5fd] hover:bg-[#dbeafe]'
                 : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
@@ -551,9 +570,6 @@ export const Header: React.FC<HeaderProps> = ({
             aria-label="تبديل نمط الألوان (ملوّن / أحادي)"
           >
             <Palette className="w-4 h-4 shrink-0" data-colored-icon="true" />
-            <span className="hidden lg:inline">
-              {uiTheme === 'corporate-color' ? 'ملوّن' : 'أحادي'}
-            </span>
           </button>
 
           {/* Direct Appearance, Color & Display Customization Studio Button */}
@@ -561,7 +577,7 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             data-slot="appearance-customize-btn"
             onClick={() => navigateGuarded('appearance-display', 'تخصيص الألوان والمظهر والعرض')}
-            className="w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] flex items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
+            className="hidden 2xl:flex w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
             title="تخصيص الألوان والمظهر والليلي والعرض في الإعدادات"
             aria-label="تخصيص الألوان والعرض"
           >
@@ -572,7 +588,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             data-slot="fullscreen-toggle-btn"
-            className={`px-2.5 h-9 rounded-full border flex items-center gap-1.5 text-xs font-semibold transition-all shrink-0 cursor-pointer active:scale-95 ${
+            className={`hidden 2xl:flex w-9 h-9 rounded-full border items-center justify-center text-xs font-semibold transition-all shrink-0 cursor-pointer active:scale-95 ${
               isFullscreen
                 ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
                 : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
@@ -586,15 +602,12 @@ export const Header: React.FC<HeaderProps> = ({
             ) : (
               <Maximize2 className="w-4 h-4 shrink-0" />
             )}
-            <span className="hidden xl:inline">
-              {isFullscreen ? 'تصغير الشاشة' : 'تكبير الشاشة'}
-            </span>
           </button>
 
-          {/* Quick Search Button */}
+          {/* Quick Search Button (available on MobileBottomNav for < md) */}
           <button
             type="button"
-            className="w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] flex items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
+            className="hidden md:flex w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
             onClick={() => setQuickSearchOpen(true)}
             title="البحث السريع (Ctrl + K)"
             aria-label="البحث السريع"
@@ -602,7 +615,7 @@ export const Header: React.FC<HeaderProps> = ({
             <Search className="w-4 h-4" />
           </button>
 
-          {/* Employee Biometric & Barcode Badge Button */}
+          {/* Employee Biometric & Barcode Badge + Registered Device IP Button (Visible on Mobile & Desktop) */}
           <button
             type="button"
             data-slot="header-biometric-badge-btn"
@@ -613,11 +626,11 @@ export const Header: React.FC<HeaderProps> = ({
                 })
               )
             }
-            className="w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] flex items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
-            title="بطاقة الباركود الوظيفي وحالة بصمة الجلسة"
+            className="flex w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
+            title="بطاقة الباركود الوظيفي وحالة بصمة الجلسة وIP الجهاز"
             aria-label="بطاقة الباركود الوظيفي وحالة البصمة"
           >
-            <Fingerprint className="w-4 h-4 text-[#707070]" data-colored-icon="true" />
+            <Fingerprint className="w-4 h-4 text-[#059669] shrink-0" data-colored-icon="true" />
           </button>
 
           {/* Internal Corporate Mail Quick Button (Hidden in Chairman Khalid's pure analytics workspace) */}
@@ -626,7 +639,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               data-slot="header-internal-mail-btn"
               onClick={() => navigateGuarded('corporate-mail', 'البريد المؤسسي الداخلي')}
-              className="w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#141414] hover:text-[#ffffff] border border-[#e0e0e0] flex items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
+              className="hidden md:flex w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#141414] hover:text-[#ffffff] border border-[#e0e0e0] items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
               title="البريد الداخلي المباشر — إرسال واستقبال رسائل من داخل النظام"
               aria-label="البريد الداخلي المباشر"
             >
@@ -668,7 +681,7 @@ export const Header: React.FC<HeaderProps> = ({
                 isKhalidAnalyticsOnly ? 'مركز القيادة الموحد للمجموعة' : 'الملف الشخصي وصلاحيات الحساب'
               )
             }
-            className="inline-flex items-center gap-1.5 p-1 pr-1.5 pl-2.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold transition-colors shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 p-0.5 sm:p-1 2xl:pr-1.5 2xl:pl-2.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold transition-colors shrink-0 cursor-pointer"
             title={`${effectiveProfile?.full_name || 'الشيخ خالد السليم'} (${effectiveProfile?.email || 'khalid@kas.sa'})`}
             aria-label="الملف الشخصي"
           >
