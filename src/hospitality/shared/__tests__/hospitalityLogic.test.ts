@@ -1,0 +1,288 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEVICE_ONLINE_WINDOW_MS,
+  buildPairingUrl,
+  buildStationHoursWithMode,
+  classifyHospError,
+  extractCleanSchedule,
+  extractPairingCodeFromUrl,
+  findNextCommonOpenSlot,
+  formatPairingCode,
+  getDeviceStatus,
+  getStationOpenMode,
+  hoursToText,
+  isStationOpen,
+  isValidPairingCode,
+  normalizePairingCode,
+  parseEmailList,
+  parseHoursText,
+  toDeviceInsert,
+  validateDeviceDraft,
+} from '../hospitalityLogic';
+import {
+  enqueueHospitalityAction,
+  flushHospitalityOfflineQueue,
+  listQueuedHospitalityActions,
+} from '../hospOfflineQueue';
+import { HOSP_CATALOG_GALLERY, HOSP_COMPANY_BRANDING } from '../HospIcons';
+import {
+  cycleSoundVolumeMode,
+  getSoundVolumeMode,
+  hospSounds,
+  isContinuousAttentionRingActive,
+  isSoundMuted,
+  setSoundMuted,
+  setSoundVolumeMode,
+  startContinuousAttentionRing,
+  stopContinuousAttentionRing,
+} from '../soundEngine';
+import { isDocumentFullscreen, toggleDocumentFullscreen } from '../fullscreen';
+import {
+  DELIVERY_LANGUAGES,
+  DELIVERY_UI,
+  translateGuestSeatLabel,
+  translateItemOrModifier,
+} from '../../delivery/deliveryI18n';
+
+describe('pairing codes', () => {
+  it('normalizes separators and case', () => {
+    expect(normalizePairingCode(' abcd-efgh jkmn ')).toBe('ABCDEFGHJKMN');
+  });
+
+  it('accepts only 12 characters from the unambiguous alphabet', () => {
+    expect(isValidPairingCode('ABCD-EFGH-JKMN')).toBe(true);
+    expect(isValidPairingCode('ABCD-EFGH-JKM')).toBe(false);
+    // O, 0, I, 1 and L are excluded to avoid misreading on tablets
+    expect(isValidPairingCode('ABCD-EFGH-JKM0')).toBe(false);
+    expect(isValidPairingCode('ABCD-EFGH-JKMO')).toBe(false);
+    expect(isValidPairingCode('ABCD-EFGH-JKML')).toBe(false);
+  });
+
+  it('formats in groups of four', () => {
+    expect(formatPairingCode('abcdefghjkmn')).toBe('ABCD-EFGH-JKMN');
+  });
+
+  it('builds and parses the pairing link for cafe.kas-erp.com', () => {
+    const url = buildPairingUrl('abcd-efgh-jkmn');
+    expect(url).toBe('https://cafe.kas-erp.com/?pair=ABCDEFGHJKMN');
+    expect(extractPairingCodeFromUrl(url)).toBe('ABCDEFGHJKMN');
+    expect(extractPairingCodeFromUrl('https://cafe.kas-erp.com/#pair=ABCDEFGHJKMN')).toBe('ABCDEFGHJKMN');
+    expect(extractPairingCodeFromUrl('https://cafe.kas-erp.com/?pair=short')).toBeNull();
+    expect(extractPairingCodeFromUrl('not a url')).toBeNull();
+  });
+});
+
+describe('device status', () => {
+  const now = Date.parse('2026-12-14T10:00:00Z');
+
+  it('prioritizes revoked over everything', () => {
+    expect(getDeviceStatus({ revoked_at: '2026-12-14T09:00:00Z', paired_at: 'x', last_seen_at: new Date(now).toISOString() }, now)).toBe('revoked');
+  });
+
+  it('reports unpaired devices', () => {
+    expect(getDeviceStatus({ revoked_at: null, paired_at: null, last_seen_at: null }, now)).toBe('unpaired');
+  });
+
+  it('uses the online window for last_seen_at', () => {
+    const recent = new Date(now - DEVICE_ONLINE_WINDOW_MS + 1000).toISOString();
+    const stale = new Date(now - DEVICE_ONLINE_WINDOW_MS - 1000).toISOString();
+    expect(getDeviceStatus({ revoked_at: null, paired_at: recent, last_seen_at: recent }, now)).toBe('online');
+    expect(getDeviceStatus({ revoked_at: null, paired_at: stale, last_seen_at: stale }, now)).toBe('offline');
+  });
+});
+
+describe('device drafts', () => {
+  it('requires a place for location and station tablets', () => {
+    expect(validateDeviceDraft({ name: 'T1', role: 'location' })).not.toBeNull();
+    expect(validateDeviceDraft({ name: 'T1', role: 'station' })).not.toBeNull();
+    expect(validateDeviceDraft({ name: ' ', role: 'delivery' })).not.toBeNull();
+    expect(validateDeviceDraft({ name: 'T1', role: 'delivery' })).toBeNull();
+  });
+
+  it('clears foreign keys that do not match the role (DB CHECK constraint)', () => {
+    expect(toDeviceInsert({ company_id: 'SAF', name: ' Bar ', role: 'station', location_id: 'L', station_id: 'S' })).toEqual({
+      company_id: 'SAF',
+      name: 'Bar',
+      role: 'station',
+      location_id: null,
+      station_id: 'S',
+    });
+    expect(toDeviceInsert({ company_id: 'SAF', name: 'D', role: 'delivery', location_id: 'L', station_id: 'S' })).toMatchObject({
+      location_id: null,
+      station_id: null,
+    });
+  });
+});
+
+describe('opening hours', () => {
+  const hours = { sun: [['08:00', '17:00']] as Array<[string, string]>, fri: [] as Array<[string, string]> };
+
+  it('evaluates in the company time zone (Asia/Riyadh, UTC+3)', () => {
+    // Sunday 2026-12-13 07:30 UTC = 10:30 Riyadh -> open
+    expect(isStationOpen(hours, new Date('2026-12-13T07:30:00Z'), 'Asia/Riyadh')).toBe(true);
+    // Sunday 2026-12-13 14:30 UTC = 17:30 Riyadh -> closed
+    expect(isStationOpen(hours, new Date('2026-12-13T14:30:00Z'), 'Asia/Riyadh')).toBe(false);
+    // Friday -> closed
+    expect(isStationOpen(hours, new Date('2026-12-18T07:30:00Z'), 'Asia/Riyadh')).toBe(false);
+  });
+
+  it('parses and prints the admin text format', () => {
+    expect(parseHoursText('8:00-12:00, 13:00-17:00')).toEqual([
+      ['08:00', '12:00'],
+      ['13:00', '17:00'],
+    ]);
+    expect(parseHoursText('')).toEqual([]);
+    expect(parseHoursText('8 to 5')).toBeNull();
+    expect(parseHoursText('25:00-26:00')).toBeNull();
+    expect(hoursToText([['08:00', '17:00']])).toBe('08:00-17:00');
+    expect(parseHoursText('00:00-24:00')).toEqual([['00:00', '24:00']]);
+  });
+
+  it('supports 1-click force_open, force_closed, open_today, and restores saved schedule', () => {
+    const fridayClosed = new Date('2026-12-18T15:30:00Z'); // Friday 18:30 Riyadh
+    expect(isStationOpen(hours, fridayClosed, 'Asia/Riyadh')).toBe(false);
+
+    const forcedOpen = buildStationHoursWithMode(hours, 'force_open', 'Asia/Riyadh', fridayClosed);
+    expect(getStationOpenMode(forcedOpen)).toBe('force_open');
+    expect(isStationOpen(forcedOpen, fridayClosed, 'Asia/Riyadh')).toBe(true);
+
+    const forcedClosed = buildStationHoursWithMode(forcedOpen, 'force_closed', 'Asia/Riyadh', fridayClosed);
+    expect(getStationOpenMode(forcedClosed)).toBe('force_closed');
+    expect(isStationOpen(forcedClosed, fridayClosed, 'Asia/Riyadh')).toBe(false);
+
+    const restored = buildStationHoursWithMode(forcedClosed, 'schedule', 'Asia/Riyadh', fridayClosed);
+    expect(getStationOpenMode(restored)).toBe('schedule');
+    expect(extractCleanSchedule(restored).sun).toEqual([['08:00', '17:00']]);
+    expect(isStationOpen(restored, fridayClosed, 'Asia/Riyadh')).toBe(false);
+  });
+
+  it('finds the next common open slot when stations are currently closed', () => {
+    // Sunday 2026-12-13 14:35 UTC = 17:35 Riyadh (closed after 17:00) -> next open Monday 08:00 Riyadh (05:00 UTC)
+    const schedule = {
+      sun: [['08:00', '17:00']] as Array<[string, string]>,
+      mon: [['08:00', '17:00']] as Array<[string, string]>,
+    };
+    const nextSlot = findNextCommonOpenSlot(
+      [{ id: 'bar-1', opening_hours: schedule }],
+      ['bar-1'],
+      'Asia/Riyadh',
+      new Date('2026-12-13T14:35:00Z')
+    );
+    expect(nextSlot).not.toBeNull();
+    expect(nextSlot!.hhmm).toBe('08:00');
+    expect(nextSlot!.isTomorrowOrLater).toBe(true);
+    expect(isStationOpen(schedule, nextSlot!.date, 'Asia/Riyadh')).toBe(true);
+  });
+});
+
+describe('error classification', () => {
+  it('maps database errors to user facing kinds', () => {
+    expect(classifyHospError(new Error('hosp: device revoked or unknown'))).toBe('revoked');
+    expect(classifyHospError({ message: 'hosp: pairing code expired or already used' })).toBe('pairing_invalid');
+    expect(classifyHospError(new Error('hosp: device limit reached (20 of 20)'))).toBe('limit');
+    expect(classifyHospError(new Error('hosp: station closed: البار'))).toBe('station_closed');
+    expect(classifyHospError(new Error('hosp: item unavailable: حليب شوفان'))).toBe('item_unavailable');
+    expect(classifyHospError(new Error('hosp: invalid modifiers for group الحجم'))).toBe('invalid_modifiers');
+    expect(classifyHospError(new Error('hosp: order exceeds max_items_per_order (25)'))).toBe('order_limit');
+    expect(classifyHospError(new Error('hosp: session limit reached'))).toBe('session_limit');
+    expect(classifyHospError(new Error('hosp: rate limit exceeded'))).toBe('rate_limit');
+    expect(classifyHospError(new Error('new row violates row-level security policy'))).toBe('forbidden');
+    expect(classifyHospError(new Error('violates RESTRICT setting of foreign key constraint'))).toBe('open_orders');
+    expect(classifyHospError(new TypeError('Failed to fetch'))).toBe('network');
+  });
+});
+
+describe('manager email list', () => {
+  it('splits, lowercases, validates and de-duplicates', () => {
+    expect(parseEmailList('Host.SAF@kas.sa\nhost.saf@kas.sa, bad-email ; other@kas.sa')).toEqual(['host.saf@kas.sa', 'other@kas.sa']);
+  });
+});
+
+describe('visual catalog, branding, sound mute & offline queue', () => {
+  it('registers all 24 studio Saudi hospitality visuals and 6 company logos', () => {
+    expect(HOSP_CATALOG_GALLERY).toHaveLength(24);
+    expect(Object.keys(HOSP_COMPANY_BRANDING)).toEqual(
+      expect.arrayContaining(['HOLDING', 'SAF', 'YAQ', 'TOP', 'KAS', 'DAR'])
+    );
+  });
+
+  it('persists sound mute state safely', () => {
+    setSoundMuted(true);
+    expect(isSoundMuted()).toBe(true);
+    setSoundMuted(false);
+    expect(isSoundMuted()).toBe(false);
+  });
+
+  it('cycles kitchen loud alarm volume modes and fires kitchenOrderAlarm safely', () => {
+    setSoundVolumeMode('kitchen_max');
+    expect(getSoundVolumeMode()).toBe('kitchen_max');
+    expect(cycleSoundVolumeMode('kitchen_max')).toBe('normal');
+    expect(cycleSoundVolumeMode('normal')).toBe('loud');
+    expect(cycleSoundVolumeMode('loud')).toBe('kitchen_max');
+    expect(() => hospSounds.kitchenOrderAlarm()).not.toThrow();
+  });
+
+  it('starts and stops continuous KDS attention ringing cleanly', () => {
+    stopContinuousAttentionRing();
+    expect(isContinuousAttentionRingActive()).toBe(false);
+    startContinuousAttentionRing();
+    expect(isContinuousAttentionRingActive()).toBe(true);
+    // Starting twice is idempotent
+    startContinuousAttentionRing();
+    expect(isContinuousAttentionRingActive()).toBe(true);
+    stopContinuousAttentionRing();
+    expect(isContinuousAttentionRingActive()).toBe(false);
+  });
+
+  it('toggles fullscreen with CSS viewport fallback in headless environments', async () => {
+    expect(isDocumentFullscreen()).toBe(false);
+    const entered = await toggleDocumentFullscreen();
+    expect(entered).toBe(true);
+    expect(isDocumentFullscreen()).toBe(true);
+    const exited = await toggleDocumentFullscreen();
+    expect(exited).toBe(false);
+    expect(isDocumentFullscreen()).toBe(false);
+  });
+
+  it('provides 8 complete delivery runner languages with native item, modifier, and seat translations', () => {
+    expect(DELIVERY_LANGUAGES.map(l => l.code)).toEqual(['ar', 'en', 'ur', 'hi', 'bn', 'tl', 'ne', 'am']);
+    for (const lang of DELIVERY_LANGUAGES) {
+      const ui = DELIVERY_UI[lang.code];
+      expect(ui.title.length).toBeGreaterThan(3);
+      expect(ui.deliverToOfficeBtn.length).toBeGreaterThan(2);
+      expect(ui.services.water_refill.length).toBeGreaterThan(2);
+    }
+    expect(translateItemOrModifier('قهوة سعودية بالهيل والزعفران', null, 'ur').primary).toContain('سعودی');
+    expect(translateItemOrModifier('بدون سكر', null, 'bn').primary).toContain('চিনি ছাড়া');
+    expect(translateGuestSeatLabel('مقعد 4', 'hi')).toBe('सीट 4');
+    expect(translateGuestSeatLabel('ضيف 2', 'tl')).toBe('Bisita 2');
+  });
+
+  it('queues actions offline, preserves them on network errors, and flushes sequentially on reconnect', async () => {
+    await enqueueHospitalityAction({ action: 'create_order', n: 1 }, 'req-1');
+    await enqueueHospitalityAction({ action: 'add_round', n: 2 }, 'req-2');
+    expect((await listQueuedHospitalityActions()).length).toBeGreaterThanOrEqual(2);
+
+    // Simulate still offline: nothing dropped
+    const stillOffline = await flushHospitalityOfflineQueue(
+      async () => {
+        throw new Error('network: Failed to fetch');
+      },
+      err => String(err).includes('network')
+    );
+    expect(stillOffline.sent).toBe(0);
+    expect(stillOffline.remaining).toBe(2);
+
+    // Simulate back online: all queued mutations sent in FIFO order
+    const sentOrder: number[] = [];
+    const online = await flushHospitalityOfflineQueue(
+      async payload => {
+        sentOrder.push(Number(payload.n));
+      },
+      err => String(err).includes('network')
+    );
+    expect(online.sent).toBe(2);
+    expect(online.remaining).toBe(0);
+    expect(sentOrder).toEqual([1, 2]);
+  });
+});

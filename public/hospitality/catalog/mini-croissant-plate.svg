@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8f5f0"/>
+      <stop offset="100%" stop-color="#ede6db"/>
+    </linearGradient>
+    <radialGradient id="pedestal" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="488" rx="195" ry="26" fill="url(#pedestal)"/>
+  
+    <ellipse cx="400" cy="420" rx="225" ry="68" fill="#ffffff" stroke="#d8d4ce" stroke-width="5"/>
+    <path d="M276 410 C292 338, 412 324, 468 386 C488 408, 466 436, 434 426 C394 412, 342 414, 304 432 C280 440, 268 426, 276 410 Z" fill="#d9913b" stroke="#9c621e" stroke-width="4"/>
+    <path d="M332 350 C340 382, 340 398, 334 418 M384 346 C392 378, 392 396, 386 416 M432 358 C436 384, 434 402, 428 418" stroke="#9c621e" stroke-width="4" stroke-linecap="round" fill="none"/>
+  
+</svg>

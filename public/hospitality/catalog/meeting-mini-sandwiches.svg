@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f6f6f4"/>
+      <stop offset="100%" stop-color="#eaeae5"/>
+    </linearGradient>
+    <radialGradient id="pedestal" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="488" rx="195" ry="26" fill="url(#pedestal)"/>
+  
+    <ellipse cx="400" cy="424" rx="235" ry="68" fill="#ffffff" stroke="#d6d6d2" stroke-width="5"/>
+    <!-- Club Sandwich Triangles -->
+    <g stroke="#b8925a" stroke-width="4" stroke-linejoin="round">
+      <polygon points="270,425 365,335 405,425" fill="#f3dfc1"/>
+      <line x1="286" y1="410" x2="394" y2="410" stroke="#2f855a" stroke-width="7"/>
+      <polygon points="385,428 480,338 525,428" fill="#f3dfc1"/>
+      <line x1="400" y1="413" x2="512" y2="413" stroke="#c53030" stroke-width="7"/>
+    </g>
+  
+</svg>

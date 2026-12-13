@@ -94,6 +94,7 @@ const EwaaStandalonePortalPage = lazyWithRetry(() => import('./pages/EwaaStandal
 const SponsorshipTransferPage = lazyWithRetry(() => import('./pages/SponsorshipTransferPage').then(m => ({ default: m.SponsorshipTransferPage })));
 const TravelPage = lazyWithRetry(() => import('./pages/TravelPage').then(m => ({ default: m.TravelPage })));
 const ComplaintsPage = lazyWithRetry(() => import('./pages/ComplaintsPage').then(m => ({ default: m.ComplaintsPage })));
+const HospitalityPage = lazyWithRetry(() => import('./pages/HospitalityPage').then(m => ({ default: m.HospitalityPage })));
 const OfficesPage = lazyWithRetry(() => import('./pages/OfficesPage').then(m => ({ default: m.OfficesPage })));
 const FinancialRequestsPage = lazyWithRetry(() => import('./pages/FinancialRequestsPage').then(m => ({ default: m.FinancialRequestsPage })));
 const FinancePage = lazyWithRetry(() => import('./pages/FinancePage').then(m => ({ default: m.FinancePage })));
@@ -704,6 +705,10 @@ const MainContent: React.FC = () => {
       case 'compensation-claims':
       case 'csat-surveys':
         return <ComplaintsPage />;
+
+      case 'hospitality':
+      case 'hospitality-admin':
+        return <HospitalityPage />;
 
       case 'offices':
       case 'offices-list':

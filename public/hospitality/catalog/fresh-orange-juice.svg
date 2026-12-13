@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fbf6ee"/>
+      <stop offset="100%" stop-color="#f2e7d5"/>
+    </linearGradient>
+    <radialGradient id="pedestal" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="488" rx="195" ry="26" fill="url(#pedestal)"/>
+  
+  <line x1="432" y1="120" x2="392" y2="435" stroke="#141414" stroke-width="11" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="iced" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="58%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+  <path d="M304 185 L324 456 C326 472, 474 472, 476 456 L496 185 Z" fill="#ffffff" fill-opacity="0.88" stroke="#cfd6dc" stroke-width="4"/>
+  <path d="M314 212 L331 446 C333 458, 467 458, 469 446 L486 212 Z" fill="url(#iced)"/>
+  <g fill="#ffffff" fill-opacity="0.58" stroke="#ffffff" stroke-opacity="0.85" stroke-width="2">
+          <rect x="342" y="232" width="44" height="42" rx="10" transform="rotate(-10 364 253)"/>
+          <rect x="404" y="244" width="46" height="44" rx="10" transform="rotate(12 427 266)"/>
+          <rect x="366" y="288" width="46" height="42" rx="10" transform="rotate(6 389 309)"/>
+        </g>
+  <ellipse cx="400" cy="185" rx="96" ry="18" fill="#ffffff" fill-opacity="0.7" stroke="#cfd6dc" stroke-width="4"/>
+
+</svg>

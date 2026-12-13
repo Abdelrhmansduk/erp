@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f7f5f0"/>
+      <stop offset="100%" stop-color="#ece7dc"/>
+    </linearGradient>
+    <radialGradient id="pedestal" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="488" rx="195" ry="26" fill="url(#pedestal)"/>
+  
+    
+  <g fill="none" stroke="#141414" stroke-opacity="0.16" stroke-width="5" stroke-linecap="round">
+    <path d="M319 160 C305 132, 333 114, 319 86"/>
+    <path d="M355 150 C341 122, 369 104, 355 76"/>
+    <path d="M391 160 C377 132, 405 114, 391 86"/>
+  </g>
+    <!-- Traditional Saudi Dallah + Finjan -->
+    <path d="M325 220 C315 295, 292 355, 300 428 C306 462, 414 462, 420 428 C428 355, 405 295, 395 220 Z" fill="#c9a44c" stroke="#8c6d23" stroke-width="4"/>
+    <path d="M332 175 L388 175 L396 220 L324 220 Z" fill="#d9b760" stroke="#8c6d23" stroke-width="4"/>
+    <path d="M360 132 L344 175 L376 175 Z" fill="#c9a44c" stroke="#8c6d23" stroke-width="4"/>
+    <circle cx="360" cy="126" r="8" fill="#8c6d23"/>
+    <!-- Curved Beak Spout -->
+    <path d="M320 250 C258 242, 236 196, 224 176 C244 218, 268 278, 314 294 Z" fill="#d9b760" stroke="#8c6d23" stroke-width="4" stroke-linejoin="round"/>
+    <!-- Handle -->
+    <path d="M398 232 C454 236, 456 346, 412 362" fill="none" stroke="#8c6d23" stroke-width="12" stroke-linecap="round"/>
+    <!-- Finjan Cup -->
+    <path d="M466 392 L476 452 C480 466, 540 466, 544 452 L554 392 Z" fill="#ffffff" stroke="#cccccc" stroke-width="4"/>
+    <ellipse cx="510" cy="392" rx="44" ry="10" fill="#d4a84f" stroke="#cccccc" stroke-width="3"/>
+    <path d="M474 416 L546 416" stroke="#c9a44c" stroke-width="5"/>
+  
+</svg>

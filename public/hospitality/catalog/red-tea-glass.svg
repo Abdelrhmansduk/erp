@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8f4f1"/>
+      <stop offset="100%" stop-color="#ede5df"/>
+    </linearGradient>
+    <radialGradient id="pedestal" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="488" rx="195" ry="26" fill="url(#pedestal)"/>
+  
+    
+  <g fill="none" stroke="#141414" stroke-opacity="0.16" stroke-width="5" stroke-linecap="round">
+    <path d="M364 185 C350 157, 378 139, 364 111"/>
+    <path d="M400 175 C386 147, 414 129, 400 101"/>
+    <path d="M436 185 C422 157, 450 139, 436 111"/>
+  </g>
+    <!-- Istikana Tea Glass -->
+    <ellipse cx="400" cy="466" rx="125" ry="16" fill="#ffffff" stroke="#d4d4d4" stroke-width="4"/>
+    <path d="M336 225 C348 292, 352 332, 334 444 C338 458, 462 458, 466 444 C448 332, 452 292, 464 225 Z" fill="#fafcfd" stroke="#cfd6dc" stroke-width="4"/>
+    <path d="M342 258 C351 308, 353 342, 339 440 C343 451, 457 451, 461 440 C447 342, 449 308, 458 258 Z" fill="#9e2a1b"/>
+    <path d="M460 272 C502 276, 502 356, 456 364" fill="none" stroke="#cfd6dc" stroke-width="10" stroke-linecap="round"/>
+  
+</svg>

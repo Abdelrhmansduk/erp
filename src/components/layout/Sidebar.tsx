@@ -32,7 +32,7 @@ import {
   MessageSquare, Smartphone, MessagesSquare, Megaphone, Radio,
   GitPullRequest, Globe, FolderSync, UploadCloud, Settings, Sliders,
   History, Settings2, Lock, TrendingUp, PanelRightClose, PanelRightOpen,
-  ChevronsDownUp, ChevronsUpDown, Bell, Calculator, Tv, Sparkles,
+  ChevronsDownUp, ChevronsUpDown, Bell, Calculator, Tv, Sparkles, Coffee,
 } from 'lucide-react';
 
 const LUCIDE_ICONS: Record<string, React.FC<{ className?: string }>> = {
@@ -51,7 +51,7 @@ const LUCIDE_ICONS: Record<string, React.FC<{ className?: string }>> = {
   Wallet, BarChart4, FolderTree, Landmark, FolderKanban, BookOpen,
   MessageSquare, Smartphone, MessagesSquare, Megaphone, Radio,
   GitPullRequest, Globe, FolderSync, UploadCloud, Settings, Sliders,
-  History, Settings2, Folder, CircleDot, TrendingUp, Bell, Calculator, Tv, Sparkles,
+  History, Settings2, Folder, CircleDot, TrendingUp, Bell, Calculator, Tv, Sparkles, Coffee,
 };
 
 interface SidebarProps {

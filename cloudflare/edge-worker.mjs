@@ -2145,6 +2145,260 @@ export default {
       }
     }
 
+    // 7d-hosp. Office Hospitality Admin & Device Gateway (/api/hospitality-admin & /api/hospitality-device)
+    // Invokes service_role-only SECURITY DEFINER RPCs so zero anon/authenticated SECURITY DEFINER functions exist in public.
+    if ((path === '/api/hospitality-admin' || path === '/api/hospitality-device') && request.method === 'POST') {
+      const supabaseUrl = String(env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+      const serviceKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || '').trim();
+      if (!supabaseUrl || !serviceKey) {
+        return jsonResponse({ ok: false, error: 'Hospitality gateway not configured' }, 503);
+      }
+      try {
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body !== 'object') {
+          return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+        }
+        const action = typeof body.action === 'string' ? body.action.trim() : '';
+        const isUuid = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim());
+        let rpcName = '';
+        let rpcPayload = {};
+
+        if (path === '/api/hospitality-device') {
+          const appVersion = typeof body.appVersion === 'string' ? body.appVersion.slice(0, 40) : null;
+          if (action === 'pair') {
+            const code = typeof body.code === 'string' ? body.code.trim() : '';
+            if (!code || code.length > 32) {
+              return jsonResponse({ ok: false, error: 'hosp: invalid pairing code' }, 400);
+            }
+            rpcName = 'hosp_pair_device';
+            rpcPayload = { p_code: code, p_app_version: appVersion };
+          } else {
+            const token = typeof body.token === 'string' ? body.token.trim() : '';
+            if (token.length < 32 || token.length > 256) {
+              return jsonResponse({ ok: false, error: 'hosp: invalid device token' }, 401);
+            }
+            if (action === 'bootstrap' || action === 'heartbeat') {
+              rpcName = action === 'bootstrap' ? 'hosp_device_bootstrap' : 'hosp_device_heartbeat';
+              rpcPayload = { p_token: token, p_app_version: appVersion };
+            } else if (action === 'start_session') {
+              rpcName = 'hosp_start_session';
+              rpcPayload = {
+                p_token: token,
+                p_guest_name: typeof body.guestName === 'string' ? body.guestName.slice(0, 80) : null,
+                p_guest_count: Number(body.guestCount) > 0 ? Math.min(200, Number(body.guestCount)) : 1,
+              };
+            } else if (action === 'end_session') {
+              if (!isUuid(body.sessionId)) return jsonResponse({ ok: false, error: 'Invalid sessionId' }, 400);
+              rpcName = 'hosp_end_session';
+              rpcPayload = { p_token: token, p_session_id: body.sessionId.trim() };
+            } else if (action === 'location_state') {
+              rpcName = 'hosp_location_state';
+              rpcPayload = { p_token: token, p_session_id: isUuid(body.sessionId) ? body.sessionId.trim() : null };
+            } else if (action === 'create_order') {
+              if (!isUuid(body.clientRequestId) || !Array.isArray(body.items) || body.items.length === 0) {
+                return jsonResponse({ ok: false, error: 'Invalid order payload' }, 400);
+              }
+              rpcName = 'hosp_create_order';
+              rpcPayload = {
+                p_token: token,
+                p_client_request_id: body.clientRequestId.trim(),
+                p_items: body.items,
+                p_session_id: isUuid(body.sessionId) ? body.sessionId.trim() : null,
+                p_scheduled_for: typeof body.scheduledFor === 'string' && body.scheduledFor ? body.scheduledFor : null,
+                p_note: typeof body.note === 'string' ? body.note.slice(0, 240) : null,
+                p_guest_name: typeof body.guestName === 'string' ? body.guestName.slice(0, 80) : null,
+              };
+            } else if (action === 'add_round') {
+              if (!isUuid(body.orderId) || !isUuid(body.clientRequestId) || !Array.isArray(body.items) || body.items.length === 0) {
+                return jsonResponse({ ok: false, error: 'Invalid add_round payload' }, 400);
+              }
+              rpcName = 'hosp_add_round';
+              rpcPayload = {
+                p_token: token,
+                p_order_id: body.orderId.trim(),
+                p_client_request_id: body.clientRequestId.trim(),
+                p_items: body.items,
+              };
+            } else if (action === 'request_cancel') {
+              if (!isUuid(body.orderId)) return jsonResponse({ ok: false, error: 'Invalid orderId' }, 400);
+              rpcName = 'hosp_request_cancel';
+              rpcPayload = {
+                p_token: token,
+                p_order_id: body.orderId.trim(),
+                p_reason: typeof body.reason === 'string' ? body.reason.slice(0, 200) : null,
+              };
+            } else if (action === 'ack_apology') {
+              if (!isUuid(body.orderId)) return jsonResponse({ ok: false, error: 'Invalid orderId' }, 400);
+              rpcName = 'hosp_ack_apology';
+              rpcPayload = { p_token: token, p_order_id: body.orderId.trim() };
+            } else if (action === 'create_service_request') {
+              if (!isUuid(body.clientRequestId)) return jsonResponse({ ok: false, error: 'Invalid clientRequestId' }, 400);
+              rpcName = 'hosp_create_service_request';
+              rpcPayload = {
+                p_token: token,
+                p_client_request_id: body.clientRequestId.trim(),
+                p_service_type: String(body.serviceType || ''),
+                p_note: typeof body.note === 'string' ? body.note.slice(0, 200) : null,
+                p_session_id: isUuid(body.sessionId) ? body.sessionId.trim() : null,
+              };
+            } else if (action === 'rate_order') {
+              if (!isUuid(body.orderId)) return jsonResponse({ ok: false, error: 'Invalid orderId' }, 400);
+              rpcName = 'hosp_rate_order';
+              rpcPayload = {
+                p_token: token,
+                p_order_id: body.orderId.trim(),
+                p_rating: Math.max(1, Math.min(5, Number(body.rating) || 5)),
+              };
+            } else if (action === 'station_control_order') {
+              if (!isUuid(body.orderId)) return jsonResponse({ ok: false, error: 'Invalid orderId' }, 400);
+              rpcName = 'hosp_station_control_order';
+              rpcPayload = {
+                p_token: token,
+                p_order_id: body.orderId.trim(),
+                p_control: String(body.control || ''),
+                p_reason: typeof body.reason === 'string' ? body.reason.slice(0, 160) : null,
+              };
+            } else if (action === 'station_queue') {
+              rpcName = 'hosp_station_queue';
+              rpcPayload = { p_token: token };
+            } else if (action === 'station_set_item_status') {
+              const ids = Array.isArray(body.itemIds) ? body.itemIds.filter(isUuid).map((x) => x.trim()) : [];
+              if (ids.length === 0) return jsonResponse({ ok: false, error: 'Invalid itemIds' }, 400);
+              rpcName = 'hosp_station_set_item_status';
+              rpcPayload = {
+                p_token: token,
+                p_item_ids: ids,
+                p_status: String(body.status || ''),
+                p_reason: typeof body.reason === 'string' ? body.reason.slice(0, 200) : null,
+                p_also_mark_unavailable: Boolean(body.alsoMarkUnavailable),
+              };
+            } else if (action === 'station_resolve_cancel') {
+              if (!isUuid(body.orderId)) return jsonResponse({ ok: false, error: 'Invalid orderId' }, 400);
+              rpcName = 'hosp_station_resolve_cancel';
+              rpcPayload = { p_token: token, p_order_id: body.orderId.trim(), p_approve: Boolean(body.approve) };
+            } else if (action === 'station_toggle_item') {
+              if (!isUuid(body.menuItemId)) return jsonResponse({ ok: false, error: 'Invalid menuItemId' }, 400);
+              rpcName = 'hosp_station_toggle_item';
+              rpcPayload = { p_token: token, p_menu_item_id: body.menuItemId.trim(), p_is_available: Boolean(body.isAvailable) };
+            } else if (action === 'station_toggle_modifier') {
+              if (!isUuid(body.modifierId)) return jsonResponse({ ok: false, error: 'Invalid modifierId' }, 400);
+              rpcName = 'hosp_station_toggle_modifier';
+              rpcPayload = { p_token: token, p_modifier_id: body.modifierId.trim(), p_is_available: Boolean(body.isAvailable) };
+            } else if (action === 'station_set_open_mode') {
+              rpcName = 'hosp_station_set_open_mode';
+              rpcPayload = { p_token: token, p_mode: String(body.mode || '') };
+            } else if (action === 'delivery_queue') {
+              rpcName = 'hosp_delivery_queue';
+              rpcPayload = { p_token: token };
+            } else if (action === 'delivery_update') {
+              const ids = Array.isArray(body.orderIds) ? body.orderIds.filter(isUuid).map((x) => x.trim()) : [];
+              if (ids.length === 0) return jsonResponse({ ok: false, error: 'Invalid orderIds' }, 400);
+              rpcName = 'hosp_delivery_update';
+              rpcPayload = { p_token: token, p_order_ids: ids, p_status: String(body.status || '') };
+            } else {
+              return jsonResponse({ ok: false, error: 'Unsupported hospitality device action' }, 400);
+            }
+          }
+        } else {
+          const session = await requireAuthorizedKasSession(request, env);
+          if (!session.authorized) {
+            return jsonResponse({ ok: false, error: session.error || 'unauthorized' }, session.status || 401);
+          }
+          const companyId = typeof body.companyId === 'string' ? body.companyId.trim().toUpperCase() : '';
+          const actorArgs = {
+            p_actor_email: session.email,
+            p_actor_company: session.companyId || '',
+          };
+          if (action === 'issue_pairing_code') {
+            if (!isUuid(body.deviceId)) return jsonResponse({ ok: false, error: 'Invalid deviceId' }, 400);
+            rpcName = 'hosp_admin_issue_pairing_code';
+            rpcPayload = { p_device_id: body.deviceId.trim(), ...actorArgs };
+          } else if (action === 'revoke_device') {
+            if (!isUuid(body.deviceId)) return jsonResponse({ ok: false, error: 'Invalid deviceId' }, 400);
+            rpcName = 'hosp_admin_revoke_device';
+            rpcPayload = {
+              p_device_id: body.deviceId.trim(),
+              p_reason: typeof body.reason === 'string' ? body.reason.slice(0, 300) : null,
+              ...actorArgs,
+            };
+          } else if (action === 'archive_location') {
+            if (!isUuid(body.locationId)) return jsonResponse({ ok: false, error: 'Invalid locationId' }, 400);
+            rpcName = 'hosp_admin_archive_location';
+            rpcPayload = { p_location_id: body.locationId.trim(), ...actorArgs };
+          } else if (action === 'archive_station') {
+            if (!isUuid(body.stationId)) return jsonResponse({ ok: false, error: 'Invalid stationId' }, 400);
+            rpcName = 'hosp_admin_archive_station';
+            rpcPayload = { p_station_id: body.stationId.trim(), ...actorArgs };
+          } else if (action === 'seed_default_menu') {
+            if (!companyId) return jsonResponse({ ok: false, error: 'Invalid companyId' }, 400);
+            rpcName = 'hosp_admin_seed_default_menu';
+            rpcPayload = { p_company_id: companyId, ...actorArgs };
+          } else if (action === 'create_host_order') {
+            if (!companyId || !isUuid(body.locationId) || !Array.isArray(body.items) || body.items.length === 0) {
+              return jsonResponse({ ok: false, error: 'Invalid host order payload' }, 400);
+            }
+            rpcName = 'hosp_admin_create_host_order';
+            rpcPayload = {
+              p_company_id: companyId,
+              p_location_id: body.locationId.trim(),
+              p_items: body.items,
+              p_guest_name: typeof body.guestName === 'string' ? body.guestName.slice(0, 80) : null,
+              p_guest_count: Number(body.guestCount) > 0 ? Math.min(200, Number(body.guestCount)) : 1,
+              p_host_employee_name: typeof body.hostEmployeeName === 'string' ? body.hostEmployeeName.slice(0, 120) : null,
+              p_crm_client_id: typeof body.crmClientId === 'string' ? body.crmClientId.slice(0, 80) : null,
+              p_scheduled_for: typeof body.scheduledFor === 'string' && body.scheduledFor ? body.scheduledFor : null,
+              p_note: typeof body.note === 'string' ? body.note.slice(0, 240) : null,
+              ...actorArgs,
+            };
+          } else if (action === 'force_close_order') {
+            if (!isUuid(body.orderId)) return jsonResponse({ ok: false, error: 'Invalid orderId' }, 400);
+            rpcName = 'hosp_admin_force_close_order';
+            rpcPayload = {
+              p_order_id: body.orderId.trim(),
+              p_action: String(body.closeAction || ''),
+              p_reason: typeof body.reason === 'string' ? body.reason.slice(0, 200) : null,
+              ...actorArgs,
+            };
+          } else if (action === 'preview_monthly_journal') {
+            if (!companyId || typeof body.period !== 'string') return jsonResponse({ ok: false, error: 'Invalid period/companyId' }, 400);
+            rpcName = 'hosp_admin_preview_monthly_journal';
+            rpcPayload = { p_company_id: companyId, p_period: body.period.trim(), ...actorArgs };
+          } else if (action === 'generate_monthly_journal') {
+            if (!companyId || typeof body.period !== 'string') return jsonResponse({ ok: false, error: 'Invalid period/companyId' }, 400);
+            rpcName = 'hosp_admin_generate_monthly_journal';
+            rpcPayload = { p_company_id: companyId, p_period: body.period.trim(), ...actorArgs };
+          } else if (action === 'run_maintenance') {
+            rpcName = 'hosp_run_maintenance';
+            rpcPayload = {};
+          } else {
+            return jsonResponse({ ok: false, error: 'Unsupported hospitality admin action' }, 400);
+          }
+        }
+
+        const rpcResp = await fetch(`${supabaseUrl}/rest/v1/rpc/${rpcName}`, {
+          method: 'POST',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(rpcPayload),
+        });
+
+        const payload = await rpcResp.json().catch(() => null);
+        if (!rpcResp.ok) {
+          const msg =
+            (payload && typeof payload.message === 'string' && payload.message) ||
+            `Upstream HTTP ${rpcResp.status}`;
+          return jsonResponse({ ok: false, error: msg }, rpcResp.status);
+        }
+
+        return jsonResponse({ ok: true, data: payload });
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err) }, 500);
+      }
+    }
+
     // 7e. Faris & Noura Hybrid Voice (/api/tts) — static Salim/Noura clips -> KV cache -> Azure AI Speech
     if (path === '/api/tts') {
       return handleVoiceTts(request, env, ctx, url);

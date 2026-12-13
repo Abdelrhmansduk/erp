@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f3f7fa"/>
+      <stop offset="100%" stop-color="#e5eef5"/>
+    </linearGradient>
+    <radialGradient id="pedestal" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="488" rx="195" ry="26" fill="url(#pedestal)"/>
+  
+    <!-- Glass Bottle + Tumbler -->
+    <rect x="334" y="138" width="40" height="24" rx="5" fill="#141414"/>
+    <path d="M338 162 L338 206 L310 248 L310 456 C310 468, 398 468, 398 456 L398 248 L370 206 L370 162 Z" fill="#ffffff" stroke="#c5d4e0" stroke-width="4"/>
+    <path d="M316 276 L316 450 C316 460, 392 460, 392 450 L392 276 Z" fill="#d9eefb"/>
+    <rect x="320" y="318" width="68" height="62" rx="8" fill="#ffffff" stroke="#d0dce5" stroke-width="2"/>
+    <path d="M432 320 L442 456 C444 466, 516 466, 518 456 L528 320 Z" fill="#ffffff" stroke="#c5d4e0" stroke-width="4"/>
+    <path d="M439 362 L446 450 C448 458, 512 458, 514 450 L521 362 Z" fill="#d9eefb"/>
+  
+</svg>

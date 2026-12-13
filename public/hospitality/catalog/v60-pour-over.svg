@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f6f6f6"/>
+      <stop offset="100%" stop-color="#eaeaea"/>
+    </linearGradient>
+    <radialGradient id="pedestal" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <ellipse cx="400" cy="488" rx="195" ry="26" fill="url(#pedestal)"/>
+  
+    
+  <g fill="none" stroke="#141414" stroke-opacity="0.16" stroke-width="5" stroke-linecap="round">
+    <path d="M364 162 C350 134, 378 116, 364 88"/>
+    <path d="M400 152 C386 124, 414 106, 400 78"/>
+    <path d="M436 162 C422 134, 450 116, 436 88"/>
+  </g>
+    <!-- Glass Server + Ceramic V60 Dripper -->
+    <path d="M312 185 L488 185 L432 292 L368 292 Z" fill="#ffffff" stroke="#cfcfcf" stroke-width="4"/>
+    <rect x="348" y="290" width="104" height="12" rx="6" fill="#141414"/>
+    <path d="M336 304 L306 446 C304 466, 496 466, 494 446 L464 304 Z" fill="#f7fafc" fill-opacity="0.85" stroke="#cbd2d9" stroke-width="4"/>
+    <path d="M316 368 L309 444 C308 458, 492 458, 491 444 L484 368 Z" fill="#4a1f12"/>
+    <path d="M466 326 C518 332, 520 412, 486 422" fill="none" stroke="#141414" stroke-width="10" stroke-linecap="round"/>
+  
+</svg>

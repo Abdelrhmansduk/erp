@@ -54,3 +54,9 @@ mobile_app/*.apk
 # Graphify local knowledge graph outputs
 graphify-out/
 
+
+# Musaned RPA: browser sessions (cookies/tokens) and captured personal data must never be committed
+scripts/rpa/profiles/
+scripts/rpa/output/
+scripts/rpa/cache/
+dist-hospitality/

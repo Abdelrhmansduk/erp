@@ -5,6 +5,22 @@ const ttsPlugin = () => ({
   name: 'tts-api',
   configureServer(server: any) {
     server.middlewares.use(async (req: any, res: any, next: any) => {
+      if (req.url && (req.url.startsWith('/api/hospitality-device') || req.url.startsWith('/api/hospitality-admin'))) {
+        try {
+          // @ts-ignore - Dynamic import of pure ESM Node helper
+          const { handleHospitalityHttpRequest } = await import('./src/services/hospitalityGatewayServer.mjs');
+          await handleHospitalityHttpRequest(req, res);
+          return;
+        } catch (err: any) {
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'Hospitality gateway error' }));
+          }
+          return;
+        }
+      }
+
       if (req.url && req.url.startsWith('/api/hr-email-send')) {
         try {
           // @ts-ignore - Dynamic import of pure ESM Node helper

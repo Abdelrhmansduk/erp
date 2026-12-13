@@ -1,0 +1,18 @@
+{
+  "appId": "com.kaserp.hospitality",
+  "appName": "Al-Sulaim Hospitality",
+  "webDir": "../dist-hospitality",
+  "server": {
+    "url": "https://cafe.kas-erp.com",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#ffffff"
+  },
+  "plugins": {
+    "KeepAwake": {}
+  }
+}

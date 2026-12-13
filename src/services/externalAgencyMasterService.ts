@@ -2621,13 +2621,20 @@ export async function syncContractToMusanedFollowup(input: {
   paidAmountSar?: number;
   branchName?: string;
   stage?: TransactionStage;
+}, ctx?: {
+  /** Pre-loaded transactions (bulk mode) to avoid re-reading the store per row */
+  existing?: MusanedFollowupTransaction[];
+  /** Pre-loaded agencies (bulk mode) */
+  agencies?: UnifiedExternalAgency[];
+  /** When false, only builds the row without persisting (caller bulk-upserts) */
+  persist?: boolean;
 }): Promise<MusanedFollowupTransaction> {
   const cleanContractNo = String(input.musanedContractNo || input.internalContractNo || `MSN-${Date.now().toString().slice(-6)}`).trim();
   const compCode = (['SAF', 'TOP', 'YAQ', 'DAR'].includes(String(input.companyId || '').toUpperCase())
     ? String(input.companyId).toUpperCase()
     : 'SAF') as RecruitmentSubsidiaryCode;
 
-  const agencies = getUnifiedAgenciesSync();
+  const agencies = ctx?.agencies || getUnifiedAgenciesSync();
   const matchedAgency = input.agencyId
     ? agencies.find((a) => a.id === input.agencyId) || null
     : input.externalOfficeName
@@ -2640,7 +2647,7 @@ export async function syncContractToMusanedFollowup(input: {
   });
 
   const todayIso = new Date().toISOString().slice(0, 10);
-  const existing = await getMusanedTransactions(true);
+  const existing = ctx?.existing || (await getMusanedTransactions(true));
   const dup = existing.find(
     (t) => t.musaned_contract_no === cleanContractNo && t.company_id === compCode
   );
@@ -2652,14 +2659,24 @@ export async function syncContractToMusanedFollowup(input: {
       passport_number: input.passportNumber || dup.passport_number,
       agency_id: matchedAgency?.id || dup.agency_id,
       agency_canonical_name: matchedAgency?.name_ar || dup.agency_canonical_name,
+      client_name: input.clientName || dup.client_name,
+      client_national_id: input.clientNationalId || dup.client_national_id,
+      client_phone: input.clientPhone || dup.client_phone,
+      visa_number: input.visaNumber || dup.visa_number,
+      nationality: input.nationality || dup.nationality,
+      profession: input.profession || dup.profession,
+      paid_amount_sar: Number(input.paidAmountSar) > 0 ? Number(input.paidAmountSar) : dup.paid_amount_sar,
+      agency_raw_name: input.externalOfficeName || dup.agency_raw_name,
       updated_at: todayIso,
     };
-    await realErpDataStore.updateRecord<MusanedFollowupTransaction>(
-      'musaned_followup_transactions',
-      dup.id,
-      patch,
-      INITIAL_MUSANED_FOLLOWUP_TRANSACTIONS
-    );
+    if (ctx?.persist !== false) {
+      await realErpDataStore.updateRecord<MusanedFollowupTransaction>(
+        'musaned_followup_transactions',
+        dup.id,
+        patch,
+        INITIAL_MUSANED_FOLLOWUP_TRANSACTIONS
+      );
+    }
     return { ...dup, ...patch };
   }
 
@@ -2704,12 +2721,42 @@ export async function syncContractToMusanedFollowup(input: {
     updated_at: todayIso,
   };
 
-  await realErpDataStore.addRecord(
-    'musaned_followup_transactions',
-    newTx,
-    INITIAL_MUSANED_FOLLOWUP_TRANSACTIONS
-  );
+  if (ctx?.persist !== false) {
+    await realErpDataStore.addRecord(
+      'musaned_followup_transactions',
+      newTx,
+      INITIAL_MUSANED_FOLLOWUP_TRANSACTIONS
+    );
+  }
   return newTx;
+}
+
+/**
+ * Bulk variant for large Musaned imports: loads existing transactions and agencies ONCE,
+ * builds every row with the same rules as `syncContractToMusanedFollowup`, then writes them
+ * in chunked upserts.
+ */
+export async function bulkSyncContractsToMusanedFollowup(
+  inputs: Array<Parameters<typeof syncContractToMusanedFollowup>[0]>
+): Promise<{ total: number; inserted: number; updated: number }> {
+  if (!Array.isArray(inputs) || inputs.length === 0) return { total: 0, inserted: 0, updated: 0 };
+  const existing = [...(await getMusanedTransactions(true))];
+  const agencies = getUnifiedAgenciesSync();
+  const byId = new Map<string, MusanedFollowupTransaction>();
+
+  for (const input of inputs) {
+    const tx = await syncContractToMusanedFollowup(input, { existing, agencies, persist: false });
+    if (!byId.has(tx.id) && !existing.some((t) => t.id === tx.id)) {
+      existing.push(tx);
+    }
+    byId.set(tx.id, tx);
+  }
+
+  const res = await realErpDataStore.bulkUpsertRecords<MusanedFollowupTransaction>(
+    'musaned_followup_transactions',
+    Array.from(byId.values())
+  );
+  return { total: res.total, inserted: res.inserted, updated: res.updated };
 }
 
 export async function syncIngazDelegationToFollowup(input: {

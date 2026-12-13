@@ -1,0 +1,19 @@
+{
+  "name": "ضيافة مجموعة خالد السليم",
+  "short_name": "ضيافة السليم",
+  "description": "نظام طلبات الضيافة والكوفي والمطبخ لزوار المكاتب وقاعات الاجتماعات",
+  "start_url": "/",
+  "display": "fullscreen",
+  "background_color": "#ffffff",
+  "theme_color": "#141414",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "/hospitality/logos/group-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

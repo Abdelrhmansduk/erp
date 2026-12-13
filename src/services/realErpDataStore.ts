@@ -2180,6 +2180,108 @@ export const realErpDataStore = {
   },
 
   /**
+   * Bulk merge-upsert for large external imports (e.g. Musaned Tawtheeq RPA snapshots).
+   * - Merges incoming rows into the existing local store by `id` in ONE pass (no O(n^2) rewrites).
+   * - Pushes to Supabase in chunks so tens of thousands of rows never hit a single oversized request.
+   * - Does NOT trigger accounting postings (imported government records are not financial events).
+   */
+  async bulkUpsertRecords<T extends { id: string | number }>(
+    entityKey: string,
+    incoming: T[],
+    options: { chunkSize?: number } = {}
+  ): Promise<{ total: number; inserted: number; updated: number; cloudSynced: number; cloudPending: number }> {
+    const rows = (Array.isArray(incoming) ? incoming : []).filter(
+      (r) => r && r.id !== undefined && r.id !== null && String(r.id).trim() !== ''
+    );
+    const result = { total: rows.length, inserted: 0, updated: 0, cloudSynced: 0, cloudPending: 0 };
+    if (rows.length === 0) return result;
+
+    const activeCompany =
+      (typeof window !== 'undefined'
+        ? decryptStoragePayload(localStorage.getItem('alsulaim_active_company'))
+        : null) || 'SAF';
+    const supabaseTable = resolveSupabaseTableName(entityKey);
+
+    const current = getLocalStore<T>(entityKey, []);
+    const byId = new Map<string, T>();
+    for (const r of current) byId.set(String(r.id), r);
+
+    const changed: T[] = [];
+    for (const rec of rows) {
+      const recAny = rec as Record<string, any>;
+      const scoped = (
+        recAny.company_id || recAny.companyId || NO_COMPANY_ID_TABLES.has(supabaseTable)
+          ? rec
+          : { ...rec, company_id: activeCompany === 'all' ? 'SAF' : activeCompany }
+      ) as T;
+      const key = String(scoped.id);
+      const prev = byId.get(key);
+      if (prev) {
+        // Keep previous non-empty values when the new snapshot omits them
+        const merged: Record<string, any> = { ...(prev as Record<string, any>) };
+        for (const [k, v] of Object.entries(scoped as Record<string, any>)) {
+          if (v === undefined || v === null || v === '') continue;
+          merged[k] = v;
+        }
+        byId.set(key, merged as T);
+        changed.push(merged as T);
+        result.updated += 1;
+      } else {
+        byId.set(key, scoped);
+        changed.push(scoped);
+        result.inserted += 1;
+      }
+      clearDeletedRecordId(supabaseTable, scoped.id);
+    }
+
+    invalidateRemoteTableCache(entityKey);
+    const merged = Array.from(byId.values());
+    saveLocalStore(entityKey, merged);
+    syncEmployeeMirrorStore(entityKey, merged);
+
+    const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
+    if (isDummySupabase || isTestOrDemo || SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable)) {
+      return result;
+    }
+    if (
+      !canSyncEntityWithCloud(entityKey, supabaseTable, 'write') ||
+      isRemoteTableTemporarilyUnavailable(supabaseTable)
+    ) {
+      changed.forEach((r) => markPendingSyncId(supabaseTable, r.id));
+      result.cloudPending = changed.length;
+      return result;
+    }
+
+    const chunkSize = Math.max(50, Math.min(1000, options.chunkSize || 500));
+    for (let i = 0; i < changed.length; i += chunkSize) {
+      const chunk = changed.slice(i, i + chunkSize);
+      try {
+        const { error } = await executeResilientUpsert(
+          supabaseTable,
+          chunk as unknown as Array<Record<string, any>>
+        );
+        if (error) {
+          if (isMissingTableError(error)) markRemoteTableMissing(supabaseTable);
+          chunk.forEach((r) => markPendingSyncId(supabaseTable, r.id));
+          result.cloudPending += chunk.length;
+        } else {
+          chunk.forEach((r) => clearPendingSyncId(supabaseTable, r.id));
+          result.cloudSynced += chunk.length;
+        }
+      } catch (e) {
+        chunk.forEach((r) => markPendingSyncId(supabaseTable, r.id));
+        result.cloudPending += chunk.length;
+        console.warn(`bulkUpsertRecords chunk failed for ${entityKey}`, e);
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('erp-data-updated'));
+    }
+    return result;
+  },
+
+  /**
    * Trigger double-entry accounting posting & cross-module synchronization automatically.
    * Surfaces journalEngine validation/fiscal-period lock errors instead of silently creating orphaned records.
    */

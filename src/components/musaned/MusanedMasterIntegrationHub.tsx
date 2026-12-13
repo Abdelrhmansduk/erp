@@ -11,6 +11,8 @@ import { Badge } from '../ui/Badge';
 import { useAppStore } from '../../stores/appStore';
 import { musanedLifecycleEngine } from '../../services/musanedLifecycleEngine';
 import { realErpDataStore } from '../../services/realErpDataStore';
+import { pullAndSyncAllMusanedInOrder } from '../../services/musanedPullSyncService';
+import { distributeMusanedRpaSnapshot } from '../../services/musanedRpaAutoDistributor';
 
 export const MusanedMasterIntegrationHub: React.FC = () => {
   const { addNotification } = useAppStore();
@@ -101,16 +103,54 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
   const checkedDone = Object.values(checkedItems).filter(Boolean).length;
   const checkedPct = checkedTotal > 0 ? Math.round((checkedDone / checkedTotal) * 100) : 0;
 
-  const handleTriggerSync = () => {
+  const handleTriggerSync = async () => {
     setIsSimulatingSync(true);
-    setTimeout(() => {
-      setIsSimulatingSync(false);
+    try {
+      const result = await pullAndSyncAllMusanedInOrder({
+        companyId: (selectedCompany === 'SAF' ? 'SAF' : 'WAS') as any,
+        environment: 'PRODUCTION',
+      });
+      const modeLabel =
+        result.package1Contracts.upstreamMode === 'LIVE_M2M' ? 'ربط حي (LIVE_M2M)' : 'وضع المحاكاة المعتمد (Sandbox)';
       addNotification({
-        title: 'اكتمال المزامنة مع مساند',
-        message: `تمت مطابقة ${contracts.length} عقداً و${vouchers.length} سنداً مالياً مسجلاً دون أي تعارضات (Zero Mismatch).`,
+        title: 'اكتمال المزامنة المرتبة مع مساند',
+        message: `[${modeLabel}] تم سحب ${result.totalSyncedRecords} سجل (عقود: ${result.package1Contracts.syncedContractsCount}، متابعة: ${result.package2Followup.syncedCount}، شكاوى: ${result.package3Complaints.syncedCount}، استردادات: ${result.package3Refunds.syncedCount}، نقل كفالات: ${result.package3Transfers.syncedCount}).`,
         type: 'success',
       });
-    }, 1200);
+    } catch (err) {
+      addNotification({
+        title: 'تعذّر السحب المباشر من بوابة مساند',
+        message: err instanceof Error ? err.message : 'تأكد من جلسة الدخول أو استخدم أداة RPA / الاستيراد.',
+        type: 'warning',
+      });
+    } finally {
+      setIsSimulatingSync(false);
+    }
+  };
+
+  const handleImportRpaSnapshot = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsSimulatingSync(true);
+    try {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      const res = await distributeMusanedRpaSnapshot(json);
+      addNotification({
+        title: 'تم ترحيل وتوزيع بيانات مساند على الفروع بنجاح',
+        message: `تم توزيع ${res.totalDistributed} سجل على الفروع (${res.branchesTouched.join(', ') || res.defaultCompanyId}): عقود ${res.contractsSynced}، متابعة ${res.followupSynced}، عملاء ${res.clientsSynced}، مرشحين ${res.cvsSynced}، مكاتب خارجية ${res.externalOfficesSynced}، شكاوى ${res.complaintsSynced}، نقل كفالة ${res.transfersSynced}، تفاصيل مدمجة ${res.detailsMerged}.`,
+        type: 'success',
+      });
+    } catch (err) {
+      addNotification({
+        title: 'فشل قراءة ملف مساند RPA',
+        message: err instanceof Error ? err.message : 'تأكد من اختيار ملف JSON الناتج من scripts/rpa/output.',
+        type: 'warning',
+      });
+    } finally {
+      setIsSimulatingSync(false);
+    }
   };
 
   return (
@@ -180,6 +220,20 @@ export const MusanedMasterIntegrationHub: React.FC = () => {
               <RefreshCw className={`w-4 h-4 ml-1.5 text-[#141414] ${isSimulatingSync ? 'animate-spin' : ''}`} />
               <span>{isSimulatingSync ? 'جاري المزامنة اللحظية...' : 'مزامنة فورية شاملة (Idempotent Sync)'}</span>
             </button>
+            <label
+              className="button-outline-on-dark cursor-pointer inline-flex items-center"
+              style={{ fontSize: '12px', padding: '8px 18px', minHeight: '38px' }}
+            >
+              <Database className="w-4 h-4 ml-1.5" />
+              <span>ترحيل وتوزيع ملف RPA (JSON)</span>
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportRpaSnapshot}
+                disabled={isSimulatingSync}
+                className="hidden"
+              />
+            </label>
             <a
               href="https://visa.musaned.com.sa/takamol/auth/login"
               target="_blank"

@@ -31,6 +31,7 @@ export const SIDEBAR_MENU: NavItem[] = [
       { id: 'microsoft-center', title: 'مركز تكامل Microsoft 365 & Teams', icon: 'Layers', href: 'microsoft-center' },
       { id: 'gov-integrations', title: 'مركز التكامل والربط الحكومي الموحد', icon: 'ShieldCheck', href: 'gov-integrations', badge: '11 جهة', badgeType: 'primary' },
       { id: 'activity-log', title: 'سجل الرقابة والتدقيق الأمني للحركات', icon: 'History', href: 'activity-log' },
+      { id: 'hospitality', title: 'إدارة الضيافة (طلبات الكوفي والمطبخ للزوار)', icon: 'Coffee', href: 'hospitality' },
       { id: 'settings', title: 'إعدادات المنظومة والنسخ الاحتياطي', icon: 'Settings2', href: 'settings' },
       { id: 'module-visibility', title: 'إظهار وإخفاء الأقسام والفروع', icon: 'Sliders', href: 'module-visibility' },
     ],
