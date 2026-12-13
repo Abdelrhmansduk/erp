@@ -142,7 +142,10 @@ export function buildDeviceRpc(body) {
         },
       };
     case 'station_queue':
-      return { rpcName: 'hosp_station_queue', rpcArgs: { p_token: token } };
+      return {
+        rpcName: 'hosp_station_queue',
+        rpcArgs: { p_token: token, p_include_all: Boolean(body.includeAll) },
+      };
     case 'station_set_item_status': {
       const ids = Array.isArray(body.itemIds) ? body.itemIds.filter(isUuid).map((x) => x.trim()) : [];
       if (ids.length === 0) return { error: 'Invalid itemIds', status: 400 };

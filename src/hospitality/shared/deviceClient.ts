@@ -289,9 +289,9 @@ export async function rateDeliveredOrder(orderId: string, rating: number): Promi
 
 /* ---------- KDS (Barista & Kitchen) ---------- */
 
-export async function fetchStationQueue(): Promise<HospStationQueue> {
+export async function fetchStationQueue(includeAll = true): Promise<HospStationQueue> {
   const token = requireToken();
-  return callDeviceGateway<HospStationQueue>({ action: 'station_queue', token });
+  return callDeviceGateway<HospStationQueue>({ action: 'station_queue', token, includeAll });
 }
 
 export async function setStationItemsStatus(input: {

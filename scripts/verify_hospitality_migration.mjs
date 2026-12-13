@@ -15,6 +15,7 @@ const MIGRATIONS = [
   'supabase/migrations/20261215030000_hospitality_fixes_kds_override_and_modifiers.sql',
   'supabase/migrations/20261215040000_fix_hospitality_media_bucket_listing_policy.sql',
   'supabase/migrations/20261215050000_hospitality_order_source_device_tracking.sql',
+  'supabase/migrations/20261215060000_fix_kitchen_order_reception_and_unified_kds.sql',
 ];
 const db = new PGlite({ extensions: { pgcrypto } });
 
@@ -516,6 +517,36 @@ const delQWithDevice = await as('service_role', null, async () =>
 const delPrepCard = delQWithDevice.preparing_orders.find(p => p.id === visitorReopenedOrder.id);
 check('Delivery queue exposes location_name and source device_name across preparing and ready orders',
   delPrepCard?.location_name === 'Reception' && delPrepCard?.device_name === 'Reception Tab');
+
+// --- Single-Tablet Kitchen Reception & Acceptance Fallback (exact TOP company live scenario)
+await as('service_role', null, () =>
+  db.query(`SELECT public.hosp_admin_revoke_device($1, 'No separate bar tablet', 'a.salif.dev@kas.sa', 'HOLDING')`, [yaqSetup.barDev]));
+
+const drinkForKitchenFallback = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_create_order($1, '99999999-9999-4999-8999-999999999999'::uuid, $2::jsonb) AS r`,
+    [locTok, JSON.stringify([{ menu_item_id: yaqSetup.coffee, qty: 2 }])])).r);
+
+const kitQUnified = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_station_queue($1, FALSE) AS r`, [kitTok])).r);
+const kitReceivedBarCard = kitQUnified.active_orders.find(o => o.order_id === drinkForKitchenFallback.id);
+check('Kitchen KDS automatically receives Coffee Bar drink orders when Bar has no active paired tablet',
+  !!kitReceivedBarCard &&
+  kitReceivedBarCard.items.length === 1 &&
+  Array.isArray(kitQUnified.unstaffed_station_ids) &&
+  kitQUnified.unstaffed_station_ids.includes(yaqSetup.bar));
+
+const kitAcceptRes = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_station_set_item_status($1, ARRAY[$2::uuid], 'preparing') AS r`,
+    [kitTok, kitReceivedBarCard.items[0].id])).r);
+const kitReadyRes = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_station_set_item_status($1, ARRAY[$2::uuid], 'ready') AS r`,
+    [kitTok, kitReceivedBarCard.items[0].id])).r);
+const delQAfterKitReady = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_delivery_queue($1) AS r`, [delTok])).r);
+check('Kitchen KDS accepts (preparing) and finishes (ready) Coffee Bar drinks seamlessly into Delivery queue',
+  kitAcceptRes.ok === true &&
+  kitReadyRes.ok === true &&
+  delQAfterKitReady.orders.some(o => o.id === drinkForKitchenFallback.id && o.status === 'ready'));
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

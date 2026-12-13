@@ -365,6 +365,8 @@ export interface HospKdsCardItem {
   id: string;
   round_no: number;
   menu_item_id: string;
+  station_id?: string;
+  station_name?: string | null;
   name_ar: string;
   icon_key: string | null;
   qty: number;
@@ -413,7 +415,15 @@ export interface HospKdsScheduledCard {
   guest_name: string | null;
   host_employee_name?: string | null;
   order_note: string | null;
-  items: Array<{ id: string; name_ar: string; qty: number; guest_label: string | null; note: string | null }>;
+  items: Array<{
+    id: string;
+    station_id?: string;
+    station_name?: string | null;
+    name_ar: string;
+    qty: number;
+    guest_label: string | null;
+    note: string | null;
+  }>;
 }
 
 export interface HospKdsBatchItem {
@@ -443,6 +453,7 @@ export interface HospKdsServiceRequest {
 }
 
 export interface HospStationQueue {
+  unstaffed_station_ids?: string[];
   active_orders: HospKdsCard[];
   service_requests?: HospKdsServiceRequest[];
   scheduled_orders: HospKdsScheduledCard[];

@@ -2260,7 +2260,7 @@ export default {
               };
             } else if (action === 'station_queue') {
               rpcName = 'hosp_station_queue';
-              rpcPayload = { p_token: token };
+              rpcPayload = { p_token: token, p_include_all: Boolean(body.includeAll) };
             } else if (action === 'station_set_item_status') {
               const ids = Array.isArray(body.itemIds) ? body.itemIds.filter(isUuid).map((x) => x.trim()) : [];
               if (ids.length === 0) return jsonResponse({ ok: false, error: 'Invalid itemIds' }, 400);

@@ -84,16 +84,22 @@ const SERVICE_LABELS_AR: Record<HospServiceRequestType, string> = {
 
 type KdsFilter = 'all' | 'unstarted' | 'preparing' | 'late' | 'hold';
 
+const KDS_ALL_STATIONS_STORAGE_KEY = 'hosp.kds.all_stations.v1';
+
+function readStoredAllStationsMode(): boolean {
+  try {
+    const raw = localStorage.getItem(KDS_ALL_STATIONS_STORAGE_KEY);
+    if (raw === '0') return false;
+    if (raw === '1') return true;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
 export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) {
   const station = data.station;
-  const stationMenu = data.menu.stations.find(s => s.id === station?.id);
-  const open = stationMenu ? isStationOpen(stationMenu.opening_hours, new Date(), data.company.timezone) : false;
-  const openMode = getStationOpenMode(stationMenu?.opening_hours);
-  const stationItems = useMemo(
-    () => data.menu.items.filter(i => i.station_id === station?.id),
-    [data.menu.items, station?.id]
-  );
-
+  const [allStationsMode, setAllStationsMode] = useState<boolean>(() => readStoredAllStationsMode());
   const [audioReady, setAudioReady] = useState(() => isAudioUnlocked());
   const [soundMuted, setMutedState] = useState(() => isSoundMuted());
   const [stockSearch, setStockSearch] = useState('');
@@ -108,11 +114,40 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
   const [tab, setTab] = useState<'active' | 'scheduled' | 'stock' | 'delivery'>('active');
   const [filter, setFilter] = useState<KdsFilter>('all');
   const [queue, setQueue] = useState<HospStationQueue>({
+    unstaffed_station_ids: [],
     active_orders: [],
     service_requests: [],
     scheduled_orders: [],
     batch_summary: [],
   });
+
+  const unstaffedIds = queue.unstaffed_station_ids ?? [];
+  const servedStations = useMemo(() => {
+    if (allStationsMode) return data.menu.stations;
+    return data.menu.stations.filter(s => s.id === station?.id || unstaffedIds.includes(s.id));
+  }, [allStationsMode, data.menu.stations, station?.id, unstaffedIds]);
+
+  const stationMenu = data.menu.stations.find(s => s.id === station?.id);
+  const open = useMemo(() => {
+    const targets = servedStations.length > 0 ? servedStations : stationMenu ? [stationMenu] : [];
+    if (targets.length === 0) return false;
+    return targets.every(s => isStationOpen(s.opening_hours, new Date(), data.company.timezone));
+  }, [servedStations, stationMenu, data.company.timezone]);
+  const openMode = getStationOpenMode(stationMenu?.opening_hours);
+  const stationItems = useMemo(() => {
+    if (allStationsMode) return data.menu.items;
+    return data.menu.items.filter(i => i.station_id === station?.id || unstaffedIds.includes(i.station_id));
+  }, [allStationsMode, data.menu.items, station?.id, unstaffedIds]);
+
+  const toggleAllStationsMode = () => {
+    const next = !allStationsMode;
+    setAllStationsMode(next);
+    try {
+      localStorage.setItem(KDS_ALL_STATIONS_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
   const [nowMs, setNowMs] = useState(Date.now());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -130,7 +165,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
 
   const loadQueue = useCallback(async () => {
     try {
-      const q = await fetchStationQueue();
+      const q = await fetchStationQueue(allStationsMode);
       if (knownOrders.current !== null) {
         let playedCancel = false;
         let playedRound = false;
@@ -173,7 +208,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
     } catch (e) {
       setError(hospErrorMessage(e));
     }
-  }, []);
+  }, [allStationsMode]);
 
   useEffect(() => {
     void loadQueue();
@@ -534,7 +569,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
             className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#141414]"
           >
             <Play className="h-4 w-4" />
-            <span>تم الانتباه وبدء التحضير للكل</span>
+            <span>استلام وبدء التحضير للكل</span>
           </button>
         </div>
       )}
@@ -581,6 +616,24 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
         </nav>
 
         <div className="flex flex-wrap items-center gap-2">
+          {data.menu.stations.length > 1 && (
+            <button
+              type="button"
+              onClick={toggleAllStationsMode}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                allStationsMode
+                  ? 'bg-[#141414] text-white'
+                  : 'bg-[#f3f3f3] text-[#141414] hover:bg-[#e5e5e5]'
+              }`}
+              title="التبديل بين استلام جميع طلبات الضيافة (مطبخ + بار) أو طلبات هذا القسم فقط"
+            >
+              {allStationsMode
+                ? 'استلام: كل الطلبات (مطبخ + بار)'
+                : unstaffedIds.length > 0
+                  ? 'استلام: قسمي + الأقسام غير المربوطة'
+                  : `استلام: ${station?.name ?? 'قسمي فقط'}`}
+            </button>
+          )}
           <span className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${open ? 'bg-[#eaf6ef] text-[#146c43]' : 'bg-[#fff4e5] text-[#8a4b00]'}`}>
             {open
               ? openMode === 'force_open'
@@ -917,10 +970,17 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
                             <div className="flex items-start gap-2.5">
                               <SquircleIcon icon={item.icon_key} size="sm" active={item.status === 'preparing'} />
                               <div>
-                                <div className="text-lg font-semibold leading-snug">
-                                  {item.qty}x {item.name_ar}
+                                <div className="flex flex-wrap items-center gap-1.5 text-lg font-semibold leading-snug">
+                                  <span>
+                                    {item.qty}x {item.name_ar}
+                                  </span>
+                                  {item.station_name && item.station_id && item.station_id !== station?.id && (
+                                    <span className="rounded-full bg-[#f3f3f3] px-2 py-0.5 text-[11px] font-semibold text-[#707070]">
+                                      {item.station_name}
+                                    </span>
+                                  )}
                                   {item.round_no > 1 && (
-                                    <span className="ms-1.5 rounded-full bg-[#fff4e5] px-2 py-0.5 text-xs text-[#8a4b00]">
+                                    <span className="rounded-full bg-[#fff4e5] px-2 py-0.5 text-xs text-[#8a4b00]">
                                       إضافة #{item.round_no}
                                     </span>
                                   )}
@@ -968,7 +1028,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
                                 {item.status === 'new' ? (
                                   <>
                                     <Play className="h-3 w-3" />
-                                    <span>بدء</span>
+                                    <span>استلام</span>
                                   </>
                                 ) : item.status === 'preparing' ? (
                                   <>
@@ -1016,7 +1076,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
                         {hasNew ? (
                           <>
                             <Play className="h-5 w-5" />
-                            <span>بدء التحضير للبطاقة كاملة</span>
+                            <span>استلام الطلب وبدء التحضير</span>
                           </>
                         ) : (
                           <>
