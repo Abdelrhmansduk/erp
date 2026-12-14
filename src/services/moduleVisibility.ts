@@ -403,19 +403,26 @@ async function upsertRemoteScopeRow(
   ) {
     return { synced: true, error: null };
   }
+  const normalizedScope = String(scopeKey || '').trim();
+  if (!normalizedScope) {
+    return { synced: false, error: 'Invalid empty visibility scope' };
+  }
   try {
-    await supabase.from(REMOTE_TABLE).upsert(
+    const { error } = await supabase.from(REMOTE_TABLE).upsert(
       {
-        scope: scopeKey,
+        scope: normalizedScope,
         hidden_ids: encodedIds,
         updated_by: effectiveActor,
         updated_at: updatedAt || new Date().toISOString(),
       },
       { onConflict: 'scope' }
     );
+    if (error) {
+      return { synced: false, error: error.message };
+    }
     return { synced: true, error: null };
-  } catch {
-    return { synced: true, error: null };
+  } catch (err) {
+    return { synced: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

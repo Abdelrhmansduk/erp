@@ -21,6 +21,8 @@ import { journalEngine } from './accounting/journalEngine';
 import { erpIndexedStorage } from './storage/erpIndexedStorage';
 import { realErpDataStore } from './realErpDataStore';
 import { authService } from './authService';
+import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
+import { initBrowserCryptoVault } from './cryptoVaultService';
 import {
   intakeObservation,
   validateTransferEligibilityAndReplacement,
@@ -94,7 +96,66 @@ class ShelterTransferStore {
         }
         void this.syncFromSupabaseCloud();
       });
+      void initBrowserCryptoVault()
+        .then(() => {
+          this.rehydrateFromEncryptedLocal();
+          return Promise.all(Object.values(STORAGE_KEYS).map((k) => erpIndexedStorage.getAsync(k)));
+        })
+        .then(() => {
+          this.hydrateFromCloudKv();
+        })
+        .catch(() => {});
       void this.syncFromSupabaseCloud();
+    }
+  }
+
+  private readEncryptedLocal<T>(key: string, fallback: T): { value: T; awaitingVault: boolean } {
+    try {
+      if (typeof localStorage === 'undefined') {
+        return { value: fallback, awaitingVault: false };
+      }
+      const raw = localStorage.getItem(key);
+      if (!raw) {
+        return { value: fallback, awaitingVault: false };
+      }
+      const plain = decryptStoragePayload(raw);
+      if (plain === null) {
+        return { value: fallback, awaitingVault: raw.startsWith('ENC2S:') };
+      }
+      const parsed = JSON.parse(plain) as T;
+      return { value: parsed ?? fallback, awaitingVault: false };
+    } catch {
+      return { value: fallback, awaitingVault: false };
+    }
+  }
+
+  private writeEncryptedLocal(key: string, value: unknown): void {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, encryptStoragePayload(JSON.stringify(value)));
+  }
+
+  private rehydrateFromEncryptedLocal(): void {
+    const w = this.readEncryptedLocal<WorkerProfile[]>(STORAGE_KEYS.WORKERS, []);
+    if (Array.isArray(w.value) && w.value.length > this.workers.length) this.workers = w.value;
+
+    const fs = this.readEncryptedLocal<WorkerFirstSponsor[]>(STORAGE_KEYS.FIRST_SPONSORS, []);
+    if (Array.isArray(fs.value) && fs.value.length > this.firstSponsors.length) this.firstSponsors = fs.value;
+
+    const acc = this.readEncryptedLocal<AccommodationCase[]>(STORAGE_KEYS.ACCOMMODATION_CASES, []);
+    if (Array.isArray(acc.value) && acc.value.length > this.accommodationCases.length) this.accommodationCases = acc.value;
+
+    const tr = this.readEncryptedLocal<TransferCase[]>(STORAGE_KEYS.TRANSFER_CASES, []);
+    if (Array.isArray(tr.value) && tr.value.length > this.transferCases.length) this.transferCases = tr.value;
+
+    const fu = this.readEncryptedLocal<ClientFollowUp[]>(STORAGE_KEYS.FOLLOW_UPS, []);
+    if (Array.isArray(fu.value) && fu.value.length > this.followUps.length) this.followUps = fu.value;
+
+    const tl = this.readEncryptedLocal<WorkerMovementTimeline[]>(STORAGE_KEYS.TIMELINE, []);
+    if (Array.isArray(tl.value) && tl.value.length > this.timeline.length) this.timeline = tl.value;
+
+    const da = this.readEncryptedLocal<string[]>(STORAGE_KEYS.DISMISSED_ALERTS, []);
+    if (Array.isArray(da.value) && da.value.length > 0) {
+      for (const id of da.value) this.dismissedAlertIds.add(id);
     }
   }
 
@@ -112,32 +173,32 @@ class ShelterTransferStore {
       let changed = false;
       if (Array.isArray(rw) && rw.length > 0) {
         this.workers = rw;
-        localStorage.setItem(STORAGE_KEYS.WORKERS, JSON.stringify(rw));
+        this.writeEncryptedLocal(STORAGE_KEYS.WORKERS, rw);
         changed = true;
       }
       if (Array.isArray(rfs) && rfs.length > 0) {
         this.firstSponsors = rfs;
-        localStorage.setItem(STORAGE_KEYS.FIRST_SPONSORS, JSON.stringify(rfs));
+        this.writeEncryptedLocal(STORAGE_KEYS.FIRST_SPONSORS, rfs);
         changed = true;
       }
       if (Array.isArray(racc) && racc.length > 0) {
         this.accommodationCases = racc;
-        localStorage.setItem(STORAGE_KEYS.ACCOMMODATION_CASES, JSON.stringify(racc));
+        this.writeEncryptedLocal(STORAGE_KEYS.ACCOMMODATION_CASES, racc);
         changed = true;
       }
       if (Array.isArray(rtr) && rtr.length > 0) {
         this.transferCases = rtr;
-        localStorage.setItem(STORAGE_KEYS.TRANSFER_CASES, JSON.stringify(rtr));
+        this.writeEncryptedLocal(STORAGE_KEYS.TRANSFER_CASES, rtr);
         changed = true;
       }
       if (Array.isArray(rfu) && rfu.length > 0) {
         this.followUps = rfu;
-        localStorage.setItem(STORAGE_KEYS.FOLLOW_UPS, JSON.stringify(rfu));
+        this.writeEncryptedLocal(STORAGE_KEYS.FOLLOW_UPS, rfu);
         changed = true;
       }
       if (Array.isArray(rtl) && rtl.length > 0) {
         this.timeline = rtl;
-        localStorage.setItem(STORAGE_KEYS.TIMELINE, JSON.stringify(rtl));
+        this.writeEncryptedLocal(STORAGE_KEYS.TIMELINE, rtl);
         changed = true;
       }
       if (changed && typeof window !== 'undefined') {
@@ -166,32 +227,39 @@ class ShelterTransferStore {
   private init() {
     if (this.isInitialized) return;
 
-    // Load from LocalStorage or initialize with Seeds
+    // Load from encrypted or legacy plain LocalStorage or initialize with Seeds
     try {
-      const storedWorkers = localStorage.getItem(STORAGE_KEYS.WORKERS);
-      this.workers = storedWorkers ? JSON.parse(storedWorkers) : [];
+      const w = this.readEncryptedLocal<WorkerProfile[]>(STORAGE_KEYS.WORKERS, SEED_WORKERS);
+      const fs = this.readEncryptedLocal<WorkerFirstSponsor[]>(STORAGE_KEYS.FIRST_SPONSORS, SEED_FIRST_SPONSORS);
+      const acc = this.readEncryptedLocal<AccommodationCase[]>(STORAGE_KEYS.ACCOMMODATION_CASES, SEED_ACCOMMODATIONS);
+      const tr = this.readEncryptedLocal<TransferCase[]>(STORAGE_KEYS.TRANSFER_CASES, SEED_TRANSFERS);
+      const fu = this.readEncryptedLocal<ClientFollowUp[]>(STORAGE_KEYS.FOLLOW_UPS, SEED_FOLLOWUPS);
+      const tl = this.readEncryptedLocal<WorkerMovementTimeline[]>(STORAGE_KEYS.TIMELINE, SEED_TIMELINE);
+      const da = this.readEncryptedLocal<string[]>(STORAGE_KEYS.DISMISSED_ALERTS, []);
 
-      const storedSponsors = localStorage.getItem(STORAGE_KEYS.FIRST_SPONSORS);
-      this.firstSponsors = storedSponsors ? JSON.parse(storedSponsors) : SEED_FIRST_SPONSORS;
-
-      const storedAcc = localStorage.getItem(STORAGE_KEYS.ACCOMMODATION_CASES);
-      this.accommodationCases = storedAcc ? JSON.parse(storedAcc) : SEED_ACCOMMODATIONS;
-
-      const storedTransfers = localStorage.getItem(STORAGE_KEYS.TRANSFER_CASES);
-      this.transferCases = storedTransfers ? JSON.parse(storedTransfers) : SEED_TRANSFERS;
-
-      const storedFollowups = localStorage.getItem(STORAGE_KEYS.FOLLOW_UPS);
-      this.followUps = storedFollowups ? JSON.parse(storedFollowups) : SEED_FOLLOWUPS;
-
-      const storedTimeline = localStorage.getItem(STORAGE_KEYS.TIMELINE);
-      this.timeline = storedTimeline ? JSON.parse(storedTimeline) : SEED_TIMELINE;
-
-      const storedDismissed = localStorage.getItem(STORAGE_KEYS.DISMISSED_ALERTS);
-      if (storedDismissed) {
-        this.dismissedAlertIds = new Set(JSON.parse(storedDismissed));
+      this.workers = Array.isArray(w.value) ? w.value : SEED_WORKERS;
+      this.firstSponsors = Array.isArray(fs.value) ? fs.value : SEED_FIRST_SPONSORS;
+      this.accommodationCases = Array.isArray(acc.value) ? acc.value : SEED_ACCOMMODATIONS;
+      this.transferCases = Array.isArray(tr.value) ? tr.value : SEED_TRANSFERS;
+      this.followUps = Array.isArray(fu.value) ? fu.value : SEED_FOLLOWUPS;
+      this.timeline = Array.isArray(tl.value) ? tl.value : SEED_TIMELINE;
+      if (Array.isArray(da.value)) {
+        this.dismissedAlertIds = new Set(da.value);
       }
 
-      this.saveAll();
+      const awaitingVault =
+        w.awaitingVault ||
+        fs.awaitingVault ||
+        acc.awaitingVault ||
+        tr.awaitingVault ||
+        fu.awaitingVault ||
+        tl.awaitingVault ||
+        da.awaitingVault;
+
+      // Never overwrite ENC2S payloads while Web Crypto IndexedDB subkey is still unlocking asynchronously
+      if (!awaitingVault && import.meta.env?.MODE === 'test') {
+        this.saveAll();
+      }
       this.isInitialized = true;
     } catch (e) {
       console.warn('[ShelterTransferStore] LocalStorage error, falling back to in-memory seeds', e);
@@ -206,12 +274,12 @@ class ShelterTransferStore {
 
   private saveAll() {
     try {
-      localStorage.setItem(STORAGE_KEYS.WORKERS, JSON.stringify(this.workers));
-      localStorage.setItem(STORAGE_KEYS.FIRST_SPONSORS, JSON.stringify(this.firstSponsors));
-      localStorage.setItem(STORAGE_KEYS.ACCOMMODATION_CASES, JSON.stringify(this.accommodationCases));
-      localStorage.setItem(STORAGE_KEYS.TRANSFER_CASES, JSON.stringify(this.transferCases));
-      localStorage.setItem(STORAGE_KEYS.FOLLOW_UPS, JSON.stringify(this.followUps));
-      localStorage.setItem(STORAGE_KEYS.TIMELINE, JSON.stringify(this.timeline));
+      this.writeEncryptedLocal(STORAGE_KEYS.WORKERS, this.workers);
+      this.writeEncryptedLocal(STORAGE_KEYS.FIRST_SPONSORS, this.firstSponsors);
+      this.writeEncryptedLocal(STORAGE_KEYS.ACCOMMODATION_CASES, this.accommodationCases);
+      this.writeEncryptedLocal(STORAGE_KEYS.TRANSFER_CASES, this.transferCases);
+      this.writeEncryptedLocal(STORAGE_KEYS.FOLLOW_UPS, this.followUps);
+      this.writeEncryptedLocal(STORAGE_KEYS.TIMELINE, this.timeline);
 
       if (import.meta.env?.MODE !== 'test') {
         void erpIndexedStorage.setAsync(STORAGE_KEYS.WORKERS, this.workers);
@@ -464,7 +532,7 @@ class ShelterTransferStore {
   public dismissAlert(alertId: string) {
     this.dismissedAlertIds.add(alertId);
     try {
-      localStorage.setItem(STORAGE_KEYS.DISMISSED_ALERTS, JSON.stringify(Array.from(this.dismissedAlertIds)));
+      this.writeEncryptedLocal(STORAGE_KEYS.DISMISSED_ALERTS, Array.from(this.dismissedAlertIds));
     } catch (e) {
       console.error(e);
     }
