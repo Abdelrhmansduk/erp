@@ -108,6 +108,8 @@ export interface HospCategory {
   icon_key: string | null;
   sort_order: number;
   archived_at: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 export interface HospMenuItem {
@@ -125,6 +127,33 @@ export interface HospMenuItem {
   is_available: boolean;
   sort_order: number;
   archived_at: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface HospItemIngredient {
+  id: string;
+  company_id: HospCompanyId;
+  menu_item_id: string;
+  material_name_ar: string;
+  unit: string;
+  qty_per_unit: number;
+  created_at: string;
+}
+
+export interface HospAuditLogRow {
+  id: string;
+  company_id: string;
+  entity: string;
+  entity_id: string | null;
+  order_id: string | null;
+  action: string;
+  reason: string | null;
+  details: Record<string, unknown>;
+  actor_device_id: string | null;
+  actor_user_id: string | null;
+  actor_email: string | null;
+  at: string;
 }
 
 export interface HospModifierGroup {

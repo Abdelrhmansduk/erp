@@ -1,22 +1,38 @@
 import { useEffect, useMemo, useState } from 'react';
-import type {
-  HospBootstrapItem,
-  HospCompanySettings,
-  HospMenuItem,
-  HospPromoSlide,
+import {
+  HOSP_COMPANY_IDS,
+  type HospBootstrapItem,
+  type HospCompanySettings,
+  type HospMenuItem,
+  type HospPromoSlide,
 } from '../../types/hospitality';
 import { PromoBannerCarousel } from '../../hospitality/customer/PromoBannerCarousel';
 import {
+  CopyPlus,
   HOSP_ICON_OPTIONS,
   Megaphone,
   Plus,
+  RotateCcw,
+  Search,
   Sparkles,
   SquircleIcon,
   Trash2,
 } from '../../hospitality/shared/HospIcons';
 import { hospErrorMessage } from '../../hospitality/shared/hospitalityLogic';
-import { loadMenu, updateCompanySettings } from '../../services/hospitalityService';
-import { Button, Card, EmptyRow, Field, Notice, Pill, SelectInput, TextInput, type Feedback } from './HospUi';
+import { cloneCompanyCatalog, listCompanySettings, loadMenu, updateCompanySettings } from '../../services/hospitalityService';
+import {
+  Button,
+  Card,
+  DetailedTimestamp,
+  EmptyRow,
+  Field,
+  FilterChip,
+  Notice,
+  Pill,
+  SelectInput,
+  TextInput,
+  type Feedback,
+} from './HospUi';
 import { ImagePickerField } from './ImagePickerField';
 
 interface Props {
@@ -121,6 +137,9 @@ export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Pro
   const [selectedId, setSelectedId] = useState<string | null>(() => settings.promo_slides?.[0]?.id ?? null);
   const [previewPlacement, setPreviewPlacement] = useState<'welcome' | 'menu'>('welcome');
   const [previewLang, setPreviewLang] = useState<'ar' | 'en'>('ar');
+  const [slideFilter, setSlideFilter] = useState<'all' | 'active' | 'hidden'>('all');
+  const [slideSearch, setSlideSearch] = useState('');
+  const [cloneSource, setCloneSource] = useState<string>(() => HOSP_COMPANY_IDS.find(c => c !== companyId) ?? 'SAF');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
 
@@ -203,6 +222,10 @@ export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Pro
   };
 
   const removeSlide = (id: string) => {
+    const target = slides.find(s => s.id === id);
+    if (!window.confirm(`حذف البطاقة الترويجية "${target?.title_ar || target?.badge_ar || id}"؟ (تذكر الضغط على حفظ ونشر لتطبيق التغيير)`)) {
+      return;
+    }
     setSlides(prev => {
       const next = prev.filter(s => s.id !== id);
       if (selectedId === id) {
@@ -211,6 +234,70 @@ export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Pro
       return next;
     });
   };
+
+  const clearAllSlides = () => {
+    if (slides.length === 0) return;
+    if (!window.confirm(`تصفية وحذف جميع البطاقات الترويجية (${slides.length})؟`)) return;
+    setSlides([]);
+    setSelectedId(null);
+  };
+
+  const restoreDefaultTemplates = () => {
+    const built: HospPromoSlide[] = PROMO_PRESETS.map(p => {
+      const matched = p.slide.linked_item_name_ar
+        ? menuItems.find(i => i.name_ar === p.slide.linked_item_name_ar)
+        : undefined;
+      return {
+        ...p.slide,
+        id: `promo-${crypto.randomUUID().slice(0, 8)}`,
+        linked_menu_item_id: matched?.id ?? null,
+      };
+    });
+    setSlides(built);
+    setSelectedId(built[0]?.id ?? null);
+    setFeedback({ tone: 'info', text: 'تمت استعادة القوالب السعودية الثلاثة. اضغط حفظ ونشر لتعميمها على التابلتات.' });
+  };
+
+  const handleClonePromosFromCompany = async () => {
+    if (!cloneSource || cloneSource === companyId) return;
+    if (!window.confirm(`نسخ البطاقات الترويجية من شركة (${cloneSource}) ونشرها فورا لهذه الشركة؟`)) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await cloneCompanyCatalog({
+        sourceCompanyId: cloneSource,
+        companyId,
+        includeMenu: false,
+        includeIngredients: false,
+        includePromos: true,
+      });
+      const latestAll = await listCompanySettings();
+      const updated = latestAll.find(s => s.company_id === companyId);
+      if (updated) onSaved(updated);
+      setFeedback({ tone: 'success', text: `تم نسخ ونشر (${res.promos_copied}) بطاقة ترويجية من (${cloneSource}).` });
+    } catch (e) {
+      setFeedback({ tone: 'error', text: hospErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const filteredSlides = useMemo(() => {
+    const q = slideSearch.trim().toLowerCase();
+    return slides.filter(s => {
+      if (slideFilter === 'active' && !s.is_active) return false;
+      if (slideFilter === 'hidden' && s.is_active) return false;
+      if (q) {
+        return (
+          s.title_ar.toLowerCase().includes(q) ||
+          (s.title_en ?? '').toLowerCase().includes(q) ||
+          s.badge_ar.toLowerCase().includes(q) ||
+          (s.subtitle_ar ?? '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [slides, slideFilter, slideSearch]);
 
   const saveAll = async () => {
     const invalid = slides.find(s => !s.title_ar.trim());
@@ -273,6 +360,10 @@ export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Pro
             <p className="mt-1 text-xs text-[#707070]">
               تظهر هذه الرسائل الترويجية بتدوير تلقائي على تابلت الزائر في شاشة الترحيب وأعلى قائمة الطلب، مع إمكانية ربط كل عرض بصنف يطلبه الزائر بلمسة واحدة.
             </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[#707070]">
+              <span>آخر حفظ ونشر لإعدادات العروض:</span>
+              <DetailedTimestamp value={settings.updated_at} timeZone={settings.timezone} compact />
+            </div>
           </div>
 
           {canManage && (
@@ -289,19 +380,48 @@ export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Pro
         </div>
 
         {canManage && (
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#f0f0f0] pt-3">
-            <span className="text-xs font-semibold text-[#707070]">إضافة سريعة من القوالب الجاهزة:</span>
-            {PROMO_PRESETS.map(preset => (
-              <button
-                key={preset.key}
-                type="button"
-                onClick={() => addPresetSlide(preset)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#f3f3f3] px-3 py-1.5 text-xs font-semibold text-[#141414] hover:bg-[#e5e5e5]"
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#f0f0f0] pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-[#707070]">إضافة سريعة من القوالب:</span>
+              {PROMO_PRESETS.map(preset => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  onClick={() => addPresetSlide(preset)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#f3f3f3] px-3 py-1.5 text-xs font-semibold text-[#141414] hover:bg-[#e5e5e5]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{preset.labelAr}</span>
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                value={cloneSource}
+                onChange={e => setCloneSource(e.target.value)}
+                className="rounded-full bg-[#f0f0f0] px-3 py-1.5 text-xs font-semibold text-[#141414]"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>{preset.labelAr}</span>
-              </button>
-            ))}
+                {HOSP_COMPANY_IDS.filter(c => c !== companyId).map(c => (
+                  <option key={c} value={c}>
+                    نسخ من: {c}
+                  </option>
+                ))}
+              </select>
+              <Button variant="soft" className="py-1.5 text-xs" disabled={busy} onClick={() => void handleClonePromosFromCompany()}>
+                <CopyPlus className="h-3.5 w-3.5" />
+                نسخ العروض
+              </Button>
+              <Button variant="soft" className="py-1.5 text-xs" onClick={restoreDefaultTemplates}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                استعادة الافتراضي
+              </Button>
+              {slides.length > 0 && (
+                <Button variant="danger" className="py-1.5 text-xs" onClick={clearAllSlides}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  تصفية الكل
+                </Button>
+              )}
+            </div>
           </div>
         )}
       </Card>
@@ -372,15 +492,41 @@ export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Pro
       {/* Slide List & Detailed Editor */}
       <div className="grid gap-4 lg:grid-cols-[340px_1fr]">
         <Card className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <h4 className="text-sm font-semibold text-[#141414]">قائمة العروض ({slides.length})</h4>
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <h4 className="text-sm font-semibold text-[#141414]">قائمة العروض ({filteredSlides.length})</h4>
+            <div className="flex gap-1">
+              <FilterChip active={slideFilter === 'all'} onClick={() => setSlideFilter('all')}>
+                الكل
+              </FilterChip>
+              <FilterChip active={slideFilter === 'active'} onClick={() => setSlideFilter('active')}>
+                النشط
+              </FilterChip>
+              <FilterChip active={slideFilter === 'hidden'} onClick={() => setSlideFilter('hidden')}>
+                المخفي
+              </FilterChip>
+            </div>
           </div>
 
-          {slides.length === 0 ? (
-            <EmptyRow>لم تتم إضافة نصوص ترويجية بعد. استخدم زر الإضافة أو القوالب الجاهزة أعلاه.</EmptyRow>
+          <div className="relative">
+            <Search className="pointer-events-none absolute right-3 top-2.5 h-3.5 w-3.5 text-[#707070]" />
+            <TextInput
+              value={slideSearch}
+              onChange={e => setSlideSearch(e.target.value)}
+              placeholder="بحث في النصوص الترويجية..."
+              className="py-2 pr-9 text-xs"
+            />
+          </div>
+
+          {filteredSlides.length === 0 ? (
+            <EmptyRow>
+              {slides.length === 0
+                ? 'لم تتم إضافة نصوص ترويجية بعد. استخدم زر الإضافة أو القوالب الجاهزة أعلاه.'
+                : 'لا توجد بطاقات تطابق التصفية الحالية.'}
+            </EmptyRow>
           ) : (
             <div className="flex flex-col gap-2">
-              {slides.map((s, idx) => {
+              {filteredSlides.map(s => {
+                const idx = slides.findIndex(x => x.id === s.id);
                 const selected = activeSlide?.id === s.id;
                 return (
                   <div

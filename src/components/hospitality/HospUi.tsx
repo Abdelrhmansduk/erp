@@ -3,6 +3,11 @@
  * (monochrome, pill buttons, borderless 16px inputs, 24px cards, no shadows).
  */
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react';
+import {
+  formatDurationBetweenAr,
+  formatHospitalityTimestamp,
+  formatRelativeAgeAr,
+} from '../../hospitality/shared/hospitalityDateTime';
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return <div className={`rounded-[24px] border border-[#f0f0f0] bg-white p-5 ${className}`}>{children}</div>;
@@ -75,3 +80,156 @@ export function EmptyRow({ children }: { children: ReactNode }) {
 }
 
 export type Feedback = { tone: 'error' | 'success' | 'info'; text: string } | null;
+
+/**
+ * Detailed dual-calendar Saudi timestamp block:
+ *  - Line 1: Weekday + Gregorian full date (`الثلاثاء، 15 ديسمبر 2026 م`)
+ *  - Line 2: Umm al-Qura Hijri date + exact 12h time with seconds (`6 رجب 1448 هـ - 04:58:12 م`)
+ *  - Optional Line 3: Live relative age (`منذ 4 د`) or completion duration (`أنجز خلال 3 د 20 ث`)
+ */
+export function DetailedTimestamp({
+  value,
+  endValue,
+  endLabel = 'المدة',
+  showRelative = false,
+  nowMs,
+  compact = false,
+  timeZone = 'Asia/Riyadh',
+}: {
+  value: string | null | undefined;
+  endValue?: string | null;
+  endLabel?: string;
+  showRelative?: boolean;
+  nowMs?: number;
+  compact?: boolean;
+  timeZone?: string;
+}) {
+  const fmt = formatHospitalityTimestamp(value, timeZone);
+  if (!fmt.valid) {
+    return <span className="text-xs text-[#adadad]">-</span>;
+  }
+
+  const relative = showRelative ? formatRelativeAgeAr(value, nowMs ?? Date.now()) : '';
+  const duration = endValue ? formatDurationBetweenAr(value, endValue) : '';
+
+  if (compact) {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[#707070]" title={fmt.exportStamp}>
+        <span className="font-semibold text-[#141414]">{fmt.gregorianFull}</span>
+        <span>({fmt.hijriDate})</span>
+        <span dir="ltr" className="font-mono text-[11px] text-[#141414]">
+          {fmt.timeWithSeconds}
+        </span>
+        {relative && <span className="rounded-full bg-[#f3f3f3] px-2 py-0.5 text-[10px] font-semibold text-[#141414]">{relative}</span>}
+      </span>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-0.5 leading-snug" title={fmt.exportStamp}>
+      <span className="text-xs font-semibold text-[#141414]">{fmt.gregorianFull}</span>
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#707070]">
+        <span>{fmt.hijriDate}</span>
+        <span>-</span>
+        <span className="font-semibold text-[#141414]">{fmt.timeWithSeconds}</span>
+      </div>
+      {(duration && duration !== '-') || relative ? (
+        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+          {duration && duration !== '-' && (
+            <span className="rounded-full bg-[#eaf6ef] px-2 py-0.5 text-[10px] font-semibold text-[#146c43]">
+              {endLabel}: {duration}
+            </span>
+          )}
+          {relative && (
+            <span className="rounded-full bg-[#f3f3f3] px-2 py-0.5 text-[10px] font-semibold text-[#707070]">
+              {relative}
+            </span>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function FilterChip({
+  active,
+  onClick,
+  children,
+  count,
+  tone = 'default',
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+  count?: number;
+  tone?: 'default' | 'danger' | 'warn';
+}) {
+  const activeStyle =
+    tone === 'danger'
+      ? 'bg-[#b42318] text-white'
+      : tone === 'warn'
+        ? 'bg-[#8a4b00] text-white'
+        : 'bg-[#141414] text-white';
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+        active ? activeStyle : 'bg-[#f3f3f3] text-[#141414] hover:bg-[#e5e5e5]'
+      }`}
+    >
+      <span>{children}</span>
+      {typeof count === 'number' && (
+        <span
+          className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+            active ? 'bg-white/20 text-white' : 'bg-white text-[#707070]'
+          }`}
+        >
+          {count}
+        </span>
+      )}
+    </button>
+  );
+}
+
+export function BulkSelectionBar({
+  selectedCount,
+  totalVisibleCount,
+  onSelectAllVisible,
+  onClearSelection,
+  children,
+}: {
+  selectedCount: number;
+  totalVisibleCount: number;
+  onSelectAllVisible: () => void;
+  onClearSelection: () => void;
+  children: ReactNode;
+}) {
+  if (selectedCount <= 0) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] bg-[#141414] px-5 py-3 text-xs text-white">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <span className="rounded-full bg-white px-3 py-1 font-semibold text-[#141414]">
+          محدد: {selectedCount} من {totalVisibleCount}
+        </span>
+        {selectedCount < totalVisibleCount && (
+          <button
+            type="button"
+            onClick={onSelectAllVisible}
+            className="rounded-full bg-white/15 px-3 py-1 font-semibold text-white hover:bg-white/25"
+          >
+            تحديد كل النتائج ({totalVisibleCount})
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onClearSelection}
+          className="rounded-full bg-white/10 px-3 py-1 font-semibold text-white/80 hover:bg-white/20 hover:text-white"
+        >
+          إلغاء التحديد
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">{children}</div>
+    </div>
+  );
+}

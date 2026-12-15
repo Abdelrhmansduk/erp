@@ -41,6 +41,7 @@ import {
   WifiOff,
   X,
 } from '../shared/HospIcons';
+import { formatHospitalityTimestamp } from '../shared/hospitalityDateTime';
 import {
   LOCATION_KIND_LABELS_AR,
   getStationOpenMode,
@@ -870,6 +871,12 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
                               .join(' - ')}
                           </div>
                         )}
+                        <div className="mt-1 text-[11px] font-medium text-[#707070]">
+                          {(() => {
+                            const ts = formatHospitalityTimestamp(card.oldest_item_at, data.company.timezone);
+                            return `${ts.gregorianFull} (${ts.hijriDate}) - ${ts.timeWithSeconds}`;
+                          })()}
+                        </div>
                       </div>
 
                       <span

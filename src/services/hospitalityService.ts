@@ -7,10 +7,12 @@
 import { supabase } from './supabaseClient';
 import type {
   HospArchiveResult,
+  HospAuditLogRow,
   HospCategory,
   HospCompanySettings,
   HospDevice,
   HospDeviceRole,
+  HospItemIngredient,
   HospLocation,
   HospMenuItem,
   HospModifier,
@@ -33,9 +35,10 @@ export const HOSP_COLUMNS = {
   locations:
     'id,company_id,name,kind,floor,zone,cost_center_code,owner_employee_id,owner_employee_name,archived_at,created_at,updated_at',
   stations: 'id,company_id,name,kind,opening_hours,warn_minutes,late_minutes,archived_at,created_at,updated_at',
-  categories: 'id,company_id,name_ar,name_en,icon_key,sort_order,archived_at',
+  categories: 'id,company_id,name_ar,name_en,icon_key,sort_order,archived_at,created_at,updated_at',
   menuItems:
-    'id,company_id,category_id,station_id,name_ar,name_en,description,image_url,icon_key,prep_minutes,unit_cost,is_available,sort_order,archived_at',
+    'id,company_id,category_id,station_id,name_ar,name_en,description,image_url,icon_key,prep_minutes,unit_cost,is_available,sort_order,archived_at,created_at,updated_at',
+  ingredients: 'id,company_id,menu_item_id,material_name_ar,unit,qty_per_unit,created_at',
   modifierGroups: 'id,company_id,menu_item_id,name_ar,name_en,min_select,max_select,sort_order',
   modifiers: 'id,company_id,group_id,name_ar,name_en,icon_key,extra_cost,is_default,is_available,sort_order,archived_at',
   modifiersLegacy: 'id,company_id,group_id,name_ar,name_en,icon_key,extra_cost,is_default,sort_order,archived_at',
@@ -225,6 +228,46 @@ export async function deleteLocation(id: string): Promise<void> {
   await deleteOne('hosp_locations', id);
 }
 
+export async function bulkUpdateLocationsCostCenter(locationIds: string[], costCenterCode: string | null): Promise<void> {
+  if (locationIds.length === 0) return;
+  unwrap(
+    await supabase
+      .from('hosp_locations')
+      .update({ cost_center_code: costCenterCode?.trim() || null })
+      .in('id', locationIds)
+      .select('id')
+  );
+}
+
+export async function bulkSetLocationsArchived(locationIds: string[], archived: boolean): Promise<void> {
+  if (locationIds.length === 0) return;
+  if (archived) {
+    for (const id of locationIds) {
+      const res = await archiveLocation(id);
+      if (!res.ok) {
+        throw new Error(`تعذرت أرشفة أحد الأماكن لوجود ${res.open_orders ?? 0} طلب نشط عليه.`);
+      }
+    }
+    return;
+  }
+  unwrap(await supabase.from('hosp_locations').update({ archived_at: null }).in('id', locationIds).select('id'));
+}
+
+export async function reassignAndDeleteAdmin(
+  companyId: string,
+  entity: 'station' | 'category' | 'location' | 'menu_item',
+  sourceId: string,
+  targetId?: string | null
+): Promise<{ ok: boolean; moved_count: number }> {
+  return callAdminGateway<{ ok: boolean; moved_count: number }>({
+    action: 'reassign_and_delete',
+    companyId,
+    entity,
+    sourceId,
+    targetId: targetId || null,
+  });
+}
+
 export async function listLocationFavorites(locationId: string): Promise<string[]> {
   const rows = unwrap<Array<{ menu_item_id: string }>>(
     await supabase
@@ -319,14 +362,16 @@ export interface HospMenuData {
   items: HospMenuItem[];
   groups: HospModifierGroup[];
   modifiers: HospModifier[];
+  ingredients?: HospItemIngredient[];
 }
 
 export async function loadMenu(companyId: string): Promise<HospMenuData> {
-  const [categories, items, groups, modPrimary] = await Promise.all([
+  const [categories, items, groups, modPrimary, ingredientsRes] = await Promise.all([
     supabase.from('hosp_categories').select(HOSP_COLUMNS.categories).eq('company_id', companyId).order('sort_order').order('name_ar'),
     supabase.from('hosp_menu_items').select(HOSP_COLUMNS.menuItems).eq('company_id', companyId).order('sort_order').order('name_ar'),
     supabase.from('hosp_modifier_groups').select(HOSP_COLUMNS.modifierGroups).eq('company_id', companyId).order('sort_order'),
     supabase.from('hosp_modifiers').select(HOSP_COLUMNS.modifiers).eq('company_id', companyId).order('sort_order'),
+    supabase.from('hosp_item_ingredients').select(HOSP_COLUMNS.ingredients).eq('company_id', companyId).order('created_at'),
   ]);
   let rawMods: HospModifier[];
   if (modPrimary.error && modPrimary.error.message.includes('is_available')) {
@@ -339,12 +384,86 @@ export async function loadMenu(companyId: string): Promise<HospMenuData> {
   } else {
     rawMods = unwrap<HospModifier[]>(modPrimary).map(m => ({ ...m, is_available: m.is_available !== false }));
   }
+  const ingredients = ingredientsRes.error
+    ? []
+    : (ingredientsRes.data ?? []).map(ing => ({ ...ing, qty_per_unit: Number(ing.qty_per_unit) }));
   return {
     categories: unwrap(categories),
     items: unwrap(items).map(i => ({ ...i, unit_cost: Number(i.unit_cost) })),
     groups: unwrap(groups),
     modifiers: rawMods.map(m => ({ ...m, extra_cost: Number(m.extra_cost) })),
+    ingredients,
   };
+}
+
+export async function saveItemIngredient(
+  companyId: string,
+  draft: { menu_item_id: string; material_name_ar: string; unit: string; qty_per_unit: number },
+  id?: string
+): Promise<HospItemIngredient> {
+  const payload = {
+    menu_item_id: draft.menu_item_id,
+    material_name_ar: draft.material_name_ar.trim(),
+    unit: draft.unit.trim() || 'جم',
+    qty_per_unit: Math.max(0.01, Number(draft.qty_per_unit) || 1),
+  };
+  const query = id
+    ? supabase.from('hosp_item_ingredients').update(payload).eq('id', id)
+    : supabase.from('hosp_item_ingredients').insert({ ...payload, company_id: companyId });
+  const row = unwrap<HospItemIngredient>(await query.select(HOSP_COLUMNS.ingredients).single());
+  return { ...row, qty_per_unit: Number(row.qty_per_unit) };
+}
+
+export async function deleteItemIngredient(id: string): Promise<void> {
+  await deleteOne('hosp_item_ingredients', id);
+}
+
+export async function seedDefaultIngredients(
+  companyId: string,
+  overwrite = false
+): Promise<{ ok: boolean; added_items: number; added_rows: number }> {
+  return callAdminGateway<{ ok: boolean; added_items: number; added_rows: number }>({
+    action: 'seed_default_ingredients',
+    companyId,
+    overwrite,
+  });
+}
+
+export async function cloneCompanyCatalog(input: {
+  sourceCompanyId: string;
+  companyId: string;
+  includeMenu?: boolean;
+  includeIngredients?: boolean;
+  includePromos?: boolean;
+  overwritePrices?: boolean;
+}): Promise<{
+  ok: boolean;
+  categories_added: number;
+  items_added: number;
+  items_updated: number;
+  promos_copied: number;
+}> {
+  return callAdminGateway({
+    action: 'clone_company_catalog',
+    ...input,
+  });
+}
+
+export async function bulkUpdateMenuItems(
+  itemIds: string[],
+  patch: Partial<Pick<HospMenuItem, 'station_id' | 'category_id' | 'is_available' | 'unit_cost' | 'prep_minutes'>> & {
+    archived?: boolean;
+  }
+): Promise<void> {
+  if (itemIds.length === 0) return;
+  const payload: Record<string, unknown> = {};
+  if (patch.station_id !== undefined) payload.station_id = patch.station_id;
+  if (patch.category_id !== undefined) payload.category_id = patch.category_id;
+  if (patch.is_available !== undefined) payload.is_available = patch.is_available;
+  if (patch.unit_cost !== undefined) payload.unit_cost = Math.max(0, Number(patch.unit_cost) || 0);
+  if (patch.prep_minutes !== undefined) payload.prep_minutes = Math.max(1, Number(patch.prep_minutes) || 5);
+  if (patch.archived !== undefined) payload.archived_at = patch.archived ? nowIso() : null;
+  unwrap(await supabase.from('hosp_menu_items').update(payload).in('id', itemIds).select('id'));
 }
 
 export async function seedDefaultSaudiMenu(companyId: string): Promise<{ ok: boolean; added_items: number }> {
@@ -529,6 +648,19 @@ export async function deleteDevice(deviceId: string): Promise<boolean> {
   return Array.isArray(rows) && rows.length > 0;
 }
 
+export async function deleteDevicesAdmin(
+  companyId: string,
+  mode: 'selected' | 'force_selected' | 'purge_revoked',
+  deviceIds?: string[]
+): Promise<{ ok: boolean; deleted_count: number }> {
+  return callAdminGateway<{ ok: boolean; deleted_count: number }>({
+    action: 'delete_devices',
+    companyId,
+    mode,
+    deviceIds: deviceIds ?? null,
+  });
+}
+
 /* ---------------- Live Operations & Host Ordering ---------------- */
 
 export interface HospLiveOrderRow {
@@ -539,30 +671,47 @@ export interface HospLiveOrderRow {
   service_type?: HospServiceRequestType | null;
   location_id: string;
   source_device_id?: string | null;
+  delivered_by_device_id?: string | null;
+  delivered_by_device_name?: string | null;
   session_id?: string | null;
   device_name?: string | null;
   status: string;
   scheduled_for: string | null;
   guest_name_snapshot: string | null;
+  guest_rating?: number | null;
+  is_on_hold?: boolean;
+  hold_reason?: string | null;
   note: string | null;
   created_at: string;
+  acknowledged_at?: string | null;
   ready_at: string | null;
+  picked_up_at?: string | null;
   delivered_at: string | null;
+  cancel_requested_at?: string | null;
+  cancelled_at?: string | null;
+  updated_at?: string | null;
   items: Array<{
     id: string;
+    menu_item_id?: string;
+    station_id?: string;
     name_snapshot: string;
     qty: number;
     unit_cost: number;
     status: string;
     guest_label: string | null;
     unavailable_reason: string | null;
+    started_at?: string | null;
+    ready_at?: string | null;
+    created_at?: string | null;
   }>;
 }
 
-export async function listLiveAndRecentOrders(companyId: string, limit = 80): Promise<HospLiveOrderRow[]> {
+export async function listLiveAndRecentOrders(companyId: string, limit = 200): Promise<HospLiveOrderRow[]> {
   const primaryRes = await supabase
     .from('hosp_orders')
-    .select('id,daily_number,business_date,order_kind,service_type,location_id,source_device_id,session_id,status,scheduled_for,guest_name_snapshot,note,created_at,ready_at,delivered_at')
+    .select(
+      'id,daily_number,business_date,order_kind,service_type,location_id,source_device_id,delivered_by_device_id,session_id,status,scheduled_for,guest_name_snapshot,guest_rating,is_on_hold,hold_reason,note,created_at,acknowledged_at,ready_at,picked_up_at,delivered_at,cancel_requested_at,cancelled_at,updated_at'
+    )
     .eq('company_id', companyId)
     .order('created_at', { ascending: false })
     .limit(limit);
@@ -582,7 +731,7 @@ export async function listLiveAndRecentOrders(companyId: string, limit = 80): Pr
   const [itemsRes, devicesRes] = await Promise.all([
     supabase
       .from('hosp_order_items')
-      .select('id,order_id,name_snapshot,qty,unit_cost,status,guest_label,unavailable_reason')
+      .select('id,order_id,menu_item_id,station_id,name_snapshot,qty,unit_cost,status,guest_label,unavailable_reason,started_at,ready_at,created_at')
       .in('order_id', orderIds),
     supabase
       .from('hosp_devices')
@@ -593,12 +742,17 @@ export async function listLiveAndRecentOrders(companyId: string, limit = 80): Pr
     Array<{
       id: string;
       order_id: string;
+      menu_item_id?: string;
+      station_id?: string;
       name_snapshot: string;
       qty: number;
       unit_cost: number;
       status: string;
       guest_label: string | null;
       unavailable_reason: string | null;
+      started_at?: string | null;
+      ready_at?: string | null;
+      created_at?: string | null;
     }>
   >(itemsRes);
   const devList = devicesRes.error ? [] : (devicesRes.data ?? []);
@@ -622,6 +776,7 @@ export async function listLiveAndRecentOrders(companyId: string, limit = 80): Pr
       (o.source_device_id ? devById.get(o.source_device_id) : undefined) ??
       devByLoc.get(o.location_id) ??
       (o.session_id ? 'لوحة الإدارة / الاستقبال' : null),
+    delivered_by_device_name: o.delivered_by_device_id ? devById.get(o.delivered_by_device_id) ?? null : null,
     items: byOrder.get(o.id) ?? [],
   }));
 }
@@ -647,16 +802,77 @@ export async function forceCloseOrder(orderId: string, closeAction: 'deliver' | 
   await callAdminGateway({ action: 'force_close_order', orderId, closeAction, reason: reason ?? null });
 }
 
-/* ---------------- Reports & Analytics ---------------- */
+export async function deleteOrdersAdmin(
+  companyId: string,
+  mode: 'selected' | 'purge_cancelled' | 'purge_unposted_all',
+  orderIds?: string[],
+  beforeDate?: string | null
+): Promise<{ ok: boolean; deleted_count: number; skipped_posted_count: number }> {
+  return callAdminGateway<{ ok: boolean; deleted_count: number; skipped_posted_count: number }>({
+    action: 'delete_orders',
+    companyId,
+    mode,
+    orderIds: orderIds ?? null,
+    beforeDate: beforeDate ?? null,
+  });
+}
+
+/* ---------------- Reports, Guest Ratings, Apologies & Detailed Exports ---------------- */
+
+export interface HospAnalyticsFilters {
+  locationId?: string;
+  costCenterCode?: string;
+  stationId?: string;
+  status?: 'all' | 'delivered' | 'active' | 'cancelled';
+}
 
 export interface HospAnalyticsSummary {
   totalOrders: number;
   deliveredOrders: number;
+  cancelledOrders: number;
   totalCupsAndItems: number;
   totalCost: number;
   avgPrepMinutes: number;
   avgDeliveryMinutes: number;
   apologyRatePct: number;
+  avgRating: number;
+  ratedOrdersCount: number;
+  ratingBreakdown: Record<number, number>;
+  lowRatedOrders: Array<{
+    orderId: string;
+    dailyNumber: number;
+    locationName: string;
+    guestName: string | null;
+    rating: number;
+    createdAt: string;
+    deliveredAt: string | null;
+    itemsSummary: string;
+  }>;
+  apologyLog: Array<{
+    orderId: string;
+    dailyNumber: number;
+    locationName: string;
+    itemNameAr: string;
+    qty: number;
+    reason: string;
+    createdAt: string;
+  }>;
+  detailedOrders: Array<{
+    orderId: string;
+    dailyNumber: number;
+    businessDate: string;
+    locationName: string;
+    costCenterCode: string;
+    guestName: string | null;
+    status: string;
+    itemsSummary: string;
+    totalCost: number;
+    rating: number | null;
+    createdAt: string;
+    readyAt: string | null;
+    deliveredAt: string | null;
+    cancelledAt: string | null;
+  }>;
   byLocation: Array<{
     locationId: string;
     locationName: string;
@@ -682,16 +898,18 @@ export interface HospAnalyticsSummary {
 export async function loadHospitalityAnalytics(
   companyId: string,
   fromDate: string,
-  toDate: string
+  toDate: string,
+  filters: HospAnalyticsFilters = {}
 ): Promise<HospAnalyticsSummary> {
   const [locations, orders, ingredients] = await Promise.all([
     listLocations(companyId),
     supabase
       .from('hosp_orders')
-      .select('id,location_id,status,business_date,created_at,ready_at,delivered_at')
+      .select('id,daily_number,location_id,status,business_date,guest_name_snapshot,guest_rating,created_at,ready_at,delivered_at,cancelled_at')
       .eq('company_id', companyId)
       .gte('business_date', fromDate)
       .lte('business_date', toDate)
+      .order('created_at', { ascending: false })
       .limit(2000),
     supabase
       .from('hosp_item_ingredients')
@@ -699,16 +917,53 @@ export async function loadHospitalityAnalytics(
       .eq('company_id', companyId),
   ]);
 
-  const orderRows = unwrap(orders);
-  if (orderRows.length === 0) {
+  const locMap = new Map(locations.map(l => [l.id, l]));
+  const rawOrderRows = unwrap<
+    Array<{
+      id: string;
+      daily_number: number;
+      location_id: string;
+      status: string;
+      business_date: string;
+      guest_name_snapshot?: string | null;
+      guest_rating?: number | null;
+      created_at: string;
+      ready_at: string | null;
+      delivered_at: string | null;
+      cancelled_at?: string | null;
+    }>
+  >(orders);
+
+  const filteredOrders = rawOrderRows.filter(o => {
+    if (filters.locationId && o.location_id !== filters.locationId) return false;
+    if (filters.costCenterCode) {
+      const locCc = locMap.get(o.location_id)?.cost_center_code ?? '-';
+      if (locCc !== filters.costCenterCode) return false;
+    }
+    if (filters.status && filters.status !== 'all') {
+      if (filters.status === 'delivered' && o.status !== 'delivered') return false;
+      if (filters.status === 'cancelled' && o.status !== 'cancelled') return false;
+      if (filters.status === 'active' && (o.status === 'delivered' || o.status === 'cancelled')) return false;
+    }
+    return true;
+  });
+
+  if (filteredOrders.length === 0) {
     return {
       totalOrders: 0,
       deliveredOrders: 0,
+      cancelledOrders: 0,
       totalCupsAndItems: 0,
       totalCost: 0,
       avgPrepMinutes: 0,
       avgDeliveryMinutes: 0,
       apologyRatePct: 0,
+      avgRating: 0,
+      ratedOrdersCount: 0,
+      ratingBreakdown: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+      lowRatedOrders: [],
+      apologyLog: [],
+      detailedOrders: [],
       byLocation: [],
       topItems: [],
       rawMaterials: [],
@@ -716,26 +971,72 @@ export async function loadHospitalityAnalytics(
     };
   }
 
-  const orderIds = orderRows.map(o => o.id);
-  const itemRows = unwrap(
+  const orderIds = filteredOrders.map(o => o.id);
+  const allItemRows = unwrap<
+    Array<{
+      order_id: string;
+      menu_item_id: string;
+      station_id?: string;
+      name_snapshot: string;
+      qty: number;
+      unit_cost: number;
+      status: string;
+      unavailable_reason?: string | null;
+      created_at: string;
+    }>
+  >(
     await supabase
       .from('hosp_order_items')
-      .select('order_id,menu_item_id,name_snapshot,qty,unit_cost,status,created_at')
+      .select('order_id,menu_item_id,station_id,name_snapshot,qty,unit_cost,status,unavailable_reason,created_at')
       .in('order_id', orderIds)
   );
-  const ingRows = unwrap(ingredients);
+  const itemRows = filters.stationId ? allItemRows.filter(it => it.station_id === filters.stationId) : allItemRows;
+  const orderIdsWithMatchingStation = filters.stationId ? new Set(itemRows.map(it => it.order_id)) : null;
+  const orderRows = orderIdsWithMatchingStation
+    ? filteredOrders.filter(o => orderIdsWithMatchingStation.has(o.id))
+    : filteredOrders;
 
-  const locMap = new Map(locations.map(l => [l.id, l]));
+  const ingRows = unwrap(ingredients);
   const orderMap = new Map(orderRows.map(o => [o.id, o]));
+  const itemsByOrder = new Map<string, typeof itemRows>();
+  for (const it of itemRows) {
+    const arr = itemsByOrder.get(it.order_id) ?? [];
+    arr.push(it);
+    itemsByOrder.set(it.order_id, arr);
+  }
 
   let prepSum = 0;
   let prepCount = 0;
   let delivSum = 0;
   let delivCount = 0;
   let deliveredOrders = 0;
+  let cancelledOrders = 0;
+  let ratingSum = 0;
+  let ratedOrdersCount = 0;
+  const ratingBreakdown: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  const lowRatedOrders: HospAnalyticsSummary['lowRatedOrders'] = [];
 
   for (const o of orderRows) {
     if (o.status === 'delivered') deliveredOrders += 1;
+    if (o.status === 'cancelled') cancelledOrders += 1;
+    if (typeof o.guest_rating === 'number' && o.guest_rating >= 1 && o.guest_rating <= 5) {
+      ratingSum += o.guest_rating;
+      ratedOrdersCount += 1;
+      ratingBreakdown[o.guest_rating] = (ratingBreakdown[o.guest_rating] ?? 0) + 1;
+      if (o.guest_rating <= 3) {
+        const oItems = itemsByOrder.get(o.id) ?? [];
+        lowRatedOrders.push({
+          orderId: o.id,
+          dailyNumber: o.daily_number,
+          locationName: locMap.get(o.location_id)?.name ?? 'مكان مؤرشف',
+          guestName: o.guest_name_snapshot ?? null,
+          rating: o.guest_rating,
+          createdAt: o.created_at,
+          deliveredAt: o.delivered_at,
+          itemsSummary: oItems.map(i => `${i.qty}x ${i.name_snapshot}`).join('، ') || '-',
+        });
+      }
+    }
     if (o.ready_at && o.created_at) {
       const m = (Date.parse(o.ready_at) - Date.parse(o.created_at)) / 60000;
       if (m >= 0 && m < 300) {
@@ -761,12 +1062,24 @@ export async function loadHospitalityAnalytics(
   const byItemAgg = new Map<string, { nameAr: string; qty: number; cost: number; apologies: number }>();
   const byHour = new Map<number, number>();
   const servedByMenuItem = new Map<string, number>();
+  const apologyLog: HospAnalyticsSummary['apologyLog'] = [];
 
   for (const it of itemRows) {
     const ord = orderMap.get(it.order_id);
     if (!ord) continue;
     totalSubmittedItems += it.qty;
-    if (it.status === 'unavailable') apologyItems += it.qty;
+    if (it.status === 'unavailable') {
+      apologyItems += it.qty;
+      apologyLog.push({
+        orderId: ord.id,
+        dailyNumber: ord.daily_number,
+        locationName: locMap.get(ord.location_id)?.name ?? 'مكان مؤرشف',
+        itemNameAr: it.name_snapshot,
+        qty: it.qty,
+        reason: it.unavailable_reason || 'غير متوفر مؤقتا',
+        createdAt: it.created_at,
+      });
+    }
 
     const itemEntry = byItemAgg.get(it.menu_item_id) ?? { nameAr: it.name_snapshot, qty: 0, cost: 0, apologies: 0 };
     if (it.status === 'unavailable') itemEntry.apologies += it.qty;
@@ -799,14 +1112,46 @@ export async function loadHospitalityAnalytics(
     }
   }
 
+  const detailedOrders: HospAnalyticsSummary['detailedOrders'] = orderRows.map(o => {
+    const loc = locMap.get(o.location_id);
+    const oItems = itemsByOrder.get(o.id) ?? [];
+    const orderCost = oItems.reduce(
+      (sum, i) => (i.status !== 'cancelled' && i.status !== 'unavailable' ? sum + Number(i.qty) * Number(i.unit_cost) : sum),
+      0
+    );
+    return {
+      orderId: o.id,
+      dailyNumber: o.daily_number,
+      businessDate: o.business_date,
+      locationName: loc?.name ?? 'مكان مؤرشف',
+      costCenterCode: loc?.cost_center_code ?? '-',
+      guestName: o.guest_name_snapshot ?? null,
+      status: o.status,
+      itemsSummary: oItems.map(i => `${i.qty}x ${i.name_snapshot}`).join('، ') || 'خدمة ضيافة سريعة',
+      totalCost: Math.round(orderCost * 100) / 100,
+      rating: typeof o.guest_rating === 'number' ? o.guest_rating : null,
+      createdAt: o.created_at,
+      readyAt: o.ready_at,
+      deliveredAt: o.delivered_at,
+      cancelledAt: o.cancelled_at ?? null,
+    };
+  });
+
   return {
     totalOrders: orderRows.filter(o => o.status !== 'cancelled').length,
     deliveredOrders,
+    cancelledOrders,
     totalCupsAndItems,
     totalCost: Math.round(totalCost * 100) / 100,
     avgPrepMinutes: prepCount ? Math.round((prepSum / prepCount) * 10) / 10 : 0,
     avgDeliveryMinutes: delivCount ? Math.round((delivSum / delivCount) * 10) / 10 : 0,
     apologyRatePct: totalSubmittedItems ? Math.round((apologyItems / totalSubmittedItems) * 1000) / 10 : 0,
+    avgRating: ratedOrdersCount ? Math.round((ratingSum / ratedOrdersCount) * 100) / 100 : 0,
+    ratedOrdersCount,
+    ratingBreakdown,
+    lowRatedOrders,
+    apologyLog,
+    detailedOrders,
     byLocation: [...byLocAgg.entries()]
       .map(([locationId, v]) => {
         const loc = locMap.get(locationId);
@@ -838,7 +1183,7 @@ export async function loadHospitalityAnalytics(
   };
 }
 
-/* ---------------- Monthly Accounting Journals ---------------- */
+/* ---------------- Monthly Accounting Journals & Audit Trail ---------------- */
 
 export async function listMonthlyPostings(companyId: string): Promise<HospMonthlyPosting[]> {
   return unwrap(
@@ -864,4 +1209,22 @@ export async function generateMonthlyJournal(companyId: string, period: string):
     companyId,
     period,
   });
+}
+
+export async function deleteDraftMonthlyPosting(postingId: string): Promise<{ ok: boolean; deleted_period: string }> {
+  return callAdminGateway<{ ok: boolean; deleted_period: string }>({
+    action: 'delete_draft_posting',
+    postingId,
+  });
+}
+
+export async function listHospitalityAuditLogs(companyId: string, limit = 250): Promise<HospAuditLogRow[]> {
+  return unwrap<HospAuditLogRow[]>(
+    await supabase
+      .from('hosp_audit_log')
+      .select('id,company_id,entity,entity_id,order_id,action,reason,details,actor_device_id,actor_user_id,actor_email,at')
+      .eq('company_id', companyId)
+      .order('at', { ascending: false })
+      .limit(limit)
+  );
 }

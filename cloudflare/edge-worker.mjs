@@ -2367,6 +2367,64 @@ export default {
             if (!companyId || typeof body.period !== 'string') return jsonResponse({ ok: false, error: 'Invalid period/companyId' }, 400);
             rpcName = 'hosp_admin_generate_monthly_journal';
             rpcPayload = { p_company_id: companyId, p_period: body.period.trim(), ...actorArgs };
+          } else if (action === 'delete_draft_posting') {
+            if (!isUuid(body.postingId)) return jsonResponse({ ok: false, error: 'Invalid postingId' }, 400);
+            rpcName = 'hosp_admin_delete_draft_posting';
+            rpcPayload = { p_posting_id: body.postingId.trim(), ...actorArgs };
+          } else if (action === 'delete_orders') {
+            if (!companyId) return jsonResponse({ ok: false, error: 'Invalid companyId' }, 400);
+            const ids = Array.isArray(body.orderIds) ? body.orderIds.filter(isUuid).map((x) => x.trim()) : null;
+            rpcName = 'hosp_admin_delete_orders';
+            rpcPayload = {
+              p_company_id: companyId,
+              p_mode: typeof body.mode === 'string' ? body.mode.trim() : 'selected',
+              p_order_ids: ids && ids.length > 0 ? ids : null,
+              p_before_date: typeof body.beforeDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.beforeDate) ? body.beforeDate : null,
+              ...actorArgs,
+            };
+          } else if (action === 'delete_devices') {
+            if (!companyId) return jsonResponse({ ok: false, error: 'Invalid companyId' }, 400);
+            const ids = Array.isArray(body.deviceIds) ? body.deviceIds.filter(isUuid).map((x) => x.trim()) : null;
+            rpcName = 'hosp_admin_delete_devices';
+            rpcPayload = {
+              p_company_id: companyId,
+              p_mode: typeof body.mode === 'string' ? body.mode.trim() : 'selected',
+              p_device_ids: ids && ids.length > 0 ? ids : null,
+              ...actorArgs,
+            };
+          } else if (action === 'reassign_and_delete') {
+            if (!companyId || typeof body.entity !== 'string' || !isUuid(body.sourceId)) {
+              return jsonResponse({ ok: false, error: 'Invalid reassign_and_delete payload' }, 400);
+            }
+            rpcName = 'hosp_admin_reassign_and_delete';
+            rpcPayload = {
+              p_company_id: companyId,
+              p_entity: body.entity.trim(),
+              p_source_id: body.sourceId.trim(),
+              p_target_id: isUuid(body.targetId) ? body.targetId.trim() : null,
+              ...actorArgs,
+            };
+          } else if (action === 'seed_default_ingredients') {
+            if (!companyId) return jsonResponse({ ok: false, error: 'Invalid companyId' }, 400);
+            rpcName = 'hosp_admin_seed_default_ingredients';
+            rpcPayload = {
+              p_company_id: companyId,
+              p_overwrite: Boolean(body.overwrite),
+              ...actorArgs,
+            };
+          } else if (action === 'clone_company_catalog') {
+            const sourceCompanyId = typeof body.sourceCompanyId === 'string' ? body.sourceCompanyId.trim().toUpperCase() : '';
+            if (!sourceCompanyId || !companyId) return jsonResponse({ ok: false, error: 'Invalid source/target companyId' }, 400);
+            rpcName = 'hosp_admin_clone_company_catalog';
+            rpcPayload = {
+              p_source_company_id: sourceCompanyId,
+              p_target_company_id: companyId,
+              p_include_menu: body.includeMenu !== false,
+              p_include_ingredients: body.includeIngredients !== false,
+              p_include_promos: body.includePromos !== false,
+              p_overwrite_prices: Boolean(body.overwritePrices),
+              ...actorArgs,
+            };
           } else if (action === 'run_maintenance') {
             rpcName = 'hosp_run_maintenance';
             rpcPayload = {};

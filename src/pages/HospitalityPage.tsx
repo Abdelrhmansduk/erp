@@ -5,6 +5,7 @@ import {
   Clock,
   Coffee,
   FileSpreadsheet,
+  FileText,
   MapPin,
   Maximize2,
   Megaphone,
@@ -25,10 +26,11 @@ import { PromotionsPanel } from '../components/hospitality/PromotionsPanel';
 import { LiveOperationsPanel } from '../components/hospitality/LiveOperationsPanel';
 import { HospitalityReportsPanel } from '../components/hospitality/HospitalityReportsPanel';
 import { MonthlyPostingsPanel } from '../components/hospitality/MonthlyPostingsPanel';
+import { HospitalityAuditLogPanel } from '../components/hospitality/HospitalityAuditLogPanel';
 import { SettingsPanel } from '../components/hospitality/SettingsPanel';
 import { Button, Notice, Pill } from '../components/hospitality/HospUi';
 
-type Tab = 'live' | 'devices' | 'locations' | 'stations' | 'menu' | 'promos' | 'reports' | 'accounting' | 'settings';
+type Tab = 'live' | 'devices' | 'locations' | 'stations' | 'menu' | 'promos' | 'reports' | 'accounting' | 'audit' | 'settings';
 
 const TABS: Array<{ id: Tab; label: string; Icon: typeof Coffee }> = [
   { id: 'live', label: 'المتابعة الحية', Icon: Activity },
@@ -39,6 +41,7 @@ const TABS: Array<{ id: Tab; label: string; Icon: typeof Coffee }> = [
   { id: 'promos', label: 'العروض الترويجية', Icon: Megaphone },
   { id: 'reports', label: 'التقارير والتصدير', Icon: FileSpreadsheet },
   { id: 'accounting', label: 'القيود الشهرية', Icon: ReceiptText },
+  { id: 'audit', label: 'سجل الرقابة', Icon: FileText },
   { id: 'settings', label: 'الإعدادات', Icon: SlidersHorizontal },
 ];
 
@@ -198,9 +201,11 @@ export function HospitalityPage() {
               <HospitalityReportsPanel
                 companyId={current.company_id}
                 companyLabel={COMPANY_LABELS[current.company_id] ?? current.company_id}
+                canManage={canManage}
               />
             )}
             {tab === 'accounting' && <MonthlyPostingsPanel companyId={current.company_id} canManage={canManage} />}
+            {tab === 'audit' && <HospitalityAuditLogPanel companyId={current.company_id} timeZone={current.timezone} />}
             {tab === 'settings' && (
               <SettingsPanel
                 settings={current}

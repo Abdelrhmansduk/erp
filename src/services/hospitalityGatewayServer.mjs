@@ -98,6 +98,80 @@ export function buildAdminRpc(body, actorArgs) {
         rpcName: 'hosp_admin_generate_monthly_journal',
         rpcArgs: { p_company_id: companyId, p_period: body.period.trim(), ...actorArgs },
       };
+    case 'delete_draft_posting':
+      if (!isUuid(body.postingId)) return { error: 'Invalid postingId', status: 400 };
+      return {
+        rpcName: 'hosp_admin_delete_draft_posting',
+        rpcArgs: { p_posting_id: body.postingId.trim(), ...actorArgs },
+      };
+    case 'delete_orders': {
+      if (!companyId) return { error: 'Invalid companyId', status: 400 };
+      const ids = Array.isArray(body.orderIds) ? body.orderIds.filter(isUuid).map((x) => x.trim()) : null;
+      return {
+        rpcName: 'hosp_admin_delete_orders',
+        rpcArgs: {
+          p_company_id: companyId,
+          p_mode: typeof body.mode === 'string' ? body.mode.trim() : 'selected',
+          p_order_ids: ids && ids.length > 0 ? ids : null,
+          p_before_date:
+            typeof body.beforeDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.beforeDate) ? body.beforeDate : null,
+          ...actorArgs,
+        },
+      };
+    }
+    case 'delete_devices': {
+      if (!companyId) return { error: 'Invalid companyId', status: 400 };
+      const ids = Array.isArray(body.deviceIds) ? body.deviceIds.filter(isUuid).map((x) => x.trim()) : null;
+      return {
+        rpcName: 'hosp_admin_delete_devices',
+        rpcArgs: {
+          p_company_id: companyId,
+          p_mode: typeof body.mode === 'string' ? body.mode.trim() : 'selected',
+          p_device_ids: ids && ids.length > 0 ? ids : null,
+          ...actorArgs,
+        },
+      };
+    }
+    case 'reassign_and_delete':
+      if (!companyId || typeof body.entity !== 'string' || !isUuid(body.sourceId)) {
+        return { error: 'Invalid reassign_and_delete payload', status: 400 };
+      }
+      return {
+        rpcName: 'hosp_admin_reassign_and_delete',
+        rpcArgs: {
+          p_company_id: companyId,
+          p_entity: body.entity.trim(),
+          p_source_id: body.sourceId.trim(),
+          p_target_id: isUuid(body.targetId) ? body.targetId.trim() : null,
+          ...actorArgs,
+        },
+      };
+    case 'seed_default_ingredients':
+      if (!companyId) return { error: 'Invalid companyId', status: 400 };
+      return {
+        rpcName: 'hosp_admin_seed_default_ingredients',
+        rpcArgs: {
+          p_company_id: companyId,
+          p_overwrite: Boolean(body.overwrite),
+          ...actorArgs,
+        },
+      };
+    case 'clone_company_catalog': {
+      const sourceCompanyId = typeof body.sourceCompanyId === 'string' ? body.sourceCompanyId.trim().toUpperCase() : '';
+      if (!sourceCompanyId || !companyId) return { error: 'Invalid source/target companyId', status: 400 };
+      return {
+        rpcName: 'hosp_admin_clone_company_catalog',
+        rpcArgs: {
+          p_source_company_id: sourceCompanyId,
+          p_target_company_id: companyId,
+          p_include_menu: body.includeMenu !== false,
+          p_include_ingredients: body.includeIngredients !== false,
+          p_include_promos: body.includePromos !== false,
+          p_overwrite_prices: Boolean(body.overwritePrices),
+          ...actorArgs,
+        },
+      };
+    }
     case 'run_maintenance':
       return { rpcName: 'hosp_run_maintenance', rpcArgs: {} };
     default:

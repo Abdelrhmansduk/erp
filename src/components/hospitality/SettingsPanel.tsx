@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { HospCompanySettings } from '../../types/hospitality';
-import { BellRing, CloudUpload, Undo2 } from '../../hospitality/shared/HospIcons';
+import { BellRing, CloudUpload, Trash2, Undo2 } from '../../hospitality/shared/HospIcons';
 import { hospSounds, setSoundMuted, setSoundVolumeMode, unlockHospitalityAudio } from '../../hospitality/shared/soundEngine';
 import { HospitalityLottie } from '../../hospitality/shared/HospitalityLottie';
 import {
@@ -11,8 +11,8 @@ import {
   type HospLottieScene,
 } from '../../hospitality/shared/hospitalityLottiePack';
 import { hospErrorMessage, parseEmailList } from '../../hospitality/shared/hospitalityLogic';
-import { updateCompanySettings } from '../../services/hospitalityService';
-import { Button, Card, Field, Notice, TextInput, type Feedback } from './HospUi';
+import { deleteDevicesAdmin, deleteOrdersAdmin, updateCompanySettings } from '../../services/hospitalityService';
+import { Button, Card, DetailedTimestamp, Field, Notice, TextInput, type Feedback } from './HospUi';
 import { ImagePickerField } from './ImagePickerField';
 
 interface Props {
@@ -311,10 +311,18 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: 
       </Card>
 
       <Card>
-        <h3 className="mb-1 text-base font-semibold">القيد المحاسبي الشهري</h3>
-        <p className="mb-4 text-xs text-[#707070]">
-          تُنشأ مسودة قيد أول كل شهر: مدين مصروف الضيافة موزعا على مراكز تكلفة الأماكن، ودائن الحساب الوسيط.
-        </p>
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="mb-1 text-base font-semibold">القيد المحاسبي الشهري</h3>
+            <p className="text-xs text-[#707070]">
+              تُنشأ مسودة قيد أول كل شهر: مدين مصروف الضيافة موزعا على مراكز تكلفة الأماكن، ودائن الحساب الوسيط.
+            </p>
+          </div>
+          <div className="text-left text-[11px] text-[#707070]">
+            <div>آخر تحديث للإعدادات:</div>
+            <DetailedTimestamp value={settings.updated_at} timeZone={settings.timezone} compact />
+          </div>
+        </div>
         <div className="grid gap-3 md:grid-cols-3">
           <Field label="رمز حساب مصروف الضيافة">
             <TextInput disabled={!canManage} dir="ltr" value={form.expense_account_code ?? ''} onChange={text('expense_account_code')} placeholder="مثال: 520401" />
@@ -327,6 +335,57 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: 
           </Field>
         </div>
       </Card>
+
+      {canManage && (
+        <Card className="border-[#f5c2c0] bg-[#fafafa]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold text-[#141414]">تصفية بيانات الاختبار قبل التشغيل الفعلي</h3>
+              <p className="mt-0.5 text-xs text-[#707070]">
+                تصفية كافة الطلبات التجريبية غير المرحلة ماليا وإعادة ترقيم الطلبات اليومية من #1، أو تصفية الأجهزة الملغاة وغير المقترنة دفعة واحدة.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  if (!window.confirm('تصفية وحذف جميع الأجهزة الملغاة وغير المقترنة لهذه الشركة؟')) return;
+                  setFeedback(null);
+                  try {
+                    const res = await deleteDevicesAdmin(settings.company_id, 'purge_revoked');
+                    setFeedback({ tone: 'success', text: `تمت تصفية وحذف (${res.deleted_count}) جهاز ملغى أو غير مقترن.` });
+                  } catch (e) {
+                    setFeedback({ tone: 'error', text: hospErrorMessage(e) });
+                  }
+                }}
+              >
+                <Trash2 className="h-4 w-4" />
+                تصفية الأجهزة الملغاة
+              </Button>
+              <Button
+                variant="danger"
+                onClick={async () => {
+                  const confirmCode = window.prompt(
+                    `سيتم حذف جميع طلبات الشركة (${settings.company_id}) غير المرحلة ماليا وإعادة الترقيم من #1.\nللتأكيد اكتب (${settings.company_id}):`,
+                    ''
+                  );
+                  if (!confirmCode || confirmCode.trim().toUpperCase() !== String(settings.company_id).toUpperCase()) return;
+                  setFeedback(null);
+                  try {
+                    const res = await deleteOrdersAdmin(settings.company_id, 'purge_unposted_all');
+                    setFeedback({ tone: 'success', text: `تمت تصفية (${res.deleted_count}) طلب تجريبي غير مرحل بنجاح.` });
+                  } catch (e) {
+                    setFeedback({ tone: 'error', text: hospErrorMessage(e) });
+                  }
+                }}
+              >
+                <Trash2 className="h-4 w-4" />
+                تصفية الطلبات التجريبية
+              </Button>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {canManage && (
         <div>

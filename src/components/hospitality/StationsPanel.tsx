@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { HospOpeningHours, HospStation, HospStationKind, HospWeekday } from '../../types/hospitality';
-import { CalendarClock, Lock, LockOpen, Plus, Trash2 } from '../../hospitality/shared/HospIcons';
+import { CalendarClock, Lock, LockOpen, Plus, RotateCcw, Search, Trash2 } from '../../hospitality/shared/HospIcons';
 import {
   STATION_KIND_LABELS_AR,
   WEEKDAY_LABELS_AR,
@@ -12,13 +12,25 @@ import {
 } from '../../hospitality/shared/hospitalityLogic';
 import {
   archiveStation,
-  deleteStation,
   listStations,
+  reassignAndDeleteAdmin,
   restoreStation,
   saveStation,
   setStationOpenModeAdmin,
 } from '../../services/hospitalityService';
-import { Button, Card, EmptyRow, Field, Notice, Pill, SelectInput, TextInput, type Feedback } from './HospUi';
+import {
+  Button,
+  Card,
+  DetailedTimestamp,
+  EmptyRow,
+  Field,
+  FilterChip,
+  Notice,
+  Pill,
+  SelectInput,
+  TextInput,
+  type Feedback,
+} from './HospUi';
 
 type DayShifts = Array<[string, string]>;
 type ScheduleMap = Record<HospWeekday, DayShifts>;
@@ -196,6 +208,9 @@ export function StationsPanel({
   const [quickEnd, setQuickEnd] = useState('17:00');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [stateFilter, setStateFilter] = useState<'all' | 'open' | 'closed' | HospStationKind>('all');
+  const [deleteModal, setDeleteModal] = useState<{ source: HospStation; targetId: string } | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
 
   const load = useCallback(async () => {
@@ -370,7 +385,58 @@ export function StationsPanel({
 
   const activeStations = rows.filter(r => !r.archived_at);
   const closedStations = activeStations.filter(s => !isStationOpen(s.opening_hours, new Date(), timezone));
-  const visible = rows.filter(r => showArchived || !r.archived_at);
+
+  const visible = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rows.filter(r => {
+      if (!showArchived && r.archived_at) return false;
+      const openNow = !r.archived_at && isStationOpen(r.opening_hours, new Date(), timezone);
+      if (stateFilter === 'open' && !openNow) return false;
+      if (stateFilter === 'closed' && (r.archived_at || openNow)) return false;
+      if ((stateFilter === 'bar' || stateFilter === 'kitchen' || stateFilter === 'other') && r.kind !== stateFilter) {
+        return false;
+      }
+      if (q && !r.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [rows, showArchived, searchQuery, stateFilter, timezone]);
+
+  const hasActiveFilters = Boolean(searchQuery.trim()) || stateFilter !== 'all' || showArchived;
+  const resetFilters = () => {
+    setSearchQuery('');
+    setStateFilter('all');
+    setShowArchived(false);
+  };
+
+  const handleSmartDeleteStation = async (row: HospStation) => {
+    setFeedback(null);
+    try {
+      if (!window.confirm(`حذف القسم "${row.name}" نهائيا؟`)) return;
+      await reassignAndDeleteAdmin(companyId, 'station', row.id, null);
+      setFeedback({ tone: 'success', text: `تم حذف القسم "${row.name}" نهائيا.` });
+      await load();
+    } catch {
+      const others = rows.filter(r => r.id !== row.id && !r.archived_at);
+      setDeleteModal({ source: row, targetId: others[0]?.id ?? '' });
+    }
+  };
+
+  const confirmReassignStation = async () => {
+    if (!deleteModal) return;
+    await run(async () => {
+      const res = await reassignAndDeleteAdmin(
+        companyId,
+        'station',
+        deleteModal.source.id,
+        deleteModal.targetId || null
+      );
+      setDeleteModal(null);
+      setFeedback({
+        tone: 'success',
+        text: `تم نقل (${res.moved_count}) صنف وأجهزة القسم إلى القسم البديل وحذف "${deleteModal.source.name}" نهائيا.`,
+      });
+    });
+  };
 
   const openAllClosedNow = () => {
     if (closedStations.length === 0) return;
@@ -734,12 +800,59 @@ export function StationsPanel({
       </Card>
 
       <Card>
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-base font-semibold">الأقسام والتحكم الفوري بالفتح وأوقات العمل ({activeStations.length})</h3>
-          <label className="flex items-center gap-2 text-sm text-[#707070]">
-            <input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />
-            عرض المؤرشف ({rows.filter(r => r.archived_at).length})
-          </label>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold">الأقسام والتحكم الفوري بالفتح وأوقات العمل ({visible.length})</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 rounded-full bg-[#f3f3f3] px-3.5 py-1.5 text-xs font-semibold text-[#141414]">
+              <input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />
+              عرض المؤرشف ({rows.filter(r => r.archived_at).length})
+            </label>
+            {hasActiveFilters && (
+              <Button variant="soft" className="text-xs" onClick={resetFilters}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                إعادة ضبط التصفية
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#f0f0f0] pb-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <FilterChip active={stateFilter === 'all'} count={activeStations.length} onClick={() => setStateFilter('all')}>
+              الكل
+            </FilterChip>
+            <FilterChip
+              active={stateFilter === 'open'}
+              count={activeStations.length - closedStations.length}
+              onClick={() => setStateFilter('open')}
+            >
+              مفتوح الآن
+            </FilterChip>
+            <FilterChip
+              active={stateFilter === 'closed'}
+              count={closedStations.length}
+              tone={closedStations.length > 0 ? 'warn' : 'default'}
+              onClick={() => setStateFilter('closed')}
+            >
+              مغلق الآن
+            </FilterChip>
+            <FilterChip active={stateFilter === 'bar'} onClick={() => setStateFilter('bar')}>
+              الكوفي بار
+            </FilterChip>
+            <FilterChip active={stateFilter === 'kitchen'} onClick={() => setStateFilter('kitchen')}>
+              المطبخ
+            </FilterChip>
+          </div>
+
+          <div className="relative min-w-[220px]">
+            <Search className="pointer-events-none absolute right-3.5 top-3 h-4 w-4 text-[#707070]" />
+            <TextInput
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              placeholder="بحث باسم القسم..."
+              className="pr-10"
+            />
+          </div>
         </div>
         {visible.length === 0 ? (
           <EmptyRow>لا توجد أقسام بعد. أضف الكوفي بار والمطبخ.</EmptyRow>
@@ -768,6 +881,16 @@ export function StationsPanel({
                     </div>
                     <div className="mt-0.5 text-xs text-[#707070]">
                       {STATION_KIND_LABELS_AR[row.kind]} - تنبيه بعد {row.warn_minutes} د، تأخير بعد {row.late_minutes} د
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#707070]">
+                      <span>أضيف:</span>
+                      <DetailedTimestamp value={row.created_at} timeZone={timezone} compact />
+                      {row.updated_at && (
+                        <>
+                          <span>| آخر تحديث:</span>
+                          <DetailedTimestamp value={row.updated_at} timeZone={timezone} compact />
+                        </>
+                      )}
                     </div>
                   </div>
                   {canManage && (
@@ -841,14 +964,8 @@ export function StationsPanel({
                             </Button>
                           </>
                         )}
-                        <Button
-                          variant="danger"
-                          onClick={() => {
-                            if (window.confirm(`حذف "${row.name}" نهائيا؟ يُسمح فقط إذا لم يُستخدم القسم.`)) {
-                              void run(() => deleteStation(row.id), 'تم الحذف.');
-                            }
-                          }}
-                        >
+                        <Button variant="danger" onClick={() => void handleSmartDeleteStation(row)}>
+                          <Trash2 className="h-3.5 w-3.5" />
                           حذف
                         </Button>
                       </div>
@@ -887,6 +1004,45 @@ export function StationsPanel({
           </ul>
         )}
       </Card>
+
+      {deleteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true">
+          <div className="flex w-full max-w-lg flex-col gap-3 rounded-[24px] bg-white p-6">
+            <h3 className="text-base font-semibold">نقل الأصناف والأجهزة وحذف القسم "{deleteModal.source.name}"</h3>
+            <p className="text-xs text-[#707070]">
+              هذا القسم مرتبط بأصناف في المنيو أو طلبات سابقة. اختر قسما بديلا لنقل الأصناف والأجهزة إليه تلقائيا ثم حذف القسم دون أي تعارض.
+            </p>
+            {activeStations.filter(s => s.id !== deleteModal.source.id).length > 0 ? (
+              <Field label="القسم البديل">
+                <SelectInput
+                  value={deleteModal.targetId}
+                  onChange={e => setDeleteModal({ ...deleteModal, targetId: e.target.value })}
+                >
+                  {activeStations
+                    .filter(s => s.id !== deleteModal.source.id)
+                    .map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({STATION_KIND_LABELS_AR[s.kind]})
+                      </option>
+                    ))}
+                </SelectInput>
+              </Field>
+            ) : (
+              <Notice tone="info">أضف قسما نشطا آخر أولا للتمكن من نقل أصناف المنيو إليه قبل الحذف النهائي.</Notice>
+            )}
+            <div className="mt-2 flex flex-wrap justify-end gap-2">
+              <Button variant="soft" onClick={() => setDeleteModal(null)}>
+                إلغاء
+              </Button>
+              {deleteModal.targetId && (
+                <Button variant="danger" onClick={() => void confirmReassignStation()}>
+                  نقل الأصناف وحذف القسم نهائيا
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

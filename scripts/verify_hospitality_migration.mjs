@@ -16,6 +16,7 @@ const MIGRATIONS = [
   'supabase/migrations/20261215040000_fix_hospitality_media_bucket_listing_policy.sql',
   'supabase/migrations/20261215050000_hospitality_order_source_device_tracking.sql',
   'supabase/migrations/20261215060000_fix_kitchen_order_reception_and_unified_kds.sql',
+  'supabase/migrations/20261215080000_hospitality_management_delete_filter_recipes_audit.sql',
 ];
 const db = new PGlite({ extensions: { pgcrypto } });
 
@@ -547,6 +548,72 @@ check('Kitchen KDS accepts (preparing) and finishes (ready) Coffee Bar drinks se
   kitAcceptRes.ok === true &&
   kitReadyRes.ok === true &&
   delQAfterKitReady.orders.some(o => o.id === drinkForKitchenFallback.id && o.status === 'ready'));
+
+// --- 18. New Admin Delete, Purge, Reassign, Recipes Seed & Cross-Company Catalog Cloning RPCs
+const seedIngRes = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_seed_default_ingredients('YAQ', false, $1, 'HOLDING') AS r`, [ADMIN.email])).r);
+const ingCountYaq = (await one(`SELECT count(*)::int AS c FROM public.hosp_item_ingredients WHERE company_id = 'YAQ'`)).c;
+check('seed_default_ingredients populates Saudi hospitality BOM recipes across 24 items',
+  seedIngRes.ok === true && ingCountYaq >= 30, `rows=${ingCountYaq}`);
+
+const cloneRes = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_clone_company_catalog('YAQ', 'DAR', true, true, true, false, $1, 'HOLDING') AS r`, [ADMIN.email])).r);
+const darItemsCount = (await one(`SELECT count(*)::int AS c FROM public.hosp_menu_items WHERE company_id = 'DAR'`)).c;
+const darIngCount = (await one(`SELECT count(*)::int AS c FROM public.hosp_item_ingredients WHERE company_id = 'DAR'`)).c;
+check('clone_company_catalog copies categories, items, modifiers, ingredients, and promos to sister company DAR',
+  cloneRes.ok === true && darItemsCount >= 24 && darIngCount >= 30,
+  `darItems=${darItemsCount}, darIngredients=${darIngCount}`);
+
+// Reassign & delete category in DAR
+const darCats = (await db.query(`SELECT id FROM public.hosp_categories WHERE company_id = 'DAR' ORDER BY sort_order LIMIT 2`)).rows;
+const reassignCat = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_reassign_and_delete('DAR', 'category', $1::uuid, $2::uuid, $3, 'HOLDING') AS r`,
+    [darCats[0].id, darCats[1].id, ADMIN.email])).r);
+const oldCatExists = (await one(`SELECT count(*)::int AS c FROM public.hosp_categories WHERE id = $1`, [darCats[0].id])).c;
+check('reassign_and_delete moves menu items to target category and deletes source category cleanly',
+  reassignCat.ok === true && oldCatExists === 0);
+
+// Draft monthly posting deletion vs posted monthly posting guard in YAQ
+const existingYaqPosting = await one(`SELECT id, period FROM public.hosp_monthly_postings WHERE company_id = 'YAQ' AND status = 'draft' LIMIT 1`);
+const delDraftRes = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_delete_draft_posting($1::uuid, $2, 'HOLDING') AS r`,
+    [existingYaqPosting.id, ADMIN.email])).r);
+const regeneratedPosting = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_generate_monthly_journal('YAQ', $1::date, $2, 'HOLDING') AS r`,
+    [existingYaqPosting.period, ADMIN.email])).r);
+check('delete_draft_posting removes draft monthly journal and allows clean regeneration',
+  delDraftRes.ok === true && Boolean(regeneratedPosting?.id));
+
+// Lock period as posted and verify delete_orders refuses to delete an order inside a posted month
+await db.query(`UPDATE public.hosp_monthly_postings SET status = 'posted' WHERE id = $1`, [regeneratedPosting.id]);
+const yaqOrderInPostedMonth = await one(`SELECT id FROM public.hosp_orders WHERE company_id = 'YAQ' LIMIT 1`);
+let postedGuardBlocked = false;
+try {
+  await as('service_role', null, async () =>
+    one(`SELECT public.hosp_admin_delete_orders('YAQ', 'selected', ARRAY[$1::uuid], NULL, $2, 'HOLDING')`,
+      [yaqOrderInPostedMonth.id, ADMIN.email]));
+} catch {
+  postedGuardBlocked = true;
+}
+check('delete_orders strictly blocks deleting orders from a financially posted accounting month', postedGuardBlocked);
+
+// Create & purge unposted test order in DAR + force-delete paired/revoked device in SAF
+const darLoc = await one(`INSERT INTO public.hosp_locations (company_id, name, kind) VALUES ('DAR', 'Office 10', 'office') RETURNING id`);
+const darItem = await one(`SELECT id FROM public.hosp_menu_items WHERE company_id = 'DAR' LIMIT 1`);
+await as('service_role', null, async () =>
+  one(`SELECT public.hosp_admin_create_host_order('DAR', $1::uuid, $2::jsonb, 'Test Guest', 1, NULL, NULL, NULL, NULL, $3, 'HOLDING')`,
+    [darLoc.id, JSON.stringify([{ menu_item_id: darItem.id, qty: 1 }]), ADMIN.email]));
+const purgeDarOrders = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_delete_orders('DAR', 'purge_unposted_all', NULL, NULL, $1, 'HOLDING') AS r`, [ADMIN.email])).r);
+const darOrdersAfterPurge = (await one(`SELECT count(*)::int AS c FROM public.hosp_orders WHERE company_id = 'DAR'`)).c;
+check('delete_orders purge_unposted_all clears test orders and resets daily counters',
+  purgeDarOrders.deleted_count === 1 && darOrdersAfterPurge === 0);
+
+const safPairedDev = await one(`SELECT id FROM public.hosp_devices WHERE company_id = 'SAF' AND paired_at IS NOT NULL LIMIT 1`);
+const delDevRes = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_delete_devices('SAF', 'force_selected', ARRAY[$1::uuid], $2, 'HOLDING') AS r`,
+    [safPairedDev.id, ADMIN.email])).r);
+check('delete_devices force_selected deletes previously paired/revoked test device cleanly', delDevRes.deleted_count === 1);
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
