@@ -1,9 +1,20 @@
+export interface GsmGatewayDevicePermissions {
+  callPhone?: boolean;
+  answerCalls?: boolean;
+  readPhoneState?: boolean;
+  recordAudio?: boolean;
+  overlay?: boolean;
+}
+
 export interface GsmGatewayDeviceTelemetry {
   deviceId: string;
   online: boolean;
   simPhoneMasked: string;
   deviceModel: string | null;
   chipset: string | null;
+  appVersion?: string | null;
+  permissions?: GsmGatewayDevicePermissions | null;
+  recentLogs?: string[];
   rootGranted: boolean;
   audioMode: 'root_incall_hal' | 'root_adaptive' | 'speaker_half_duplex' | string;
   batteryPct: number;

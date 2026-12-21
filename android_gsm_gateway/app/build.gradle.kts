@@ -11,8 +11,8 @@ android {
         applicationId = "sa.alsulaim.gsmgateway"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0-universal"
+        versionCode = 6
+        versionName = "1.5.0-universal"
     }
 
     compileOptions {

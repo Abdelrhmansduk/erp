@@ -560,7 +560,7 @@ export async function handleGsmAndroidGateway(ctx) {
       jsonBody: {
         ok: true,
         companyId,
-        apkDownloadUrl: `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.4`,
+        apkDownloadUrl: `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.5`,
         gateway: primary
           ? {
               deviceId: primary.deviceId,
@@ -568,6 +568,11 @@ export async function handleGsmAndroidGateway(ctx) {
               simPhoneMasked: primary.simPhoneMasked,
               deviceModel: primary.deviceModel,
               chipset: primary.chipset,
+              appVersion: memSessions.get(`diag:${primary.deviceId}`)?.appVersion || null,
+              permissions: memSessions.get(`diag:${primary.deviceId}`)?.permissions || null,
+              recentLogs: isAuthenticatedErp
+                ? memSessions.get(`diag:${primary.deviceId}`)?.recentLogs || []
+                : [],
               rootGranted: primary.rootGranted,
               audioMode: primary.audioMode,
               batteryPct: primary.batteryPct,
@@ -740,6 +745,15 @@ export async function handleGsmAndroidGateway(ctx) {
         batteryPct: Number.isFinite(Number(body.batteryPct)) ? Number(body.batteryPct) : gw.batteryPct,
         callState: typeof body.callState === 'string' ? body.callState.slice(0, 24) : gw.callState,
         lastSeenMs: nowMs,
+      });
+
+      memSessions.set(`diag:${gw.deviceId}`, {
+        appVersion: typeof body.appVersion === 'string' ? body.appVersion.slice(0, 24) : null,
+        permissions:
+          body.permissions && typeof body.permissions === 'object' ? body.permissions : null,
+        recentLogs: Array.isArray(body.recentLogs)
+          ? body.recentLogs.slice(0, 6).map((l) => gsmSanitizePdpl(String(l)).slice(0, 180))
+          : [],
       });
 
       const isBusy = String(body.callState || gw.callState) !== 'IDLE';

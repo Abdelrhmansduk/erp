@@ -269,10 +269,11 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
   const rtcSessionRef = useRef<ActiveWebrtcVoiceSession | null>(null);
   const rtcConnectedAtRef = useRef<number | null>(null);
 
-  // Rooted Android GSM Gateway (Option 3) State
+  // Rooted / Universal Android GSM Gateway State
   const [gsmStatus, setGsmStatus] = useState<GsmGatewayStatusResponse | null>(null);
   const [gsmPairingCode, setGsmPairingCode] = useState<string | null>(null);
   const [gsmApkQrUrl, setGsmApkQrUrl] = useState<string>('');
+  const [gsmTargetPhone, setGsmTargetPhone] = useState<string>('');
   const [gsmIssuingCode, setGsmIssuingCode] = useState(false);
   const [gsmDialing, setGsmDialing] = useState(false);
 
@@ -307,7 +308,7 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
       typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin
         : 'https://kas-erp.com';
-    return `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.4`;
+    return `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.5`;
   }, []);
 
   useEffect(() => {
@@ -359,9 +360,10 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
   }, [onNotify, resolvedVoiceCompany]);
 
   const handleEnqueueGsmSimCall = useCallback(async () => {
-    const normalized = normalizeSaudiMobile(callerPhoneInput);
+    const rawTarget = gsmTargetPhone.trim() || callerPhoneInput.trim();
+    const normalized = normalizeSaudiMobile(rawTarget);
     if (!normalized) {
-      onNotify('رقم جوال غير صالح', 'يرجى إدخال رقم العميل بصيغة 05XXXXXXXX.', 'warning');
+      onNotify('رقم العميل غير صالح', 'اكتب رقم جوال آخر (غير رقم شريحة المقسم نفسها) بصيغة 05XXXXXXXX.', 'warning');
       return;
     }
     setGsmDialing(true);
@@ -372,7 +374,7 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
       });
       if (res.ok) {
         onNotify(
-          res.gatewayOnline ? 'يتصل الآن عبر شريحة الهاتف المروت' : 'تم إدراج المكالمة في طابور الهاتف المروت',
+          res.gatewayOnline ? 'تم إرسال أمر الاتصال لهاتف المقسم' : 'تم إدراج المكالمة في طابور الهاتف',
           res.messageAr || 'تم إرسال الأمر لبوابة الشريحة.',
           res.gatewayOnline ? 'success' : 'info'
         );
@@ -384,7 +386,7 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
     } finally {
       setGsmDialing(false);
     }
-  }, [callerPhoneInput, onNotify, resolvedVoiceCompany]);
+  }, [callerPhoneInput, gsmTargetPhone, onNotify, resolvedVoiceCompany]);
 
   const cleanupErpRtcCall = useCallback(() => {
     stopSoftphoneTones();
@@ -1092,14 +1094,20 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
           </div>
 
           <div className="md:col-span-9 space-y-3">
+            {gsmStatus?.gateway?.online && !gsmStatus.gateway.appVersion && (
+              <div className="p-3 rounded-2xl bg-[#fdecea] text-[#b42318] text-xs font-bold">
+                تنبيه هام: الهاتف المتصل حاليا ({gsmStatus.gateway.deviceModel}) ما زال يعمل بالنسخة القديمة من التطبيق قبل منح أذونات الاتصال! يرجى إعادة تنزيل وتثبيت التحديث (v1.5) من الزر أو رمز الـ QR على اليمين ثم الضغط على زر منح الأذونات داخل التطبيق.
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2">
               <a
                 href={apkDownloadLink}
-                download="kas-ai-gsm-gateway.apk"
+                download="kas-ai-gsm-gateway-v1.5.apk"
                 className="px-4 py-2.5 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-xs font-bold inline-flex items-center gap-1.5 no-underline"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>تنزيل تطبيق المقسم (kas-ai-gsm-gateway.apk)</span>
+                <span>تنزيل تحديث التطبيق (v1.5 APK)</span>
               </a>
 
               <button
@@ -1110,21 +1118,30 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
               >
                 <KeyRound className="w-3.5 h-3.5" />
                 <span>
-                  {gsmIssuingCode ? 'جار إصدار الرمز...' : 'إصدار رمز ربط الهاتف المروت (GSM-XXXX)'}
+                  {gsmIssuingCode ? 'جار إصدار الرمز...' : 'إصدار رمز ربط جديد (GSM-XXXX)'}
                 </span>
               </button>
+            </div>
 
+            {/* Dedicated Customer Target Number Input (prevents dialing the gateway SIM's own number!) */}
+            <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-2xl bg-white border border-[#e0e0e0]">
+              <input
+                type="tel"
+                dir="ltr"
+                value={gsmTargetPhone}
+                onChange={(e) => setGsmTargetPhone(e.target.value)}
+                placeholder="اكتب رقم جوال آخر للاتصال به (غير رقم شريحة المقسم نفسها)"
+                className="flex-1 min-w-[220px] rounded-xl bg-[#f0f0f0] py-2 px-3 text-xs font-bold text-[#141414] outline-none focus:ring-2 focus:ring-[#141414]"
+              />
               <button
                 type="button"
                 disabled={gsmDialing}
                 onClick={() => void handleEnqueueGsmSimCall()}
-                className="px-4 py-2.5 rounded-full bg-white hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] text-xs font-bold inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
                 <PhoneOutgoing className="w-3.5 h-3.5" />
                 <span>
-                  {gsmDialing
-                    ? 'جار الإرسال...'
-                    : `اتصال شريحة فعلي (GSM) بالرقم (${callerPhoneInput || '0543389314'})`}
+                  {gsmDialing ? 'جار الإرسال...' : 'اتصال شريحة فعلي (GSM) بالعميل'}
                 </span>
               </button>
             </div>
@@ -1150,16 +1167,11 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
               <div className="p-2.5 rounded-xl bg-white border border-[#e0e0e0]">
-                <span className="text-[#707070] block">مسار الصوت الفعلي</span>
+                <span className="text-[#707070] block">الإصدار والأذونات على الهاتف</span>
                 <span className="font-bold text-[#141414]">
-                  {gsmStatus?.gateway?.audioMode === 'wired_aux_noroot'
-                    ? 'منفذ السلك 3.5mm الصامت (بدون روت)'
-                    : gsmStatus?.gateway?.audioMode === 'speaker_half_duplex_noroot' ||
-                        gsmStatus?.gateway?.audioMode === 'speaker_half_duplex'
-                      ? 'السبيكر الذكي (بدون روت)'
-                      : gsmStatus?.gateway?.audioMode === 'root_incall_hal'
-                        ? 'Root Incall_Music HAL'
-                        : 'بانتظار ربط الهاتف'}
+                  {gsmStatus?.gateway?.appVersion
+                    ? `v${gsmStatus.gateway.appVersion} • اتصال: ${gsmStatus.gateway.permissions?.callPhone ? 'مفعل' : 'ناقص'} • رد: ${gsmStatus.gateway.permissions?.answerCalls ? 'مفعل' : 'ناقص'}`
+                    : 'نسخة قديمة (حدّث إلى v1.5)'}
                 </span>
               </div>
               <div className="p-2.5 rounded-xl bg-white border border-[#e0e0e0]">
@@ -1175,6 +1187,14 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
                 </span>
               </div>
             </div>
+
+            {gsmStatus?.gateway?.recentLogs && gsmStatus.gateway.recentLogs.length > 0 && (
+              <div className="p-2.5 rounded-xl bg-white border border-[#e0e0e0] text-[11px] font-mono text-[#141414] space-y-0.5">
+                {gsmStatus.gateway.recentLogs.slice(0, 3).map((line, i) => (
+                  <div key={`${i}-${line}`}>{line}</div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

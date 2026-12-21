@@ -31,6 +31,11 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
+    companion object {
+        @Volatile
+        var activeInstance: MainActivity? = null
+    }
+
     private val ioPool = Executors.newSingleThreadExecutor()
     private var previewTts: TextToSpeech? = null
     private lateinit var statusPill: TextView
@@ -85,7 +90,7 @@ class MainActivity : Activity() {
             addView(statusPill, wrapParams(bottomMargin = dp(10)))
 
             addView(TextView(this@MainActivity).apply {
-                text = "مقسم السليم الذكي — يعمل حتى بدون تعيينه كهاتف افتراضي (v1.4)"
+                text = "مقسم السليم الذكي — نسخة شاملة لكل أجهزة أندرويد (v1.5)"
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#141414"))
@@ -123,7 +128,11 @@ class MainActivity : Activity() {
                 requestRuntimePermissionsOnly()
             }, matchWrapParams(bottomMargin = dp(8)))
 
-            addView(makeButton("فتح إعدادات التطبيق (لفك الإعدادات المقيدة ⋮ في أندرويد 13+)", primary = false) {
+            addView(makeButton("السماح بالظهور فوق التطبيقات (مهم لإجراء الاتصال والشاشة بالخلفية)", primary = true) {
+                requestOverlayPermission()
+            }, matchWrapParams(bottomMargin = dp(8)))
+
+            addView(makeButton("فتح إعدادات التطبيق (ثم اضغط النقاط الثلاث أعلى اليسار -> السماح بالإعدادات المقيدة)", primary = false) {
                 openAppDetailsSettings()
             }, matchWrapParams(bottomMargin = dp(8)))
 
@@ -228,11 +237,62 @@ class MainActivity : Activity() {
             restartGatewayService()
         }
         refreshStatusLabels()
+        handleAutoDialIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAutoDialIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
+        activeInstance = this
         refreshStatusLabels()
+    }
+
+    override fun onPause() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        super.onPause()
+    }
+
+    private fun handleAutoDialIntent(inIntent: Intent?) {
+        val target = inIntent?.getStringExtra("kas_auto_dial_phone")?.trim().orEmpty()
+        if (target.isNotBlank()) {
+            inIntent?.removeExtra("kas_auto_dial_phone")
+            executeDirectCallFromActivity(target)
+        }
+    }
+
+    fun executeDirectCallFromActivity(phoneE164: String) {
+        try {
+            val uri = Uri.fromParts("tel", phoneE164, null)
+            val dialIntent = Intent(Intent.ACTION_CALL, uri)
+            startActivity(dialIntent)
+            GatewayPrefs.addLog("تم إطلاق مكالمة الشريحة الصادرة بنجاح إلى ($phoneE164).")
+        } catch (e: Throwable) {
+            GatewayPrefs.currentCallState = "IDLE"
+            GatewayPrefs.addLog("فشل إطلاق الاتصال من الشاشة: ${e.message}")
+        }
+    }
+
+    private fun requestOverlayPermission() {
+        if (Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "ميزة الظهور فوق التطبيقات مفعلة بالفعل!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (_: Throwable) {
+            openAppDetailsSettings()
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -289,8 +349,6 @@ class MainActivity : Activity() {
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE,
-            Manifest.permission.READ_CALL_LOG,
-            Manifest.permission.WRITE_CALL_LOG,
             Manifest.permission.ANSWER_PHONE_CALLS
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
