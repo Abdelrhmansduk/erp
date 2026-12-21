@@ -34,6 +34,7 @@ export interface GsmGatewayRecentCommand {
 export interface GsmGatewayStatusResponse {
   ok: boolean;
   companyId: string;
+  latestApkVersion?: string;
   apkDownloadUrl: string;
   gateway: GsmGatewayDeviceTelemetry | null;
   recentCommands: GsmGatewayRecentCommand[];

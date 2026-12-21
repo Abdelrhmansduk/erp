@@ -303,13 +303,15 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
     };
   }, [mobileSoftphoneLink]);
 
+  const latestApkVer = gsmStatus?.latestApkVersion || '1.5.0';
   const apkDownloadLink = useMemo(() => {
+    if (gsmStatus?.apkDownloadUrl) return gsmStatus.apkDownloadUrl;
     const origin =
       typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin
         : 'https://kas-erp.com';
     return `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.5`;
-  }, []);
+  }, [gsmStatus?.apkDownloadUrl]);
 
   useEffect(() => {
     let active = true;
@@ -1043,7 +1045,7 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
           <div className="space-y-1 max-w-2xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#141414] text-white text-[11px] font-bold">
               <Smartphone className="w-3.5 h-3.5" />
-              <span>تطبيق مقسم الأندرويد الشامل (Universal Android APK v1.3 — يعمل على أي جهاز أندرويد)</span>
+              <span>تطبيق مقسم الأندرويد الشامل (Universal Android APK v{latestApkVer} — يعمل على أي جهاز أندرويد)</span>
             </div>
             <h3 className="text-base font-bold text-[#141414] m-0 pt-1">
               حوّل أي هاتف أندرويد (Android 8 إلى Android 15 — من أي شركة مصنعة) إلى مقسم ذكي يستقبل ويتصل بالعملاء.
@@ -1066,11 +1068,11 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
                   gsmStatus?.gateway?.online ? 'bg-[#22c55e]' : 'bg-[#adadad]'
                 }`}
               />
-              <span>
-                {gsmStatus?.gateway?.online
-                  ? `هاتف المقسم متصل (${gsmStatus.gateway.deviceModel || 'Android'} • بطارية ${gsmStatus.gateway.batteryPct}%)`
-                  : 'هاتف المقسم غير متصل بعد — ثبّت الـ APK وأدخل رمز الربط'}
-              </span>
+               <span>
+                 {gsmStatus?.gateway?.online
+                   ? `هاتف المقسم متصل (${gsmStatus.gateway.deviceModel || 'Android'} • إصدار الهاتف ${gsmStatus.gateway.appVersion ? `v${gsmStatus.gateway.appVersion}` : 'قديم'} • بطارية ${gsmStatus.gateway.batteryPct}%)`
+                   : 'هاتف المقسم غير متصل بعد — ثبّت الـ APK وأدخل رمز الربط'}
+               </span>
             </span>
           </div>
         </div>

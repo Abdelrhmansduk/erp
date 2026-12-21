@@ -158,6 +158,7 @@ async function ensureGsmD1Schema(edgeDb) {
            audio_mode TEXT NOT NULL DEFAULT 'root_incall_hal',
            battery_pct INTEGER NOT NULL DEFAULT 100,
            call_state TEXT NOT NULL DEFAULT 'IDLE',
+           diag_json TEXT,
            last_seen_ms INTEGER NOT NULL DEFAULT 0,
            created_at_ms INTEGER NOT NULL
          )`
@@ -182,18 +183,24 @@ async function ensureGsmD1Schema(edgeDb) {
       ),
     ])
     .catch(() => {});
+  await edgeDb
+    .prepare(`ALTER TABLE edge_gsm_gateways ADD COLUMN diag_json TEXT`)
+    .run()
+    .catch(() => {});
   gsmD1Ensured = true;
 }
 
 async function saveGatewayRow(edgeDb, row) {
+  const diagJson =
+    row.diag && typeof row.diag === 'object' ? JSON.stringify(row.diag) : row.diagJson || null;
   if (edgeDb) {
     await ensureGsmD1Schema(edgeDb);
     await edgeDb
       .prepare(
         `INSERT INTO edge_gsm_gateways (
            device_id, company_id, sim_phone_e164, sim_phone_masked, pairing_code, secret_hash,
-           device_model, chipset, root_granted, audio_mode, battery_pct, call_state, last_seen_ms, created_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+           device_model, chipset, root_granted, audio_mode, battery_pct, call_state, diag_json, last_seen_ms, created_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT(device_id) DO UPDATE SET
            company_id = excluded.company_id,
            sim_phone_e164 = excluded.sim_phone_e164,
@@ -206,6 +213,7 @@ async function saveGatewayRow(edgeDb, row) {
            audio_mode = excluded.audio_mode,
            battery_pct = excluded.battery_pct,
            call_state = excluded.call_state,
+           diag_json = COALESCE(excluded.diag_json, edge_gsm_gateways.diag_json),
            last_seen_ms = excluded.last_seen_ms`
       )
       .bind(
@@ -221,17 +229,26 @@ async function saveGatewayRow(edgeDb, row) {
         row.audioMode || 'root_incall_hal',
         Number(row.batteryPct ?? 100),
         row.callState || 'IDLE',
+        diagJson,
         Number(row.lastSeenMs || 0),
         Number(row.createdAtMs || Date.now())
       )
       .run();
     return;
   }
-  memGateways.set(row.deviceId, { ...row });
+  memGateways.set(row.deviceId, { ...row, diagJson });
 }
 
 function hydrateGateway(r) {
   if (!r) return null;
+  let diag = null;
+  if (r.diag_json) {
+    try {
+      diag = JSON.parse(r.diag_json);
+    } catch {
+      diag = null;
+    }
+  }
   return {
     deviceId: r.device_id,
     companyId: r.company_id,
@@ -245,6 +262,8 @@ function hydrateGateway(r) {
     audioMode: r.audio_mode || 'root_incall_hal',
     batteryPct: Number(r.battery_pct ?? 100),
     callState: r.call_state || 'IDLE',
+    diag,
+    diagJson: r.diag_json || null,
     lastSeenMs: Number(r.last_seen_ms || 0),
     createdAtMs: Number(r.created_at_ms || 0),
   };
@@ -560,6 +579,7 @@ export async function handleGsmAndroidGateway(ctx) {
       jsonBody: {
         ok: true,
         companyId,
+        latestApkVersion: '1.5.0',
         apkDownloadUrl: `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.5`,
         gateway: primary
           ? {
@@ -568,10 +588,18 @@ export async function handleGsmAndroidGateway(ctx) {
               simPhoneMasked: primary.simPhoneMasked,
               deviceModel: primary.deviceModel,
               chipset: primary.chipset,
-              appVersion: memSessions.get(`diag:${primary.deviceId}`)?.appVersion || null,
-              permissions: memSessions.get(`diag:${primary.deviceId}`)?.permissions || null,
+              appVersion:
+                primary.diag?.appVersion ||
+                memSessions.get(`diag:${primary.deviceId}`)?.appVersion ||
+                null,
+              permissions:
+                primary.diag?.permissions ||
+                memSessions.get(`diag:${primary.deviceId}`)?.permissions ||
+                null,
               recentLogs: isAuthenticatedErp
-                ? memSessions.get(`diag:${primary.deviceId}`)?.recentLogs || []
+                ? primary.diag?.recentLogs ||
+                  memSessions.get(`diag:${primary.deviceId}`)?.recentLogs ||
+                  []
                 : [],
               rootGranted: primary.rootGranted,
               audioMode: primary.audioMode,
@@ -733,6 +761,20 @@ export async function handleGsmAndroidGateway(ctx) {
 
     // 5. Android Background Service Poll (`POST /api/gsm-gateway/poll`)
     if (pathname === '/api/gsm-gateway/poll' && method === 'POST') {
+      const diagPayload = {
+        appVersion:
+          typeof body.appVersion === 'string' && body.appVersion.trim()
+            ? body.appVersion.trim().slice(0, 24)
+            : gw.diag?.appVersion || null,
+        permissions:
+          body.permissions && typeof body.permissions === 'object'
+            ? body.permissions
+            : gw.diag?.permissions || null,
+        recentLogs: Array.isArray(body.recentLogs)
+          ? body.recentLogs.slice(0, 6).map((l) => gsmSanitizePdpl(String(l)).slice(0, 180))
+          : gw.diag?.recentLogs || [],
+      };
+
       await saveGatewayRow(edgeDb, {
         ...gw,
         deviceModel: String(body.deviceModel || gw.deviceModel || 'Android').slice(0, 80),
@@ -744,17 +786,11 @@ export async function handleGsmAndroidGateway(ctx) {
             : gw.audioMode,
         batteryPct: Number.isFinite(Number(body.batteryPct)) ? Number(body.batteryPct) : gw.batteryPct,
         callState: typeof body.callState === 'string' ? body.callState.slice(0, 24) : gw.callState,
+        diag: diagPayload,
         lastSeenMs: nowMs,
       });
 
-      memSessions.set(`diag:${gw.deviceId}`, {
-        appVersion: typeof body.appVersion === 'string' ? body.appVersion.slice(0, 24) : null,
-        permissions:
-          body.permissions && typeof body.permissions === 'object' ? body.permissions : null,
-        recentLogs: Array.isArray(body.recentLogs)
-          ? body.recentLogs.slice(0, 6).map((l) => gsmSanitizePdpl(String(l)).slice(0, 180))
-          : [],
-      });
+      memSessions.set(`diag:${gw.deviceId}`, diagPayload);
 
       const isBusy = String(body.callState || gw.callState) !== 'IDLE';
       const nextCommand = isBusy ? null : await popNextPendingCommand(edgeDb, gw.companyId, nowMs);

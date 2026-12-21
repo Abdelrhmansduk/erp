@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v57-hr-employee-cards-workspace-20261221';
+const CACHE_NAME = 'khalid-erp-pwa-v58-gsm-gateway-v15-20261221';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -79,6 +79,8 @@ self.addEventListener('fetch', (event) => {
     url.hostname === 'localhost' ||
     url.hostname === '127.0.0.1' ||
     url.pathname.startsWith('/api') ||
+    url.pathname.startsWith('/downloads/') ||
+    url.pathname.endsWith('.apk') ||
     url.pathname.startsWith('/iclock/') ||
     url.pathname.startsWith('/functions/') ||
     url.pathname.startsWith('/src/') ||
