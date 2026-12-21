@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var permCheckView: TextView
     private lateinit var dialerCheckView: TextView
     private lateinit var modeStatusView: TextView
+    private lateinit var modeBridgeBtn: Button
     private lateinit var modeSpeakerBtn: Button
     private lateinit var modeWiredBtn: Button
     private lateinit var modeRootBtn: Button
@@ -90,7 +91,7 @@ class MainActivity : Activity() {
             addView(statusPill, wrapParams(bottomMargin = dp(10)))
 
             addView(TextView(this@MainActivity).apply {
-                text = "مقسم السليم الذكي — نسخة شاملة لكل أجهزة أندرويد (v1.5)"
+                text = "مقسم السليم الذكي — نسخة شاملة مع جسر صوت فارس للعميل (v1.6)"
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#141414"))
@@ -157,21 +158,31 @@ class MainActivity : Activity() {
             }
             addView(modeStatusView)
 
-            modeSpeakerBtn = makeButton("أ) السبيكر الذكي بدون روت وبدون أسلاك", primary = true) {
+            modeBridgeBtn = makeButton("أ) جسر صوت فارس عبر سماعة الكمبيوتر (الافتراضي بدون روت — يوصل الصوت 100%)", primary = true) {
+                GatewayPrefs.setPreferredAudioMode(this@MainActivity, "pc_bridge")
+                GatewayPrefs.addLog("تم اختيار وضع: جسر صوت فارس عبر سماعة الكمبيوتر (ضع الهاتف بجانب سماعة الكمبيوتر).")
+                KasGatewayForegroundService.triggerImmediateSync()
+                refreshStatusLabels()
+            }
+            addView(modeBridgeBtn, matchWrapParams(bottomMargin = dp(8)))
+
+            modeSpeakerBtn = makeButton("ب) صوت الهاتف الداخلي المباشر (بدون كمبيوتر)", primary = false) {
                 GatewayPrefs.setPreferredAudioMode(this@MainActivity, "speaker_noroot")
-                GatewayPrefs.addLog("تم اختيار وضع: السبيكر الذكي بدون روت.")
+                GatewayPrefs.addLog("تم اختيار وضع: صوت الهاتف الداخلي المباشر.")
+                KasGatewayForegroundService.triggerImmediateSync()
                 refreshStatusLabels()
             }
             addView(modeSpeakerBtn, matchWrapParams(bottomMargin = dp(8)))
 
-            modeWiredBtn = makeButton("ب) منفذ السماعة السلكي الصامت (بدون روت)", primary = false) {
+            modeWiredBtn = makeButton("ج) منفذ وصلة السماعة السلكية (USB-C / AUX Loopback)", primary = false) {
                 GatewayPrefs.setPreferredAudioMode(this@MainActivity, "wired_noroot")
-                GatewayPrefs.addLog("تم اختيار وضع: منفذ السماعة السلكي الصامت.")
+                GatewayPrefs.addLog("تم اختيار وضع: منفذ السماعة السلكي.")
+                KasGatewayForegroundService.triggerImmediateSync()
                 refreshStatusLabels()
             }
             addView(modeWiredBtn, matchWrapParams(bottomMargin = dp(8)))
 
-            modeRootBtn = makeButton("ج) وضع الروت الداخلي (للأجهزة المروتة فقط)", primary = false) {
+            modeRootBtn = makeButton("د) وضع الروت الداخلي (للأجهزة المروتة فقط)", primary = false) {
                 GatewayPrefs.setPreferredAudioMode(this@MainActivity, "root_hal")
                 ioPool.execute {
                     val res = RootIncallAudioRouter.checkRootAndPromoteApp(packageName)
@@ -507,11 +518,13 @@ class MainActivity : Activity() {
         dialerCheckView.setTextColor(Color.parseColor("#146C43"))
 
         modeStatusView.text = when (prefMode) {
-            "wired_noroot" -> "الوضع الحالي: منفذ السماعة السلكي الصامت (بدون روت)"
+            "pc_bridge" -> "الوضع الحالي: جسر صوت فارس الحي عبر سماعة الكمبيوتر (ضع الهاتف بجانب الكمبيوتر)"
+            "wired_noroot" -> "الوضع الحالي: منفذ السماعة السلكي (Loopback بدون روت)"
             "root_hal" -> "الوضع الحالي: حقن الروت الداخلي"
-            else -> "الوضع الحالي: السبيكر الذكي بدون روت"
+            else -> "الوضع الحالي: صوت الهاتف الداخلي المباشر"
         }
 
+        styleModeButton(modeBridgeBtn, prefMode == "pc_bridge")
         styleModeButton(modeSpeakerBtn, prefMode == "speaker_noroot")
         styleModeButton(modeWiredBtn, prefMode == "wired_noroot")
         styleModeButton(modeRootBtn, prefMode == "root_hal")

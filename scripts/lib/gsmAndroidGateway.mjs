@@ -579,8 +579,8 @@ export async function handleGsmAndroidGateway(ctx) {
       jsonBody: {
         ok: true,
         companyId,
-        latestApkVersion: '1.5.0',
-        apkDownloadUrl: `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.5`,
+        latestApkVersion: '1.6.0',
+        apkDownloadUrl: `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.6`,
         gateway: primary
           ? {
               deviceId: primary.deviceId,
@@ -596,6 +596,16 @@ export async function handleGsmAndroidGateway(ctx) {
                 primary.diag?.permissions ||
                 memSessions.get(`diag:${primary.deviceId}`)?.permissions ||
                 null,
+              activeCall: primary.diag?.activeCall
+                ? {
+                    callSid: primary.diag.activeCall.callSid || '',
+                    remotePhoneMasked: primary.diag.activeCall.remotePhoneMasked || '',
+                    remotePhone: isAuthenticatedErp
+                      ? primary.diag.activeCall.remotePhone || ''
+                      : undefined,
+                    direction: primary.diag.activeCall.direction || 'inbound',
+                  }
+                : null,
               recentLogs: isAuthenticatedErp
                 ? primary.diag?.recentLogs ||
                   memSessions.get(`diag:${primary.deviceId}`)?.recentLogs ||
@@ -657,12 +667,29 @@ export async function handleGsmAndroidGateway(ctx) {
     };
   }
 
-  // 3. ERP Admin Enqueues Real GSM Outbound Call (`POST /api/gsm-gateway/enqueue-dial`)
+  // 3. ERP Admin Enqueues Real GSM Outbound Call or Hangup (`POST /api/gsm-gateway/enqueue-dial`)
   if (pathname === '/api/gsm-gateway/enqueue-dial' && method === 'POST') {
     if (!isAuthenticatedErp) {
       return { status: 401, jsonBody: { ok: false, error: 'unauthorized' } };
     }
     const companyId = normalizeCompany(body.companyId);
+    if (body.action === 'hangup') {
+      const commandId = `GCMD-${companyId}-${nowMs}-HUP`;
+      await enqueueCommand(edgeDb, {
+        commandId,
+        companyId,
+        targetPhoneE164: '__HANGUP__',
+        targetPhoneMasked: 'HANGUP',
+        leadId: null,
+        persona: 'faris',
+        openingPromptAr: null,
+        createdAtMs: nowMs,
+      });
+      return {
+        status: 200,
+        jsonBody: { ok: true, commandId, companyId, messageAr: 'تم إرسال أمر إنهاء المكالمة للهاتف.' },
+      };
+    }
     const targetE164 = gsmNormalizeSaudiPhone(body.phone || body.targetPhone);
     if (!targetE164) {
       return {
@@ -761,6 +788,20 @@ export async function handleGsmAndroidGateway(ctx) {
 
     // 5. Android Background Service Poll (`POST /api/gsm-gateway/poll`)
     if (pathname === '/api/gsm-gateway/poll' && method === 'POST') {
+      const callStateVal =
+        typeof body.callState === 'string' ? body.callState.slice(0, 24) : gw.callState;
+      const rawRemote = String(body.activeRemotePhone || '').trim();
+      const normRemote = gsmNormalizeSaudiPhone(rawRemote) || rawRemote;
+      const activeCallObj =
+        callStateVal && callStateVal !== 'IDLE' && callStateVal !== 'UNPAIRED'
+          ? {
+              callSid: String(body.activeCallSid || `GSM-${nowMs}`).slice(0, 64),
+              remotePhone: normRemote.slice(0, 24),
+              remotePhoneMasked: gsmMaskPhone(normRemote),
+              direction: body.activeDirection === 'outbound' ? 'outbound' : 'inbound',
+            }
+          : null;
+
       const diagPayload = {
         appVersion:
           typeof body.appVersion === 'string' && body.appVersion.trim()
@@ -770,6 +811,7 @@ export async function handleGsmAndroidGateway(ctx) {
           body.permissions && typeof body.permissions === 'object'
             ? body.permissions
             : gw.diag?.permissions || null,
+        activeCall: activeCallObj,
         recentLogs: Array.isArray(body.recentLogs)
           ? body.recentLogs.slice(0, 6).map((l) => gsmSanitizePdpl(String(l)).slice(0, 180))
           : gw.diag?.recentLogs || [],

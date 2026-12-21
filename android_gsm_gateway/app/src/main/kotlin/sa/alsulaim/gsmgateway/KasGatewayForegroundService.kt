@@ -44,38 +44,54 @@ object FallbackCallCoordinator {
         }
         if (!GatewayPrefs.isServiceEnabled(context)) return
 
+        val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+        val isDefaultPhoneApp = tm?.defaultDialerPackage == context.packageName
+
         when (stateStr) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
+                // If KasGsmInCallService is Default Phone App, let InCallService handle ringing & STATE_ACTIVE cleanly!
+                if (isDefaultPhoneApp || KasGsmInCallService.activeCallsCount > 0) return
                 lastObservedDirection = "inbound"
                 if (GatewayPrefs.currentCallState == "IDLE") {
                     GatewayPrefs.currentCallState = "RINGING_IN"
+                    GatewayPrefs.activeRemotePhone = lastKnownIncomingNumber
+                    GatewayPrefs.activeDirection = "inbound"
                     GatewayPrefs.addLog("رصد رنين وارد على الشريحة (${lastKnownIncomingNumber}) — جار فتح الخط تلقائيا...")
+                    KasGatewayForegroundService.triggerImmediateSync()
                 }
-                // Auto-answer after 1.8s via TelecomManager.acceptRingingCall() (works even when Samsung Dialer is default!)
                 mainHandler.postDelayed({
                     if (!AiCallEngine.sessionActive && GatewayPrefs.currentCallState == "RINGING_IN") {
                         autoAnswerViaTelecomManager(context)
                     }
-                }, 1800L)
+                }, 1600L)
             }
 
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                // Give KasGsmInCallService 500ms priority if it is Default Dialer; otherwise AiCallEngine starts immediately!
+                // CRITICAL: When KasGsmInCallService is active/default, NEVER trigger on OFFHOOK (which fires during ringing before customer answers!).
+                if (isDefaultPhoneApp || KasGsmInCallService.activeCallsCount > 0) return
+                val waitMs = if (lastObservedDirection == "outbound") 5000L else 600L
                 mainHandler.postDelayed({
-                    if (!AiCallEngine.sessionActive) {
+                    if (!AiCallEngine.sessionActive &&
+                        KasGsmInCallService.activeCallsCount == 0 &&
+                        GatewayPrefs.currentCallState != "IDLE"
+                    ) {
                         AiCallEngine.onCallConnected(
                             context = context.applicationContext,
                             phone = lastKnownIncomingNumber,
                             direction = lastObservedDirection
                         )
+                        KasGatewayForegroundService.triggerImmediateSync()
                     }
-                }, 500L)
+                }, waitMs)
             }
 
             TelephonyManager.EXTRA_STATE_IDLE -> {
                 lastKnownIncomingNumber = "unknown"
                 lastObservedDirection = "inbound"
-                AiCallEngine.onCallDisconnected(context.applicationContext)
+                if (KasGsmInCallService.activeCallsCount == 0) {
+                    AiCallEngine.onCallDisconnected(context.applicationContext)
+                    KasGatewayForegroundService.triggerImmediateSync()
+                }
             }
         }
     }
@@ -116,6 +132,19 @@ class PhoneStateFallbackReceiver : BroadcastReceiver() {
 
 class KasGatewayForegroundService : Service() {
 
+    companion object {
+        @Volatile
+        private var liveInstance: KasGatewayForegroundService? = null
+
+        fun triggerImmediateSync() {
+            val svc = liveInstance ?: return
+            try {
+                svc.scheduler?.execute { svc.pollOnce() }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private var scheduler: ScheduledExecutorService? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -125,6 +154,7 @@ class KasGatewayForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        liveInstance = this
         AiCallEngine.ensureInitialized(applicationContext)
         startAsForeground()
         acquireLocks()
@@ -259,11 +289,12 @@ class KasGatewayForegroundService : Service() {
         val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100
         val prefMode = GatewayPrefs.getPreferredAudioMode(applicationContext)
         val audioMode = when {
+            prefMode == "pc_bridge" -> "pc_acoustic_bridge"
             prefMode == "wired_noroot" -> "wired_aux_noroot"
             prefMode == "speaker_noroot" -> "speaker_half_duplex_noroot"
             RootIncallAudioRouter.cachedHalSupported -> "root_incall_hal"
             RootIncallAudioRouter.cachedRootGranted -> "root_adaptive"
-            else -> "speaker_half_duplex_noroot"
+            else -> "pc_acoustic_bridge"
         }
 
         val permsObj = JSONObject()
@@ -280,13 +311,16 @@ class KasGatewayForegroundService : Service() {
 
         val origin = GatewayPrefs.getServerOrigin(applicationContext)
         val payload = JSONObject()
-            .put("appVersion", "1.5.0")
+            .put("appVersion", "1.6.0")
             .put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
             .put("chipset", RootIncallAudioRouter.cachedChipset)
             .put("rootGranted", RootIncallAudioRouter.cachedRootGranted)
             .put("audioMode", audioMode)
             .put("batteryPct", battery)
             .put("callState", GatewayPrefs.currentCallState)
+            .put("activeCallSid", GatewayPrefs.activeCallSid)
+            .put("activeRemotePhone", GatewayPrefs.activeRemotePhone)
+            .put("activeDirection", GatewayPrefs.activeDirection)
             .put("permissions", permsObj)
             .put("recentLogs", logsArr)
 
@@ -294,6 +328,12 @@ class KasGatewayForegroundService : Service() {
         val cmd = resp.optJSONObject("command") ?: return
         val targetPhone = cmd.optString("targetPhoneE164", "")
         if (targetPhone.isBlank()) return
+
+        if (targetPhone == "__HANGUP__") {
+            GatewayPrefs.addLog("استلام أمر إنهاء المكالمة من السحابة.")
+            AiCallEngine.requestImmediateHangup()
+            return
+        }
 
         GatewayPrefs.pendingOpeningPromptAr = cmd.optString("openingPromptAr", "").ifBlank { null }
         GatewayPrefs.addLog("استلام أمر اتصال صادر من السحابة إلى ($targetPhone)...")
@@ -371,6 +411,9 @@ class KasGatewayForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        if (liveInstance === this) {
+            liveInstance = null
+        }
         unregisterUniversalTelephonyListener()
         scheduler?.shutdownNow()
         try {

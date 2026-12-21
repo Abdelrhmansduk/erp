@@ -18,20 +18,29 @@ object GatewayPrefs {
     var currentCallState: String = "IDLE"
 
     @Volatile
+    var activeCallSid: String = ""
+
+    @Volatile
+    var activeRemotePhone: String = ""
+
+    @Volatile
+    var activeDirection: String = "inbound"
+
+    @Volatile
     var pendingOpeningPromptAr: String? = null
 
     @Volatile
     var lastRootHalActive: Boolean = false
 
-    // Audio routing modes for No-Root phones (e.g. Samsung Galaxy A06):
-    // "speaker_noroot" | "wired_noroot" | "root_hal"
+    // Audio routing modes for No-Root phones:
+    // "pc_bridge" (default: PC speaker plays Faris/Noura bypassing phone AEC!) | "speaker_noroot" | "wired_noroot" | "root_hal"
     fun getPreferredAudioMode(ctx: Context): String =
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString("preferred_audio_mode", "speaker_noroot") ?: "speaker_noroot"
+            .getString("preferred_audio_mode_v16", "pc_bridge") ?: "pc_bridge"
 
     fun setPreferredAudioMode(ctx: Context, mode: String) {
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString("preferred_audio_mode", mode).apply()
+            .edit().putString("preferred_audio_mode_v16", mode).apply()
         notifyChange()
     }
 

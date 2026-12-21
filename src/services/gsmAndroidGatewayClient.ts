@@ -6,6 +6,13 @@ export interface GsmGatewayDevicePermissions {
   overlay?: boolean;
 }
 
+export interface GsmGatewayActiveCall {
+  callSid: string;
+  remotePhoneMasked: string;
+  remotePhone?: string;
+  direction: 'inbound' | 'outbound';
+}
+
 export interface GsmGatewayDeviceTelemetry {
   deviceId: string;
   online: boolean;
@@ -14,9 +21,10 @@ export interface GsmGatewayDeviceTelemetry {
   chipset: string | null;
   appVersion?: string | null;
   permissions?: GsmGatewayDevicePermissions | null;
+  activeCall?: GsmGatewayActiveCall | null;
   recentLogs?: string[];
   rootGranted: boolean;
-  audioMode: 'root_incall_hal' | 'root_adaptive' | 'speaker_half_duplex' | string;
+  audioMode: 'pc_acoustic_bridge' | 'root_incall_hal' | 'root_adaptive' | 'speaker_half_duplex' | string;
   batteryPct: number;
   callState: string;
   lastSeenMs: number;
@@ -103,6 +111,7 @@ export async function issueGsmGatewayPairingToken(params: {
 export async function enqueueGsmOutboundCall(params: {
   companyId: string;
   phone: string;
+  persona?: 'faris' | 'noura';
   leadId?: string;
 }): Promise<GsmGatewayEnqueueDialResponse> {
   try {
@@ -119,5 +128,19 @@ export async function enqueueGsmOutboundCall(params: {
     };
   } catch {
     return { ok: false, messageAr: 'تعذر إرسال أمر الاتصال لبوابة الهاتف المروت.' };
+  }
+}
+
+export async function enqueueGsmHangup(companyId: string): Promise<boolean> {
+  try {
+    const resp = await fetch('/api/gsm-gateway/enqueue-dial', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ companyId, action: 'hangup' }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
   }
 }

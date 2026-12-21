@@ -118,7 +118,7 @@ object AiCallEngine {
             }
         }
 
-        // Default: Smart Speakerphone using modern Android 12-15 `setCommunicationDevice`
+        // Default (both "pc_bridge" and "speaker_noroot"): Smart Speakerphone at 100% call volume
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val speaker = am.availableCommunicationDevices.firstOrNull {
@@ -126,16 +126,17 @@ object AiCallEngine {
                 }
                 if (speaker != null) {
                     val ok = am.setCommunicationDevice(speaker)
-                    GatewayPrefs.addLog("تفعيل السبيكر الخارجي لأندرويد 14 (setCommunicationDevice=$ok).")
+                    GatewayPrefs.addLog("تفعيل السبيكر الخارجي للمكالمة بأعلى صوت (setCommunicationDevice=$ok).")
                 }
             }
             @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = true
+            am.isMicrophoneMute = false
 
             val maxCall = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
             val maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxCall, 0)
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxMusic * 0.9).toInt().coerceAtLeast(1), 0)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, maxMusic, 0)
         } catch (e: Throwable) {
             GatewayPrefs.addLog("تنبيه ضبط السبيكر: ${e.message}")
         }
@@ -177,8 +178,21 @@ object AiCallEngine {
         activeCallSid = "GSM-${System.currentTimeMillis()}"
         hangupCallback = onRequestDisconnect
 
+        GatewayPrefs.activeCallSid = activeCallSid
+        GatewayPrefs.activeRemotePhone = remotePhone
+        GatewayPrefs.activeDirection = direction
         GatewayPrefs.currentCallState = "IN_CALL"
-        GatewayPrefs.addLog("بدأت المكالمة النشطة ($direction) مع ($remotePhone)...")
+        GatewayPrefs.addLog("فتح العميل الخط الآن ($direction) مع ($remotePhone)!")
+
+        val prefMode = GatewayPrefs.getPreferredAudioMode(context)
+        if (prefMode == "pc_bridge") {
+            applyAudioRouting(context)
+            mainHandler.postDelayed({ if (sessionActive) applyAudioRouting(context) }, 500L)
+            mainHandler.postDelayed({ if (sessionActive) applyAudioRouting(context) }, 1300L)
+            GatewayPrefs.addLog("[جسر الكمبيوتر] تم فتح السبيكر 100% وإيقاف صدى الهاتف الداخلي — يتحدث فارس الآن من سماعة الكمبيوتر (kas-erp.com) ليصل صوته للعميل بوضوح تام!")
+            KasGatewayForegroundService.triggerImmediateSync()
+            return
+        }
 
         bringActivityToFront(context)
         ioPool.execute {
@@ -258,13 +272,20 @@ object AiCallEngine {
         }
 
         GatewayPrefs.pendingOpeningPromptAr = null
+        GatewayPrefs.activeCallSid = ""
+        GatewayPrefs.activeRemotePhone = ""
         GatewayPrefs.currentCallState = "IDLE"
         GatewayPrefs.addLog("انتهت المكالمة ($phone) — المدة ${durSec}ث وتم توثيقها في kas-erp.com.")
+    }
+
+    fun requestImmediateHangup() {
+        disconnectCallNow()
     }
 
     private fun disconnectCallNow() {
         val ctx = appCtx
         try {
+            KasGsmInCallService.disconnectActiveTelecomCall()
             hangupCallback?.invoke()
             if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val tm = ctx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager

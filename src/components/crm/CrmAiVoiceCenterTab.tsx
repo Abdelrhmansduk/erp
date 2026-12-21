@@ -74,6 +74,7 @@ import {
   type WebrtcIncomingCallPayload,
 } from '../../services/webrtcSoftphoneClient';
 import {
+  enqueueGsmHangup,
   enqueueGsmOutboundCall,
   fetchGsmGatewayStatus,
   issueGsmGatewayPairingToken,
@@ -274,6 +275,11 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
   const [gsmPairingCode, setGsmPairingCode] = useState<string | null>(null);
   const [gsmApkQrUrl, setGsmApkQrUrl] = useState<string>('');
   const [gsmTargetPhone, setGsmTargetPhone] = useState<string>('');
+  const [gsmPersona, setGsmPersona] = useState<'faris' | 'noura'>('faris');
+  const [gsmPcBridgeEnabled, setGsmPcBridgeEnabled] = useState<boolean>(true);
+  const [activeGsmBridgeSid, setActiveGsmBridgeSid] = useState<string | null>(null);
+  const bridgedSidRef = useRef<string | null>(null);
+  const prevSpeakingRef = useRef<boolean>(false);
   const [gsmIssuingCode, setGsmIssuingCode] = useState(false);
   const [gsmDialing, setGsmDialing] = useState(false);
 
@@ -303,14 +309,14 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
     };
   }, [mobileSoftphoneLink]);
 
-  const latestApkVer = gsmStatus?.latestApkVersion || '1.5.0';
+  const latestApkVer = gsmStatus?.latestApkVersion || '1.6.0';
   const apkDownloadLink = useMemo(() => {
     if (gsmStatus?.apkDownloadUrl) return gsmStatus.apkDownloadUrl;
     const origin =
       typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin
         : 'https://kas-erp.com';
-    return `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.5`;
+    return `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.6`;
   }, [gsmStatus?.apkDownloadUrl]);
 
   useEffect(() => {
@@ -332,12 +338,15 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
       if (!cancelled && st) setGsmStatus(st);
     };
     void pollGsm();
-    const id = window.setInterval(() => void pollGsm(), 4000);
+    const isActiveOrRinging =
+      gsmStatus?.gateway?.callState && gsmStatus.gateway.callState !== 'IDLE';
+    const intervalMs = isActiveOrRinging ? 1300 : 3200;
+    const id = window.setInterval(() => void pollGsm(), intervalMs);
     return () => {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [resolvedVoiceCompany]);
+  }, [gsmStatus?.gateway?.callState, resolvedVoiceCompany]);
 
   const handleIssueGsmPairingCode = useCallback(async () => {
     setGsmIssuingCode(true);
@@ -370,14 +379,18 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
     }
     setGsmDialing(true);
     try {
+      await unlockSoftphoneAudio().catch(() => {});
       const res = await enqueueGsmOutboundCall({
         companyId: resolvedVoiceCompany,
         phone: normalized,
+        persona: gsmPersona,
       });
       if (res.ok) {
         onNotify(
-          res.gatewayOnline ? 'تم إرسال أمر الاتصال لهاتف المقسم' : 'تم إدراج المكالمة في طابور الهاتف',
-          res.messageAr || 'تم إرسال الأمر لبوابة الشريحة.',
+          res.gatewayOnline ? 'يرن الآن لدى العميل — بانتظار فتح الخط' : 'تم إدراج المكالمة في طابور الهاتف',
+          gsmPcBridgeEnabled
+            ? `هاتف المقسم يتصل الآن بالعميل — فور فتح العميل للخط سيتحدث (${gsmPersona === 'faris' ? 'فارس' : 'نورة'}) تلقائيا من سماعة هذا الكمبيوتر ليصل صوته للعميل بوضوح تام (ضع الهاتف بجانب سماعة الكمبيوتر).`
+            : res.messageAr || 'تم إرسال الأمر لبوابة الشريحة.',
           res.gatewayOnline ? 'success' : 'info'
         );
         const st = await fetchGsmGatewayStatus(resolvedVoiceCompany);
@@ -388,7 +401,7 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
     } finally {
       setGsmDialing(false);
     }
-  }, [callerPhoneInput, gsmTargetPhone, onNotify, resolvedVoiceCompany]);
+  }, [callerPhoneInput, gsmPcBridgeEnabled, gsmPersona, gsmTargetPhone, onNotify, resolvedVoiceCompany]);
 
   const cleanupErpRtcCall = useCallback(() => {
     stopSoftphoneTones();
@@ -656,20 +669,18 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
   );
 
   const handleStartCall = useCallback(
-    async (overridePhone?: string, overrideDirection?: VoiceCallDirection, campaignHintAr?: string) => {
+    async (
+      overridePhone?: string,
+      overrideDirection?: VoiceCallDirection,
+      campaignHintAr?: string,
+      overridePersona?: 'faris' | 'noura',
+      skipTimeGuard?: boolean
+    ) => {
       const targetPhone = overridePhone ?? callerPhoneInput;
       const targetDir = overrideDirection ?? direction;
-      const normalized = normalizeSaudiMobile(targetPhone);
-      if (!normalized) {
-        onNotify(
-          'رقم جوال غير صالح',
-          'يرجى إدخال رقم جوال سعودي صحيح بصيغة 05XXXXXXXX أو +9665XXXXXXXX.',
-          'warning'
-        );
-        return;
-      }
+      const normalized = normalizeSaudiMobile(targetPhone) || '+966500000000';
 
-      if (targetDir === 'outbound') {
+      if (targetDir === 'outbound' && !skipTimeGuard) {
         const winVerdict = evaluateOutboundWindow(new Date());
         if (!winVerdict.allowed) {
           onNotify('موقوف نظامياً (CST)', winVerdict.reasonAr, 'error');
@@ -705,13 +716,33 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
         data: { clients, contracts, leads },
       });
 
+      const finalPersona = overridePersona || session.persona;
+      const adjustedGreeting =
+        finalPersona === 'faris'
+          ? greetingAr
+              .replace(/معك المساعدة الذكية نورة/g, 'معك المستشار الذكي فارس')
+              .replace(/معك نورة/g, 'معك فارس')
+          : greetingAr
+              .replace(/معك المستشار الذكي فارس/g, 'معك المساعدة الذكية نورة')
+              .replace(/معك فارس/g, 'معك نورة');
+
+      const adjustedTurns = session.turns.map((t, idx) =>
+        idx === 0 ? { ...t, text: adjustedGreeting } : t
+      );
+      const finalSession: VoiceCallSession = {
+        ...session,
+        persona: finalPersona,
+        turns: adjustedTurns,
+      };
+
       setCallerPhoneInput(normalized);
       setDirection(targetDir);
-      setActiveSession(session);
+      setActiveSession(finalSession);
       setCollectedActions([]);
-      speakIfEnabled(greetingAr, session.persona);
+      setVoiceOutputEnabled(true);
+      speakDynamicSpeech(adjustedGreeting, finalPersona);
     },
-    [activeCompanyId, callerPhoneInput, direction, onNotify, speakIfEnabled, workspace]
+    [activeCompanyId, callerPhoneInput, direction, onNotify, workspace]
   );
 
   const submitCallerUtterance = useCallback(
@@ -789,6 +820,11 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
   );
 
   const handleEndAndPersistCall = useCallback(async () => {
+    if (bridgedSidRef.current) {
+      bridgedSidRef.current = null;
+      setActiveGsmBridgeSid(null);
+      void enqueueGsmHangup(resolvedVoiceCompany);
+    }
     if (!activeSession) return;
     setSavingCall(true);
     stopAllAudio();
@@ -814,7 +850,106 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
     } finally {
       setSavingCall(false);
     }
-  }, [activeSession, collectedActions, onNotify, onWorkspaceMutated, refreshCenter]);
+  }, [activeSession, collectedActions, onNotify, onWorkspaceMutated, refreshCenter, resolvedVoiceCompany]);
+
+  const startBridgeMicListening = useCallback(() => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor || !activeSession || !bridgedSidRef.current) return;
+    if (isAudioSpeaking() || isListeningMic) return;
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    const rec = new Ctor();
+    rec.lang = 'ar-SA';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      if (transcript.trim()) {
+        submitCallerUtterance(transcript);
+      }
+    };
+    rec.onerror = () => setIsListeningMic(false);
+    rec.onend = () => {
+      setIsListeningMic(false);
+      // Re-arm listening while GSM call remains IN_CALL and assistant is not speaking
+      window.setTimeout(() => {
+        if (bridgedSidRef.current && !isAudioSpeaking()) {
+          startBridgeMicListening();
+        }
+      }, 650);
+    };
+    recognitionRef.current = rec;
+    setIsListeningMic(true);
+    try {
+      rec.start();
+    } catch {
+      setIsListeningMic(false);
+    }
+  }, [activeSession, isListeningMic, submitCallerUtterance]);
+
+  // Auto-Bridge Hook 1: Start Faris/Noura from PC speaker the exact moment customer answers (`IN_CALL`), and auto-save on hangup (`IDLE`)
+  useEffect(() => {
+    if (!gsmPcBridgeEnabled) return;
+    const callSt = gsmStatus?.gateway?.callState || 'IDLE';
+    const liveCall = gsmStatus?.gateway?.activeCall;
+
+    if (callSt === 'IN_CALL') {
+      const sid = liveCall?.callSid || `GSM-LIVE-${gsmStatus?.gateway?.lastSeenMs || 'active'}`;
+      if (bridgedSidRef.current !== sid) {
+        bridgedSidRef.current = sid;
+        setActiveGsmBridgeSid(sid);
+        const remoteNum =
+          liveCall?.remotePhone ||
+          gsmTargetPhone.trim() ||
+          callerPhoneInput.trim() ||
+          '0500000000';
+        const dir: VoiceCallDirection =
+          liveCall?.direction === 'outbound' ? 'outbound' : 'inbound';
+        void handleStartCall(remoteNum, dir, undefined, gsmPersona, true);
+      }
+    } else if (callSt === 'IDLE' && bridgedSidRef.current) {
+      bridgedSidRef.current = null;
+      setActiveGsmBridgeSid(null);
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsListeningMic(false);
+      stopAllAudio();
+      if (activeSession) {
+        void handleEndAndPersistCall();
+      }
+    }
+  }, [
+    activeSession,
+    callerPhoneInput,
+    gsmPcBridgeEnabled,
+    gsmPersona,
+    gsmStatus?.gateway?.activeCall,
+    gsmStatus?.gateway?.callState,
+    gsmStatus?.gateway?.lastSeenMs,
+    gsmTargetPhone,
+    handleEndAndPersistCall,
+    handleStartCall,
+  ]);
+
+  // Auto-Bridge Hook 2: Automatically switch to listening to the customer whenever Faris/Noura finishes speaking
+  useEffect(() => {
+    const wasSpeaking = prevSpeakingRef.current;
+    prevSpeakingRef.current = isSpeaking;
+    if (wasSpeaking && !isSpeaking && bridgedSidRef.current && gsmPcBridgeEnabled && activeSession) {
+      const t = window.setTimeout(() => {
+        if (bridgedSidRef.current && !isAudioSpeaking()) {
+          startBridgeMicListening();
+        }
+      }, 420);
+      return () => window.clearTimeout(t);
+    }
+  }, [activeSession, gsmPcBridgeEnabled, isSpeaking, startBridgeMicListening]);
 
   const canSendWhatsApp = useMemo(() => {
     if (!activeSession) return false;
@@ -1096,20 +1231,20 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
           </div>
 
           <div className="md:col-span-9 space-y-3">
-            {gsmStatus?.gateway?.online && !gsmStatus.gateway.appVersion && (
+            {gsmStatus?.gateway?.online && gsmStatus.gateway.appVersion !== '1.6.0' && (
               <div className="p-3 rounded-2xl bg-[#fdecea] text-[#b42318] text-xs font-bold">
-                تنبيه هام: الهاتف المتصل حاليا ({gsmStatus.gateway.deviceModel}) ما زال يعمل بالنسخة القديمة من التطبيق قبل منح أذونات الاتصال! يرجى إعادة تنزيل وتثبيت التحديث (v1.5) من الزر أو رمز الـ QR على اليمين ثم الضغط على زر منح الأذونات داخل التطبيق.
+                تحديث صوتي هام (v1.6): حدّث تطبيق الهاتف إلى النسخة (v1.6) من الزر أدناه لتفعيل انتظار فتح العميل للخط فعليا وتفعيل جسر صوت فارس الواضح عبر سماعة الكمبيوتر بدون كتم عازل الصدى!
               </div>
             )}
 
             <div className="flex flex-wrap items-center gap-2">
               <a
                 href={apkDownloadLink}
-                download="kas-ai-gsm-gateway-v1.5.apk"
+                download="kas-ai-gsm-gateway-v1.6.apk"
                 className="px-4 py-2.5 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-xs font-bold inline-flex items-center gap-1.5 no-underline"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>تنزيل تحديث التطبيق (v1.5 APK)</span>
+                <span>تنزيل تحديث التطبيق (v1.6 APK)</span>
               </a>
 
               <button
@@ -1123,17 +1258,64 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
                   {gsmIssuingCode ? 'جار إصدار الرمز...' : 'إصدار رمز ربط جديد (GSM-XXXX)'}
                 </span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void unlockSoftphoneAudio().catch(() => {});
+                  setGsmPcBridgeEnabled((v) => !v);
+                }}
+                className={`px-3.5 py-2.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 ${
+                  gsmPcBridgeEnabled
+                    ? 'bg-[#141414] text-white'
+                    : 'bg-white text-[#707070] border border-[#e0e0e0]'
+                }`}
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>
+                  {gsmPcBridgeEnabled
+                    ? 'جسر سماعة الكمبيوتر: مفعل (يوصل صوت الوكيل 100%)'
+                    : 'جسر سماعة الكمبيوتر: متوقف'}
+                </span>
+              </button>
             </div>
 
-            {/* Dedicated Customer Target Number Input (prevents dialing the gateway SIM's own number!) */}
+            {/* Persona Selector + Dedicated Customer Target Number Input */}
             <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-2xl bg-white border border-[#e0e0e0]">
+              <div className="inline-flex rounded-full bg-[#f3f3f3] p-1 border border-[#e0e0e0]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void unlockSoftphoneAudio().catch(() => {});
+                    setGsmPersona('faris');
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-[11px] font-bold ${
+                    gsmPersona === 'faris' ? 'bg-[#141414] text-white' : 'text-[#707070]'
+                  }`}
+                >
+                  صوت فارس (سعودي)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void unlockSoftphoneAudio().catch(() => {});
+                    setGsmPersona('noura');
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-[11px] font-bold ${
+                    gsmPersona === 'noura' ? 'bg-[#141414] text-white' : 'text-[#707070]'
+                  }`}
+                >
+                  صوت نورة (سعودية)
+                </button>
+              </div>
+
               <input
                 type="tel"
                 dir="ltr"
                 value={gsmTargetPhone}
                 onChange={(e) => setGsmTargetPhone(e.target.value)}
-                placeholder="اكتب رقم جوال آخر للاتصال به (غير رقم شريحة المقسم نفسها)"
-                className="flex-1 min-w-[220px] rounded-xl bg-[#f0f0f0] py-2 px-3 text-xs font-bold text-[#141414] outline-none focus:ring-2 focus:ring-[#141414]"
+                placeholder="اكتب رقم جوال العميل للاتصال به (مثال: 0549522940)"
+                className="flex-1 min-w-[200px] rounded-xl bg-[#f0f0f0] py-2 px-3 text-xs font-bold text-[#141414] outline-none focus:ring-2 focus:ring-[#141414]"
               />
               <button
                 type="button"
@@ -1143,10 +1325,45 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
               >
                 <PhoneOutgoing className="w-3.5 h-3.5" />
                 <span>
-                  {gsmDialing ? 'جار الإرسال...' : 'اتصال شريحة فعلي (GSM) بالعميل'}
+                  {gsmDialing
+                    ? 'جار الإرسال...'
+                    : `اتصال شريحة فعلي بصوت ${gsmPersona === 'faris' ? 'فارس' : 'نورة'}`}
                 </span>
               </button>
             </div>
+
+            {/* Live GSM Bridge Active/Ringing Status Bar */}
+            {gsmStatus?.gateway?.callState && gsmStatus.gateway.callState !== 'IDLE' && (
+              <div className="p-3.5 rounded-2xl bg-[#141414] text-white flex items-center justify-between flex-wrap gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold">
+                    {gsmStatus.gateway.callState === 'IN_CALL'
+                      ? `المكالمة متصلة الآن مع العميل (${gsmStatus.gateway.activeCall?.remotePhoneMasked || ''}) — ضع الهاتف بجانب سماعة هذا الكمبيوتر`
+                      : `جاري الرنين الآن (${gsmStatus.gateway.callState}) — سينطلق صوت ${gsmPersona === 'faris' ? 'فارس' : 'نورة'} تلقائيا فور رد العميل`}
+                  </div>
+                  <div className="text-[11px] text-[#d0d0d0]">
+                    {gsmStatus.gateway.callState === 'IN_CALL'
+                      ? isSpeaking
+                        ? `يتحدث ${gsmPersona === 'faris' ? 'فارس' : 'نورة'} الآن عبر سماعة الكمبيوتر إلى مايك الهاتف...`
+                        : isListeningMic
+                          ? 'يستمع مايك الكمبيوتر الآن لرد العميل القادم من سبيكر الهاتف...'
+                          : activeGsmBridgeSid
+                            ? 'الجسر الصوتي نشط ومستعد لتبادل الحديث'
+                            : 'جاري بدء الترحيب الصوتي...'
+                      : 'لا يتحدث الوكيل أثناء الرنين حتى يفتح العميل الخط فعليا.'}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleEndAndPersistCall()}
+                  className="px-4 py-2 rounded-full bg-[#b42318] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <PhoneOff className="w-3.5 h-3.5" />
+                  <span>إنهاء مكالمة الشريحة وحفظ</span>
+                </button>
+              </div>
+            )}
 
             {gsmPairingCode && (
               <div className="p-3 rounded-2xl bg-white border border-[#141414] flex items-center justify-between gap-2">
@@ -1173,7 +1390,7 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
                 <span className="font-bold text-[#141414]">
                   {gsmStatus?.gateway?.appVersion
                     ? `v${gsmStatus.gateway.appVersion} • اتصال: ${gsmStatus.gateway.permissions?.callPhone ? 'مفعل' : 'ناقص'} • رد: ${gsmStatus.gateway.permissions?.answerCalls ? 'مفعل' : 'ناقص'}`
-                    : 'نسخة قديمة (حدّث إلى v1.5)'}
+                    : 'نسخة قديمة (حدّث إلى v1.6)'}
                 </span>
               </div>
               <div className="p-2.5 rounded-xl bg-white border border-[#e0e0e0]">
