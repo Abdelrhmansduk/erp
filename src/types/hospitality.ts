@@ -49,6 +49,8 @@ export interface HospPromoSlide {
 
 export interface HospCompanySettings {
   company_id: HospCompanyId;
+  company_name_ar?: string | null;
+  company_name_en?: string | null;
   enabled: boolean;
   max_devices: number;
   manager_emails: string[];
@@ -258,6 +260,8 @@ export interface HospBootstrap {
   device: { id: string; name: string; role: HospDeviceRole; company_id: HospCompanyId };
   company: {
     company_id: HospCompanyId;
+    company_name_ar?: string | null;
+    company_name_en?: string | null;
     enabled: boolean;
     languages: string[];
     idle_seconds: number;
@@ -290,12 +294,13 @@ export interface HospBootstrap {
     late_minutes: number;
     archived: boolean;
   } | null;
-  topics: { company: string; location?: string; station?: string; delivery?: string };
+  topics: { company: string; location?: string; station?: string; delivery?: string; group_kitchen?: string };
   menu: {
     categories: Array<{ id: string; name_ar: string; name_en: string | null; icon_key: string | null; sort_order: number }>;
     items: HospBootstrapItem[];
     stations: HospBootstrapStation[];
   };
+  companies?: Record<string, { name_ar: string; name_en: string; logo_url?: string | null }>;
   server_time: string;
 }
 
@@ -410,6 +415,7 @@ export interface HospKdsCardItem {
 
 export interface HospKdsCard {
   order_id: string;
+  company_id?: string;
   daily_number: number;
   order_status: HospOrderStatus;
   location_name: string;
@@ -433,6 +439,7 @@ export interface HospKdsCard {
 
 export interface HospKdsScheduledCard {
   order_id: string;
+  company_id?: string;
   daily_number: number;
   scheduled_for: string;
   location_name: string;
@@ -465,6 +472,7 @@ export interface HospKdsBatchItem {
 
 export interface HospKdsServiceRequest {
   order_id: string;
+  company_id?: string;
   daily_number: number;
   service_type: HospServiceRequestType;
   order_status: HospOrderStatus;
@@ -491,6 +499,7 @@ export interface HospStationQueue {
 
 export interface HospDeliveryServiceRequest {
   order_id: string;
+  company_id?: string;
   daily_number: number;
   service_type: HospServiceRequestType;
   order_status: HospOrderStatus;
@@ -512,6 +521,7 @@ export interface HospDeliveryServiceRequest {
 
 export interface HospDeliveryPreparingOrder {
   id: string;
+  company_id?: string;
   parent_order_id: string | null;
   location_id: string;
   location_name: string;

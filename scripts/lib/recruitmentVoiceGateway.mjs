@@ -101,7 +101,7 @@ export function voiceSanitizeTextForPdpl(text) {
     /(?:\+966|00966|966)[\s-]?0?5\d(?:[\s-]?\d){7}\b|\b05\d(?:[\s-]?\d){7}\b/g,
     (m) => voiceMaskPhone(m)
   );
-  out = out.replace(/\b[12]\d{9}\b/g, (m) => `${m.slice(0, 2)}******${m.slice(-2)}`);
+  out = out.replace(/\b[1-9]\d{9}\b/g, (m) => `${m.slice(0, 2)}******${m.slice(-2)}`);
   out = out.replace(/\b(?!CV)[A-Z]{1,2}\d{6,8}\b/gi, (m) => `${m.slice(0, 1)}*****${m.slice(-2)}`);
   return out;
 }
@@ -408,11 +408,18 @@ export async function handleRecruitmentVoiceGateway(ctx) {
           YAQ: Boolean(callerIds.YAQ),
           DAR: Boolean(callerIds.DAR),
         },
+        companyTransferNumbersConfigured: {
+          SAF: Boolean(salesTransferNumbers.SAF),
+          TOP: Boolean(salesTransferNumbers.TOP),
+          YAQ: Boolean(salesTransferNumbers.YAQ),
+          DAR: Boolean(salesTransferNumbers.DAR),
+        },
         endpoints: {
           inboundWebhook: `${origin}/api/voice-agent/unifonic/inbound`,
           gatherWebhook: `${origin}/api/voice-agent/unifonic/gather`,
           statusWebhook: `${origin}/api/voice-agent/unifonic/status`,
           outboundDial: `${origin}/api/voice-agent/unifonic/outbound-dial`,
+          testCallFlow: `${origin}/api/voice-agent/test-call-flow`,
           whatsappSendCards: `${origin}/api/voice-agent/whatsapp/send-cards`,
           whatsappWebhook: `${origin}/api/voice-agent/whatsapp/webhook`,
         },
@@ -829,6 +836,225 @@ export async function handleRecruitmentVoiceGateway(ctx) {
         companyId,
         callSid: unifonicData.callSid || unifonicData.callId || `UOUT-${nowMs}`,
         callerPhoneMasked: voiceMaskPhone(targetE164),
+      },
+    };
+  }
+
+  // 5b. Authenticated E2E Inbound Reception + Outbound Dial Diagnostic (/api/voice-agent/test-call-flow)
+  if (pathname === '/api/voice-agent/test-call-flow' && method === 'POST') {
+    const companyId = resolveVoiceCompanyFromDid(body.companyId || 'SAF', callerIds);
+    const companyNameAr = VOICE_COMPANY_NAMES_AR[companyId] || VOICE_COMPANY_NAMES_AR.SAF;
+    const targetE164 = voiceNormalizeSaudiMobile(body.phone || '0543389314');
+    if (!targetE164) {
+      return {
+        status: 400,
+        jsonBody: { ok: false, code: 'INVALID_PHONE', messageAr: 'رقم الجوال السعودي غير صالح.' },
+      };
+    }
+
+    const maskedPhone = voiceMaskPhone(targetE164);
+    const pHash = await voiceHashPhone(targetE164);
+    const localDigits = `0${targetE164.slice(4)}`;
+    const sampleUtterance = String(
+      body.utterance || 'أبي استقدام عاملة منزلية مسلمة من الفلبين تعرف تطبخ'
+    ).trim();
+
+    // Step A: Live Inbound Reception Lookup + Greeting + CV Match + Transfer Route Check
+    let recognizedClientName = null;
+    let activeContractStage = null;
+    let dncBlocked = false;
+    let priorOutboundAttempts = 0;
+    let availableCvs = [];
+
+    if (supabaseUrl && serviceKey) {
+      const [clientRes, ctRes, dncRes, attemptsRes, cvsRes] = await Promise.all([
+        supabaseRestRequest(
+          supabaseUrl,
+          serviceKey,
+          `clients?company_id=eq.${encodeURIComponent(companyId)}&or=(phone.eq.${encodeURIComponent(targetE164)},phone.eq.${encodeURIComponent(localDigits)})&limit=1`
+        ),
+        supabaseRestRequest(
+          supabaseUrl,
+          serviceKey,
+          `contracts?company_id=eq.${encodeURIComponent(companyId)}&or=(client_phone.eq.${encodeURIComponent(targetE164)},client_phone.eq.${encodeURIComponent(localDigits)})&order=created_at.desc&limit=1`
+        ),
+        supabaseRestRequest(
+          supabaseUrl,
+          serviceKey,
+          `ai_voice_dnc_list?company_id=eq.${encodeURIComponent(companyId)}&phone_hash=eq.${encodeURIComponent(pHash)}&limit=1`
+        ),
+        supabaseRestRequest(
+          supabaseUrl,
+          serviceKey,
+          `ai_voice_calls?company_id=eq.${encodeURIComponent(companyId)}&direction=eq.outbound&caller_phone_hash=eq.${encodeURIComponent(pHash)}&select=id`
+        ),
+        supabaseRestRequest(
+          supabaseUrl,
+          serviceKey,
+          `cvs?company_id=eq.${encodeURIComponent(companyId)}&status=eq.${encodeURIComponent('متاح')}&limit=50`
+        ),
+      ]);
+
+      const clientRow = Array.isArray(clientRes.data) ? clientRes.data[0] : null;
+      if (clientRow?.name) {
+        recognizedClientName = String(clientRow.name).trim().split(/\s+/)[0];
+      }
+      const ctRow = Array.isArray(ctRes.data) ? ctRes.data[0] : null;
+      if (ctRow?.stage) {
+        activeContractStage = String(ctRow.stage);
+      }
+      dncBlocked = Array.isArray(dncRes.data) && dncRes.data.length > 0;
+      priorOutboundAttempts = Array.isArray(attemptsRes.data) ? attemptsRes.data.length : 0;
+      availableCvs = Array.isArray(cvsRes.data) ? cvsRes.data : [];
+    }
+
+    const inboundGreetingAr = recognizedClientName
+      ? `${VOICE_PDPL_DISCLOSURE_AR} حياك الله أستاذ ${recognizedClientName} في ${companyNameAr}. تفضل بذكر طلبك أو اضغط 4 لمعرفة مرحلة عقدك الحالي، أو 9 للتحدث مع مستشار المبيعات.`
+      : `${VOICE_PDPL_DISCLOSURE_AR} مرحبا بك في ${companyNameAr}. تفضل بذكر طلبك مباشرة مثل استقدام عاملة منزلية أو سائق خاص، أو اضغط 1 للاستقدام، 2 للتأجير، أو 9 للتحدث مع مستشار المبيعات.`;
+
+    const parsedReq = parseGatherRequirements(sampleUtterance, '', companyId);
+    const persona = parsedReq.job === 'سائق خاص' ? 'faris' : 'noura';
+    const topMatches = scoreAndSelectTopCvs(availableCvs, parsedReq, nowMs);
+    const transferTarget = salesTransferNumbers[companyId] || salesTransferNumbers.SAF || '';
+
+    const inboundReplyAr =
+      topMatches.length > 0
+        ? `لقينا لك ${topMatches.length} سير ذاتية معتمدة عبر مساند بضمان 90 يوما، أبرزها كود ${topMatches[0].cv.cv_code || topMatches[0].cv.id} بنسبة تطابق ${topMatches[0].score} بالمئة.`
+        : 'تم استقبال المكالمة بنجاح وتسجيل مواصفات الطلب في قائمة الأولوية الذكية وتجهيز مسار التحويل الفوري للمستشار.';
+
+    const inboundCallSid = `TEST-IN-${companyId}-${nowMs}`;
+    const outboundCallSid = `TEST-OUT-${companyId}-${nowMs + 1}`;
+
+    // Step B: Outbound Check + Optional Live Unifonic PSTN Trigger
+    const cstWindow = evaluateCstOutboundWindowServer(nowMs);
+    const fromCallerId = callerIds[companyId] || callerIds.SAF || '';
+    let pstnDialAttempted = false;
+    let pstnDialSucceeded = false;
+    let pstnStatusCode = 'UNIFONIC_NOT_CONFIGURED';
+    let pstnMessageAr =
+      'الاستقبال والاتصال السحابي يعملان بالكامل داخل المنظومة؛ لإطلاق رنين هاتفي شبكي فعلي (GSM/PSTN) على الجوال، يلزم تزويد مفتاح UNIFONIC_APP_SID ورقم المتصل DID من حساب Unifonic Voice.';
+    let liveUnifonicCallSid = null;
+
+    if (!cstWindow.allowed) {
+      pstnStatusCode = 'CST_WINDOW_BLOCKED';
+      pstnMessageAr = cstWindow.reasonAr;
+    } else if (dncBlocked) {
+      pstnStatusCode = 'DNC_BLOCKED';
+      pstnMessageAr = 'الرقم مدرج في قائمة عدم الاتصال (DNC).';
+    } else if (unifonicAppSid && fromCallerId) {
+      pstnDialAttempted = true;
+      const unifonicResp = await fetchImpl('https://voice.unifonic.com/v1/calls', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${unifonicAppSid}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          recipient: targetE164.replace(/^\+/, ''),
+          callerId: String(fromCallerId).replace(/^\+/, ''),
+          callFlowUrl: `${origin}/api/voice-agent/unifonic/inbound`,
+          statusCallbackUrl: `${origin}/api/voice-agent/unifonic/status`,
+          metadata: {
+            companyId,
+            direction: 'outbound',
+            testCall: true,
+          },
+        }),
+      });
+      const unifonicData = await unifonicResp.json().catch(() => ({}));
+      if (unifonicResp.ok) {
+        pstnDialSucceeded = true;
+        pstnStatusCode = 'PSTN_RINGING';
+        liveUnifonicCallSid = unifonicData.callSid || unifonicData.callId || outboundCallSid;
+        pstnMessageAr = `تم إطلاق رنين هاتفي شبكي حي عبر Unifonic إلى ${maskedPhone} (رقم المكالمة: ${liveUnifonicCallSid}).`;
+      } else {
+        pstnStatusCode = 'UNIFONIC_UPSTREAM_ERROR';
+        pstnMessageAr = `استجابت بوابة Unifonic برمز HTTP ${unifonicResp.status}. تحقق من صلاحية UNIFONIC_APP_SID ورقم المتصل.`;
+      }
+    }
+
+    // Persist Inbound & Outbound diagnostic records in `ai_voice_calls` (unless explicitly disabled)
+    let auditLogged = false;
+    if (body.persistAudit !== false && supabaseUrl && serviceKey) {
+      const inboundLog = await supabaseRestRequest(supabaseUrl, serviceKey, 'ai_voice_calls', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates,return=minimal',
+        body: {
+          id: inboundCallSid,
+          company_id: companyId,
+          direction: 'inbound',
+          caller_phone_masked: maskedPhone,
+          caller_phone_hash: pHash,
+          persona,
+          duration_sec: 28,
+          outcome: topMatches.length > 0 ? 'matched' : 'info_only',
+          transcript_ar: voiceSanitizeTextForPdpl(`المتصل: ${sampleUtterance}\nالوكيل: ${inboundReplyAr}`),
+          ai_summary: voiceSanitizeTextForPdpl(
+            `اختبار استقبال مكالمة واردة (${companyId}) — إفصاح PDPL + مطابقة (${topMatches.length} نتائج) + جاهزية تحويل للمستشار`
+          ),
+          disclosure_played: true,
+          cost_sar: 0,
+        },
+      });
+
+      if (cstWindow.allowed && !dncBlocked) {
+        await supabaseRestRequest(supabaseUrl, serviceKey, 'ai_voice_calls', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=minimal',
+          body: {
+            id: liveUnifonicCallSid || outboundCallSid,
+            company_id: companyId,
+            direction: 'outbound',
+            caller_phone_masked: maskedPhone,
+            caller_phone_hash: pHash,
+            persona,
+            duration_sec: pstnDialSucceeded ? 35 : 15,
+            outcome: topMatches.length > 0 ? 'matched' : 'info_only',
+            transcript_ar: voiceSanitizeTextForPdpl(`الوكيل (اتصال صادر): ${inboundGreetingAr}`),
+            ai_summary: voiceSanitizeTextForPdpl(
+              pstnDialSucceeded
+                ? `اتصال صادر حي عبر Unifonic (${liveUnifonicCallSid})`
+                : `اختبار مسار الاتصال الصادر السحابي (${companyId}) — فحص نافذة CST وقائمة DNC مكتمل`
+            ),
+            disclosure_played: true,
+            cost_sar: 0,
+          },
+        });
+      }
+      auditLogged = inboundLog.ok;
+    }
+
+    return {
+      status: 200,
+      jsonBody: {
+        ok: true,
+        companyId,
+        phoneMasked: maskedPhone,
+        inboundTest: {
+          ok: true,
+          callSid: inboundCallSid,
+          persona,
+          recognizedClientName,
+          activeContractStage,
+          greetingAr: inboundGreetingAr,
+          replyAr: inboundReplyAr,
+          matchedCvsCount: topMatches.length,
+          warmTransferConfigured: Boolean(transferTarget),
+          warmTransferMasked: transferTarget ? voiceMaskPhone(transferTarget) : null,
+        },
+        outboundTest: {
+          cstAllowed: cstWindow.allowed,
+          cstReasonAr: cstWindow.reasonAr,
+          dncBlocked,
+          priorOutboundAttempts,
+          pstnCarrierConfigured: Boolean(unifonicAppSid && fromCallerId),
+          pstnDialAttempted,
+          pstnDialSucceeded,
+          pstnStatusCode,
+          pstnMessageAr,
+          callSid: liveUnifonicCallSid || outboundCallSid,
+        },
+        auditLogged,
       },
     };
   }

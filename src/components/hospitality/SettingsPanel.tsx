@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import type { HospCompanySettings } from '../../types/hospitality';
-import { BellRing, CloudUpload, Trash2, Undo2 } from '../../hospitality/shared/HospIcons';
+import { HOSP_COMPANY_IDS, type HospCompanySettings } from '../../types/hospitality';
+import { BellRing, Building2, CloudUpload, Trash2, Undo2 } from '../../hospitality/shared/HospIcons';
 import { hospSounds, setSoundMuted, setSoundVolumeMode, unlockHospitalityAudio } from '../../hospitality/shared/soundEngine';
 import { HospitalityLottie } from '../../hospitality/shared/HospitalityLottie';
 import {
@@ -11,8 +11,18 @@ import {
   type HospLottieScene,
 } from '../../hospitality/shared/hospitalityLottiePack';
 import { hospErrorMessage, parseEmailList } from '../../hospitality/shared/hospitalityLogic';
-import { deleteDevicesAdmin, deleteOrdersAdmin, updateCompanySettings } from '../../services/hospitalityService';
-import { Button, Card, DetailedTimestamp, Field, Notice, TextInput, type Feedback } from './HospUi';
+import {
+  deleteDevicesAdmin,
+  deleteHospitalityCompany,
+  deleteOrdersAdmin,
+  updateCompanySettings,
+} from '../../services/hospitalityService';
+import { KAS_ALLOWED_EMPLOYEES, authService } from '../../services/authService';
+import {
+  useModuleVisibilityStore,
+  normalizeEmployeeVisibilityKey,
+} from '../../services/moduleVisibility';
+import { Button, Card, DetailedTimestamp, Field, Notice, SelectInput, TextInput, type Feedback } from './HospUi';
 import { ImagePickerField } from './ImagePickerField';
 
 interface Props {
@@ -20,9 +30,12 @@ interface Props {
   canManage: boolean;
   canManageGroup: boolean;
   onSaved: (settings: HospCompanySettings) => void;
+  onDeleted?: (deletedCompanyId: string) => void;
 }
 
-export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: Props) {
+const CORE_COMPANY_SET = new Set<string>(HOSP_COMPANY_IDS);
+
+export function SettingsPanel({ settings, canManage, canManageGroup, onSaved, onDeleted }: Props) {
   const [form, setForm] = useState(settings);
   const [emails, setEmails] = useState(settings.manager_emails.join('\n'));
   const [feedback, setFeedback] = useState<Feedback>(null);
@@ -66,7 +79,10 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: 
     setBusy(true);
     setFeedback(null);
     try {
+      const parsedManagerEmails = canManageGroup ? parseEmailList(emails) : [];
       const patch = {
+        company_name_ar: form.company_name_ar?.trim() || null,
+        company_name_en: form.company_name_en?.trim() || null,
         expense_account_code: form.expense_account_code,
         clearing_account_code: form.clearing_account_code,
         default_cost_center_code: form.default_cost_center_code,
@@ -82,12 +98,32 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: 
         stuck_order_minutes: form.stuck_order_minutes,
         ring_until_started: form.ring_until_started,
         ...(canManageGroup
-          ? { enabled: form.enabled, max_devices: form.max_devices, manager_emails: parseEmailList(emails) }
+          ? { enabled: form.enabled, max_devices: form.max_devices, manager_emails: parsedManagerEmails }
           : {}),
       };
       const saved = await updateCompanySettings(settings.company_id, patch);
+      if (canManageGroup && parsedManagerEmails.length > 0) {
+        const visStore = useModuleVisibilityStore.getState();
+        const actor = authService.getCurrentUser()?.email || 'a.salif.dev@kas.sa';
+        await Promise.all(
+          parsedManagerEmails.map(async (mgrEmail) => {
+            const norm = normalizeEmployeeVisibilityKey(mgrEmail);
+            if (!norm) return;
+            const prev = visStore.employeeRules[norm];
+            const nextGranted = Array.from(new Set([...(prev?.grantedIds || []), 'hospitality']));
+            const nextHidden = (prev?.hiddenIds || []).filter(
+              (h) => h !== 'hospitality' && h !== 'hospitality-admin'
+            );
+            await visStore.setEmployeeRule(
+              norm,
+              { hiddenIds: nextHidden, grantedIds: nextGranted },
+              actor
+            );
+          })
+        );
+      }
       onSaved(saved);
-      setFeedback({ tone: 'success', text: 'تم حفظ الإعدادات.' });
+      setFeedback({ tone: 'success', text: 'تم حفظ الإعدادات وتفعيل ظهور قسم الضيافة لمسؤولي الضيافة المحددين.' });
     } catch (e) {
       setFeedback({ tone: 'error', text: hospErrorMessage(e) });
     } finally {
@@ -119,15 +155,37 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: 
           <Field label="الحد الأقصى للتابلتات المربوطة" hint="خفض الحد لا يلغي أجهزة تلقائيا">
             <TextInput type="number" min={0} max={500} disabled={!canManageGroup} value={form.max_devices} onChange={num('max_devices')} />
           </Field>
-          <Field label="مسؤولو الضيافة (بريد إلكتروني)" hint="بريد في كل سطر. يستطيعون إدارة أماكن وأجهزة ومنيو الشركة">
-            <textarea
-              dir="ltr"
-              rows={3}
-              disabled={!canManageGroup}
-              className="w-full rounded-2xl border-0 bg-[#f0f0f0] px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#141414] disabled:opacity-60"
-              value={emails}
-              onChange={e => setEmails(e.target.value)}
-            />
+          <Field label="مسؤولو الضيافة (بريد إلكتروني)" hint="بريد في كل سطر. يستطيعون إدارة أماكن وأجهزة ومنيو الشركة ويُفعّل لهم قسم الضيافة تلقائيا">
+            <div className="flex flex-col gap-2">
+              {canManageGroup && (
+                <SelectInput
+                  value=""
+                  onChange={e => {
+                    const picked = e.target.value.trim().toLowerCase();
+                    if (!picked) return;
+                    const currentList = parseEmailList(emails);
+                    if (!currentList.includes(picked)) {
+                      setEmails([...currentList, picked].join('\n'));
+                    }
+                  }}
+                >
+                  <option value="">+ اختيار موظف من دليل المجموعة (@kas.sa)...</option>
+                  {KAS_ALLOWED_EMPLOYEES.map(emp => (
+                    <option key={emp.id} value={emp.email.toLowerCase()}>
+                      {emp.nameAr} — {emp.email} ({emp.company_id === 'all' ? 'المجموعة' : emp.company_id})
+                    </option>
+                  ))}
+                </SelectInput>
+              )}
+              <textarea
+                dir="ltr"
+                rows={3}
+                disabled={!canManageGroup}
+                className="w-full rounded-2xl border-0 bg-[#f0f0f0] px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#141414] disabled:opacity-60"
+                value={emails}
+                onChange={e => setEmails(e.target.value)}
+              />
+            </div>
           </Field>
         </div>
       </Card>
@@ -135,6 +193,33 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: 
       <Card>
         <h3 className="mb-4 text-base font-semibold">الهوية البصرية وشاشة التابلت</h3>
         <div className="grid gap-3 md:grid-cols-3">
+          <Field label="اسم الشركة المعروض (عربي)" hint={`رمز الشركة: ${settings.company_id}`}>
+            <TextInput
+              disabled={!canManage}
+              value={form.company_name_ar ?? ''}
+              onChange={e => setForm({ ...form, company_name_ar: e.target.value })}
+              placeholder="مثال: شركة السليم العقارية"
+            />
+          </Field>
+          <Field label="Company Name (English)">
+            <TextInput
+              dir="ltr"
+              disabled={!canManage}
+              value={form.company_name_en ?? ''}
+              onChange={e => setForm({ ...form, company_name_en: e.target.value })}
+              placeholder="e.g. Al-Sulaim Real Estate"
+            />
+          </Field>
+          <Field label="رمز PIN لصيانة التابلت (اختياري)" hint="يقفل شاشة إعادة الربط المخفية على التابلت">
+            <TextInput
+              dir="ltr"
+              disabled={!canManage}
+              maxLength={12}
+              value={form.admin_pin ?? ''}
+              onChange={text('admin_pin')}
+              placeholder="مثال: 2040"
+            />
+          </Field>
           <Field label="عنوان الترحيب (عربي)">
             <TextInput
               disabled={!canManage}
@@ -150,16 +235,6 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: 
               value={form.welcome_title_en ?? ''}
               onChange={text('welcome_title_en')}
               placeholder="Optional English welcome headline"
-            />
-          </Field>
-          <Field label="رمز PIN لصيانة التابلت (اختياري)" hint="يقفل شاشة إعادة الربط المخفية على التابلت">
-            <TextInput
-              dir="ltr"
-              disabled={!canManage}
-              maxLength={12}
-              value={form.admin_pin ?? ''}
-              onChange={text('admin_pin')}
-              placeholder="مثال: 2040"
             />
           </Field>
           <div className="md:col-span-3">
@@ -383,6 +458,48 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved }: 
                 تصفية الطلبات التجريبية
               </Button>
             </div>
+          </div>
+        </Card>
+      )}
+
+      {canManageGroup && !CORE_COMPANY_SET.has(String(settings.company_id).toUpperCase()) && (
+        <Card className="border-[#f5c2c0] bg-[#fffafa]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Building2 className="mt-0.5 h-5 w-5 shrink-0 text-[#b42318]" />
+              <div>
+                <h3 className="text-base font-semibold text-[#141414]">
+                  حذف الشركة المضافة ({settings.company_name_ar || settings.company_id}) من قسم الضيافة
+                </h3>
+                <p className="mt-0.5 text-xs text-[#707070]">
+                  متاح فقط للشركات المضافة يدويا التي لا تحتوي على قيود محاسبية مرحلة أو طلبات مسجلة. لتعطيل الخدمة مؤقتا دون حذف الشركة، ألغِ تحديد &quot;الخدمة مفعلة لهذه الشركة&quot; أعلاه.
+                </p>
+              </div>
+            </div>
+            <Button
+              variant="danger"
+              disabled={busy}
+              onClick={async () => {
+                const confirmCode = window.prompt(
+                  `سيتم حذف الشركة (${settings.company_name_ar || settings.company_id} — ${settings.company_id}) وكافة أماكنها ومنيوها من قسم الضيافة.\nللتأكيد النهائي اكتب رمز الشركة (${settings.company_id}):`,
+                  ''
+                );
+                if (!confirmCode || confirmCode.trim().toUpperCase() !== String(settings.company_id).toUpperCase()) return;
+                setBusy(true);
+                setFeedback(null);
+                try {
+                  await deleteHospitalityCompany(settings.company_id);
+                  onDeleted?.(settings.company_id);
+                } catch (e) {
+                  setFeedback({ tone: 'error', text: hospErrorMessage(e) });
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <Trash2 className="h-4 w-4" />
+              حذف الشركة نهائيا
+            </Button>
           </div>
         </Card>
       )}

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 
 export const FIXED_HR_FROM_EMAIL = 'HR@kas.sa';
-export const FIXED_HR_FROM_NAME = 'Reem Bin Hussain - HR';
+export const FIXED_HR_FROM_NAME = 'Human Resources Department';
 export const MANDATORY_HR_CC_EMAIL = 'Khalid@kas.sa';
 export const KAS_GROUP_LOGO_CID = 'kas-group-logo@kas.sa';
 
@@ -355,15 +355,15 @@ function ensureSignatureInHtml(htmlBody, cidSrc = `cid:${KAS_GROUP_LOGO_CID}`, i
   if (includeReemSignature === false) {
     return raw;
   }
-  if (raw.includes('Reem Bin Hussain') && raw.includes('International HR &amp; Talent Acquisition Consultant')) {
+  if (raw.includes('Human Resources Department') && raw.includes('Human Resources &amp; Talent Acquisition')) {
     return raw;
   }
   const signatureBlock = `
 <div dir="ltr" align="left" style="margin-top:20px;padding-top:14px;border-top:1px solid #E0E0E0;font-family:'Times New Roman',Times,Georgia,serif;color:#141414;text-align:left;direction:ltr;background-color:#FFFFFF;">
   <div dir="ltr" align="left" style="margin-bottom:10px;background-color:#FFFFFF;display:inline-block;padding:4px 8px;border-radius:6px;text-align:left;direction:ltr;"><img src="${cidSrc}" alt="KHALID AL-SULAIM TRADING GROUP" width="135" style="display:block;border:0;height:auto;background-color:#FFFFFF;" /></div>
   <div dir="ltr" align="left" style="font-size:15px;line-height:1.6;text-align:left;direction:ltr;">
-    <div dir="ltr" align="left" style="text-align:left;direction:ltr;">Reem Bin Hussain</div>
-    <div dir="ltr" align="left" style="text-align:left;direction:ltr;">International HR &amp; Talent Acquisition Consultant</div>
+    <div dir="ltr" align="left" style="text-align:left;direction:ltr;">Human Resources Department</div>
+    <div dir="ltr" align="left" style="text-align:left;direction:ltr;">Human Resources &amp; Talent Acquisition</div>
     <div dir="ltr" align="left" style="text-align:left;direction:ltr;">Email: <a href="mailto:HR@kas.sa" style="color:#141414;text-decoration:none;">HR@kas.sa</a></div>
     <div dir="ltr" align="left" style="text-align:left;direction:ltr;">Mobile: +966 553452122</div>
   </div>
@@ -376,12 +376,12 @@ function ensureSignatureInPlainText(plainText, includeReemSignature = true) {
   if (includeReemSignature === false) {
     return raw;
   }
-  if (raw.includes('Reem Bin Hussain') && raw.includes('Mobile: +966 553452122')) {
+  if (raw.includes('Human Resources Department') && raw.includes('Mobile: +966 553452122')) {
     return raw;
   }
   const footer = [
-    '\u200EReem Bin Hussain\u200E',
-    '\u200EInternational HR & Talent Acquisition Consultant\u200E',
+    '\u200EHuman Resources Department\u200E',
+    '\u200EHuman Resources & Talent Acquisition\u200E',
     '\u200EEmail: HR@kas.sa\u200E',
     '\u200EMobile: +966 553452122\u200E',
   ].join('\r\n');

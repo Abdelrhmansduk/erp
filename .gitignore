@@ -60,3 +60,9 @@ scripts/rpa/profiles/
 scripts/rpa/output/
 scripts/rpa/cache/
 dist-hospitality/
+
+# Android GSM Gateway local Gradle caches & build outputs
+android_gsm_gateway/.gradle/
+android_gsm_gateway/build/
+android_gsm_gateway/app/build/
+android_gsm_gateway/local.properties

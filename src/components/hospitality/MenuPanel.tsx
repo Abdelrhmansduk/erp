@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   HOSP_COMPANY_IDS,
   type HospCategory,
+  type HospCompanySettings,
   type HospItemIngredient,
   type HospMenuItem,
   type HospModifier,
@@ -19,6 +20,7 @@ import {
   SquircleIcon,
   Trash2,
   WandSparkles,
+  getHospCompanyShortLabel,
 } from '../../hospitality/shared/HospIcons';
 import { hospErrorMessage } from '../../hospitality/shared/hospitalityLogic';
 import { MenuItemMedia } from '../../hospitality/shared/MenuItemMedia';
@@ -153,7 +155,31 @@ const emptyItem = (categoryId: string, stationId: string): HospMenuItemDraft => 
   sort_order: 0,
 });
 
-export function MenuPanel({ companyId, canManage = true }: { companyId: string; canManage?: boolean }) {
+export function MenuPanel({
+  companyId,
+  canManage = true,
+  allCompanies,
+}: {
+  companyId: string;
+  canManage?: boolean;
+  allCompanies?: HospCompanySettings[];
+}) {
+  const cloneSourceOptions = useMemo(() => {
+    if (allCompanies && allCompanies.length > 0) {
+      return allCompanies
+        .filter(c => c.company_id !== companyId)
+        .map(c => ({
+          id: c.company_id,
+          label: c.company_name_ar?.trim()
+            ? `${c.company_name_ar.trim()} (${c.company_id})`
+            : (COMPANY_NAMES_AR[c.company_id] ?? c.company_id),
+        }));
+    }
+    return HOSP_COMPANY_IDS.filter(c => c !== companyId).map(c => ({
+      id: c,
+      label: COMPANY_NAMES_AR[c] ?? c,
+    }));
+  }, [allCompanies, companyId]);
   const [menu, setMenu] = useState<HospMenuData>({ categories: [], items: [], groups: [], modifiers: [], ingredients: [] });
   const [stations, setStations] = useState<HospStation[]>([]);
   const [categoryId, setCategoryId] = useState<string>('ALL');
@@ -534,7 +560,7 @@ export function MenuPanel({ companyId, canManage = true }: { companyId: string; 
             <Button
               variant="outline"
               onClick={() => {
-                const other = HOSP_COMPANY_IDS.find(c => c !== companyId) ?? 'SAF';
+                const other = cloneSourceOptions[0]?.id ?? HOSP_COMPANY_IDS.find(c => c !== companyId) ?? 'SAF';
                 setCloneModal({
                   sourceCompanyId: other,
                   includeMenu: true,
@@ -1153,16 +1179,16 @@ export function MenuPanel({ companyId, canManage = true }: { companyId: string; 
           <div className="flex w-full max-w-lg flex-col gap-3 rounded-[24px] bg-white p-6">
             <h3 className="text-base font-semibold">نسخ المنيو والمقادير والعروض من شركة شقيقة</h3>
             <p className="text-xs text-[#707070]">
-              يوفر إعادة إدخال الأصناف والصور والتخصيصات والمقادير في الشركة الحالية ({COMPANY_NAMES_AR[companyId] ?? companyId}) مع دمج الأصناف الجديدة دون حذف أصنافك الحالية.
+              يوفر إعادة إدخال الأصناف والصور والتخصيصات والمقادير في الشركة الحالية ({COMPANY_NAMES_AR[companyId] ?? getHospCompanyShortLabel(companyId) ?? companyId}) مع دمج الأصناف الجديدة دون حذف أصنافك الحالية.
             </p>
             <Field label="الشركة المصدر للنسخ منها">
               <SelectInput
                 value={cloneModal.sourceCompanyId}
                 onChange={e => setCloneModal({ ...cloneModal, sourceCompanyId: e.target.value })}
               >
-                {HOSP_COMPANY_IDS.filter(c => c !== companyId).map(c => (
-                  <option key={c} value={c}>
-                    {COMPANY_NAMES_AR[c] ?? c}
+                {cloneSourceOptions.map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
                   </option>
                 ))}
               </SelectInput>

@@ -97,7 +97,7 @@ const DEFAULT_GATEWAY_STATUS: HrMailGatewayStatus = {
   configured: false,
   activeProvider: 'none',
   fromEmail: REEM_HR_SIGNATORY.email,
-  fromName: `${REEM_HR_SIGNATORY.signatureNameEn} - HR`,
+  fromName: REEM_HR_SIGNATORY.signatureNameEn,
   mandatoryCc: '',
   smtpHost: 'smtp.office365.com',
   smtpPort: 587,

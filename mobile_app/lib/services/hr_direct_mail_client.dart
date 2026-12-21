@@ -36,8 +36,8 @@ class HrDirectMailService {
     <p style="margin:0;">${esc(bodyEn)}</p>
   </div>
   <div dir="ltr" style="text-align:left;font-family:'Times New Roman',Times,Georgia,serif;font-size:13.5px;line-height:1.5;color:#141414;">
-    <div><strong>Reem Bin Hussain</strong></div>
-    <div>International HR &amp; Talent Acquisition Consultant</div>
+    <div><strong>Human Resources Department</strong></div>
+    <div>Human Resources &amp; Talent Acquisition</div>
     <div>Email: HR@kas.sa</div>
     <div>Mobile: +966 553452122</div>
   </div>
@@ -59,8 +59,8 @@ $bodyAr
 
 $bodyEn
 
-Reem Bin Hussain
-International HR & Talent Acquisition Consultant
+Human Resources Department
+Human Resources & Talent Acquisition
 Email: HR@kas.sa
 Mobile: +966 553452122
 ''';

@@ -705,8 +705,8 @@ const AgencyCard: React.FC<{
 );
 
 const CHECKS: { id: string; label: string; placeholder: string; test: (v: string) => boolean; hint: string }[] = [
-  { id: 'id', label: 'رقم الهوية / الإقامة', placeholder: '1012345678', test: isValidNationalIdOrIqama, hint: '10 أرقام تبدأ بـ 1 أو 2' },
-  { id: 'iqama', label: 'رقم الإقامة (مقيم)', placeholder: '2012345678', test: isValidIqama, hint: '10 أرقام تبدأ بـ 2' },
+  { id: 'id', label: 'رقم الهوية / الإقامة', placeholder: '1012345678 / 2012345678 / 3012345678', test: isValidNationalIdOrIqama, hint: '10 أرقام (1 وطنية، أو 2-9 مقيم/حدود)' },
+  { id: 'iqama', label: 'رقم الإقامة / المقيم', placeholder: '2012345678 / 3012345678 / 4012345678', test: isValidIqama, hint: '10 أرقام تبدأ برقم مقيم (2-9)' },
   { id: 'vat', label: 'الرقم الضريبي', placeholder: '310928374100003', test: isValidSaudiVatNumber, hint: '15 رقماً يبدأ وينتهي بـ 3' },
   { id: 'iban', label: 'الآيبان السعودي', placeholder: 'SA0380000000608010167519', test: isValidSaudiIban, hint: 'SA + 22 رقماً مع MOD-97' },
   { id: 'musaned', label: 'رقم عقد مساند', placeholder: 'MSN-2026-000123', test: isValidMusanedContractNumber, hint: 'MSN-YYYY-XXXXXX أو 8–12 رقماً' },

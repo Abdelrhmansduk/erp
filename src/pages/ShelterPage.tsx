@@ -825,7 +825,15 @@ export const ShelterPage: React.FC = () => {
                       <td className="p-3.5">
                         <Badge
                           text={item.status}
-                          type={item.status === 'داخل الإيواء' ? 'purple' : item.status === 'متاح للنقل' ? 'success' : 'danger'}
+                          type={
+                            item.status === 'داخل الإيواء'
+                              ? 'info'
+                              : item.status === 'متاح للنقل' || item.status === 'خارج الإيواء'
+                              ? 'success'
+                              : item.status === 'مرحلة الترحيل'
+                              ? 'warning'
+                              : 'shade'
+                          }
                         />
                       </td>
                       <td className="p-3.5 text-center">

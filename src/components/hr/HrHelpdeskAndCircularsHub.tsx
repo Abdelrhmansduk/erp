@@ -203,7 +203,7 @@ export const HrHelpdeskAndCircularsHub: React.FC<{
       targetDepartments: [newCirTargetDept],
       requireAcknowledgment: newCirRequireAck,
       publishedByName: currentUserName,
-      publishedByEmail: currentUserEmail || 'reem.hr@kas.sa',
+      publishedByEmail: currentUserEmail || 'hr@kas.sa',
     });
     setNewCirTitle('');
     setNewCirBody('');

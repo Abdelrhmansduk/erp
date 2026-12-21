@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Briefcase,
   CalendarCheck,
@@ -89,11 +90,13 @@ import { HrLettersStudioModal } from './HrLettersStudioModal';
 import { EmployeePayslipModal } from './HrEnterpriseModals';
 import { PerEmployeeBiometricVerificationHub } from './PerEmployeeBiometricVerificationHub';
 import { GoogleTwoFactorHub } from '../settings/GoogleTwoFactorHub';
+import { Employee360CredentialsPanel } from './Employee360CredentialsPanel';
 
 export interface Employee360DigitalFileModalProps {
   employee: Record<string, any>;
   onClose: () => void;
   onEmployeeUpdated?: (updatedEmployee: Record<string, any>) => void;
+  onDeleteEmployee?: (employee: Record<string, any>, reason?: string) => void;
   readOnlyMode?: boolean;
 }
 
@@ -125,6 +128,7 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
   employee: initialEmployee,
   onClose,
   onEmployeeUpdated,
+  onDeleteEmployee,
   readOnlyMode = false,
 }) => {
   const [emp, setEmp] = useState<Record<string, any>>(initialEmployee);
@@ -1245,20 +1249,20 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
     empExpenses.length +
     empTrips.length;
 
-  return (
+  const modalMarkup = (
     <>
       <div
         data-printable-modal="true"
         role="dialog"
         aria-modal="true"
-        className="fixed inset-0 z-[10000] flex justify-end bg-[#141414]/50 backdrop-blur-[2px] transition-opacity"
+        className="fixed inset-0 z-[10000] flex items-center justify-center p-2.5 sm:p-5 bg-[#141414]/55 backdrop-blur-[2px] transition-opacity"
         dir="rtl"
         onClick={onClose}
       >
-        {/* Slide-Over Drawer Panel */}
+        {/* Centered Balanced 360° Digital File Dialog */}
         <div
           data-printable-modal="true"
-          className="erp-printable-sheet relative w-full max-w-[980px] h-full bg-[#ffffff] border-r border-[#e0e0e0] flex flex-col overflow-hidden animate-in slide-in-from-left duration-200"
+          className="erp-printable-sheet relative w-full max-w-[1180px] h-[92vh] max-h-[920px] bg-[#ffffff] rounded-[24px] border border-[#e0e0e0] flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Drawer Header — Mobbin Monochrome + Entity Identity + Profile Completeness */}
@@ -1322,6 +1326,15 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
                       ? () => (isEditing ? setIsEditing(false) : startEditingProfile())
                       : undefined
                   }
+                  onDelete={
+                    !readOnlyMode && onDeleteEmployee
+                      ? (reason) => {
+                          onDeleteEmployee(emp, reason);
+                          onClose();
+                        }
+                      : undefined
+                  }
+                  deleteConfirmTitle={`نقل ملف الموظف (${emp.name}) إلى سلة المحذوفات القابلة للاسترجاع`}
                   onPrint={() => window.print()}
                 />
                 <button
@@ -1446,7 +1459,7 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
                 icon: FileText,
               },
               { id: 'letters', label: `الخطابات (${empLetters.length})`, icon: FileSignature },
-              { id: 'biometric_gate', label: 'البصمة والباركود', icon: Fingerprint },
+              { id: 'biometric_gate', label: 'كلمة المرور والبصمة والباركود', icon: Fingerprint },
               { id: 'performance', label: 'تقييم 360° والمخالصة', icon: TrendingUp },
             ].map((tab) => {
               const Icon = tab.icon;
@@ -1470,8 +1483,8 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
           </div>
 
           {/* Drawer Body Content with Desktop Grouped Side-Rail */}
-          <div className="flex-1 flex overflow-hidden">
-            <aside className="hidden lg:flex lg:w-64 shrink-0 border-l border-[#e0e0e0] bg-[#f3f3f3] flex-col p-3.5 gap-4 overflow-y-auto print:hidden">
+          <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
+            <aside className="hidden lg:flex lg:w-60 shrink-0 border-l border-[#e0e0e0] bg-[#f3f3f3] flex-col p-3.5 gap-4 overflow-y-auto print:hidden">
               {[
                 {
                   groupTitle: '1. البيانات والعقد والدوام',
@@ -1487,7 +1500,7 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
                       label: `الإجازات والمباشرة (${empLeaves.length})`,
                       icon: CalendarCheck,
                     },
-                    { id: 'biometric_gate', label: 'البصمة والباركود', icon: Fingerprint },
+                    { id: 'biometric_gate', label: 'كلمة المرور والبصمة والباركود', icon: Fingerprint },
                   ],
                 },
                 {
@@ -1547,10 +1560,17 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
               ))}
             </aside>
 
-            <div className="p-6 overflow-y-auto flex-1 space-y-4">
+            <div className="p-4 sm:p-6 overflow-y-auto overflow-x-hidden flex-1 min-w-0 space-y-4">
             {/* TAB 1: OVERVIEW & FULL EMPLOYEE PROFILE */}
             {activeTab === 'overview' && (
-              <div className="space-y-4">
+              <div className="space-y-4 min-w-0">
+                <Employee360CredentialsPanel
+                  employee={emp}
+                  companyCode={branding.code}
+                  companyNameAr={branding.displayNameAr}
+                  readOnlyMode={readOnlyMode}
+                  compact
+                />
                 {!readOnlyMode && (
                   <div className="flex items-center justify-between bg-[#f3f3f3] rounded-[16px] px-4 py-2.5 border border-[#e0e0e0] print:hidden">
                     <div className="text-xs font-bold text-[#141414]">
@@ -3872,9 +3892,15 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
               </div>
             )}
 
-            {/* TAB 10: BIOMETRIC & QR GATE + DEDICATED GOOGLE AUTHENTICATOR 2FA */}
+            {/* TAB 10: PASSWORD CREDENTIALS + BIOMETRIC & QR GATE + DEDICATED GOOGLE AUTHENTICATOR 2FA */}
             {activeTab === 'biometric_gate' && (
-              <div className="space-y-4">
+              <div className="space-y-4 min-w-0">
+                <Employee360CredentialsPanel
+                  employee={emp}
+                  companyCode={branding.code}
+                  companyNameAr={branding.displayNameAr}
+                  readOnlyMode={readOnlyMode}
+                />
                 <GoogleTwoFactorHub
                   singleEmployee={emp as any}
                   readOnly={readOnlyMode}
@@ -4226,4 +4252,6 @@ export const Employee360DigitalFileModal: React.FC<Employee360DigitalFileModalPr
       )}
     </>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalMarkup, document.body) : modalMarkup;
 };

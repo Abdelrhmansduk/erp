@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   PhoneCall,
   PhoneIncoming,
@@ -19,7 +20,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  Download,
+  KeyRound,
+  QrCode,
   Radio,
+  Smartphone,
 } from 'lucide-react';
 import {
   isAudioSpeaking,
@@ -40,6 +45,7 @@ import {
   loadVoiceCenterData,
   normalizeSaudiMobile,
   persistCallOutcome,
+  runLiveVoiceCallFlowTest,
   sendWhatsAppCvCardsViaCloudApi,
   startCall,
   triggerUnifonicOutboundCall,
@@ -49,11 +55,30 @@ import {
   type MatchableCv,
   type OutboundDialCandidate,
   type VoiceCallDirection,
+  type VoiceCallFlowTestResponse,
   type VoiceCallSession,
   type VoiceCenterWorkspaceData,
   type VoiceGatewayStatusResponse,
 } from '../../services/recruitmentVoiceAgent';
 import { formatSaudiRiyal } from '../../utils/saudiRiyal';
+import {
+  ActiveWebrtcVoiceSession,
+  fetchSoftphoneSession,
+  formatCallDurationClock,
+  hangupSoftphoneCall,
+  pollSoftphoneInbox,
+  startIncomingRingtone,
+  startOutboundRingback,
+  stopSoftphoneTones,
+  unlockSoftphoneAudio,
+  type WebrtcIncomingCallPayload,
+} from '../../services/webrtcSoftphoneClient';
+import {
+  enqueueGsmOutboundCall,
+  fetchGsmGatewayStatus,
+  issueGsmGatewayPairingToken,
+  type GsmGatewayStatusResponse,
+} from '../../services/gsmAndroidGatewayClient';
 
 interface CrmAiVoiceCenterTabProps {
   activeCompanyId: string;
@@ -220,7 +245,7 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
   const [bankCvs, setBankCvs] = useState<MatchableCv[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const [callerPhoneInput, setCallerPhoneInput] = useState('0551234567');
+  const [callerPhoneInput, setCallerPhoneInput] = useState('0543389314');
   const [direction, setDirection] = useState<VoiceCallDirection>('inbound');
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
   const [isSpeaking, setIsSpeaking] = useState(() => isAudioSpeaking());
@@ -230,12 +255,194 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
   const [collectedActions, setCollectedActions] = useState<AgentAction[]>([]);
   const [utteranceInput, setUtteranceInput] = useState('');
   const [savingCall, setSavingCall] = useState(false);
+  const [testingE2e, setTestingE2e] = useState(false);
+  const [e2eResult, setE2eResult] = useState<VoiceCallFlowTestResponse | null>(null);
 
-  const recognitionRef = useRef<BrowserSpeechRecognitionInstance | null>(null);
-  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  // Free Live Two-Way WebRTC Desk Softphone State
+  const [phoneOnline, setPhoneOnline] = useState(false);
+  const [incomingRtcCall, setIncomingRtcCall] = useState<WebrtcIncomingCallPayload | null>(null);
+  const [rtcStage, setRtcStage] = useState<'idle' | 'dialing' | 'connected'>('idle');
+  const [rtcCallId, setRtcCallId] = useState<string | null>(null);
+  const [rtcMuted, setRtcMuted] = useState(false);
+  const [rtcElapsedSec, setRtcElapsedSec] = useState(0);
+  const [softphoneQrUrl, setSoftphoneQrUrl] = useState<string>('');
+  const rtcSessionRef = useRef<ActiveWebrtcVoiceSession | null>(null);
+  const rtcConnectedAtRef = useRef<number | null>(null);
 
-  const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
-  const outboundWindow = useMemo(() => evaluateOutboundWindow(new Date()), []);
+  // Rooted Android GSM Gateway (Option 3) State
+  const [gsmStatus, setGsmStatus] = useState<GsmGatewayStatusResponse | null>(null);
+  const [gsmPairingCode, setGsmPairingCode] = useState<string | null>(null);
+  const [gsmApkQrUrl, setGsmApkQrUrl] = useState<string>('');
+  const [gsmIssuingCode, setGsmIssuingCode] = useState(false);
+  const [gsmDialing, setGsmDialing] = useState(false);
+
+  const resolvedVoiceCompany = useMemo(() => {
+    const upper = (activeCompanyId || '').trim().toUpperCase();
+    return !upper || upper === 'ALL' || upper === 'KAS' ? 'SAF' : upper;
+  }, [activeCompanyId]);
+
+  const mobileSoftphoneLink = useMemo(() => {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://kas-erp.com';
+    const cleanDigits = callerPhoneInput.trim() || '0543389314';
+    return `${origin}/call?phone=${encodeURIComponent(cleanDigits)}&company=${encodeURIComponent(resolvedVoiceCompany)}`;
+  }, [callerPhoneInput, resolvedVoiceCompany]);
+
+  useEffect(() => {
+    let active = true;
+    QRCode.toDataURL(mobileSoftphoneLink, { width: 168, margin: 1 })
+      .then((url) => {
+        if (active) setSoftphoneQrUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [mobileSoftphoneLink]);
+
+  const apkDownloadLink = useMemo(() => {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://kas-erp.com';
+    return `${origin}/downloads/kas-ai-gsm-gateway.apk?v=1.4`;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    QRCode.toDataURL(apkDownloadLink, { width: 168, margin: 1 })
+      .then((url) => {
+        if (active) setGsmApkQrUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [apkDownloadLink]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const pollGsm = async () => {
+      const st = await fetchGsmGatewayStatus(resolvedVoiceCompany);
+      if (!cancelled && st) setGsmStatus(st);
+    };
+    void pollGsm();
+    const id = window.setInterval(() => void pollGsm(), 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [resolvedVoiceCompany]);
+
+  const handleIssueGsmPairingCode = useCallback(async () => {
+    setGsmIssuingCode(true);
+    try {
+      const res = await issueGsmGatewayPairingToken({
+        companyId: resolvedVoiceCompany,
+        simPhone: '0543389314',
+      });
+      if (res.ok && res.pairingCode) {
+        setGsmPairingCode(res.pairingCode);
+        onNotify(
+          'تم إصدار رمز ربط الهاتف المروت',
+          `أدخل الرمز (${res.pairingCode}) في تطبيق المقسم على الهاتف المروت لربطه بشركة ${resolvedVoiceCompany}.`,
+          'success'
+        );
+      } else {
+        onNotify('تعذر إصدار رمز الربط', res.error || 'تحقق من جلستك السحابية.', 'warning');
+      }
+    } finally {
+      setGsmIssuingCode(false);
+    }
+  }, [onNotify, resolvedVoiceCompany]);
+
+  const handleEnqueueGsmSimCall = useCallback(async () => {
+    const normalized = normalizeSaudiMobile(callerPhoneInput);
+    if (!normalized) {
+      onNotify('رقم جوال غير صالح', 'يرجى إدخال رقم العميل بصيغة 05XXXXXXXX.', 'warning');
+      return;
+    }
+    setGsmDialing(true);
+    try {
+      const res = await enqueueGsmOutboundCall({
+        companyId: resolvedVoiceCompany,
+        phone: normalized,
+      });
+      if (res.ok) {
+        onNotify(
+          res.gatewayOnline ? 'يتصل الآن عبر شريحة الهاتف المروت' : 'تم إدراج المكالمة في طابور الهاتف المروت',
+          res.messageAr || 'تم إرسال الأمر لبوابة الشريحة.',
+          res.gatewayOnline ? 'success' : 'info'
+        );
+        const st = await fetchGsmGatewayStatus(resolvedVoiceCompany);
+        if (st) setGsmStatus(st);
+      } else {
+        onNotify('تعذر إرسال أمر الاتصال', res.messageAr || 'حدث خطأ.', 'warning');
+      }
+    } finally {
+      setGsmDialing(false);
+    }
+  }, [callerPhoneInput, onNotify, resolvedVoiceCompany]);
+
+  const cleanupErpRtcCall = useCallback(() => {
+    stopSoftphoneTones();
+    rtcSessionRef.current?.dispose();
+    rtcSessionRef.current = null;
+    rtcConnectedAtRef.current = null;
+    setRtcCallId(null);
+    setIncomingRtcCall(null);
+    setRtcStage('idle');
+    setRtcMuted(false);
+    setRtcElapsedSec(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopSoftphoneTones();
+      rtcSessionRef.current?.dispose();
+    };
+  }, []);
+
+  // Poll incoming calls from Mobile Softphone & check if 0543389314 is online
+  useEffect(() => {
+    let cancelled = false;
+    const normWatch = normalizeSaudiMobile(callerPhoneInput) || '0543389314';
+
+    const pollErpInbox = async () => {
+      const inbox = await pollSoftphoneInbox({
+        role: 'erp',
+        companyId: resolvedVoiceCompany,
+        phone: normWatch,
+      });
+      if (cancelled || !inbox) return;
+      setPhoneOnline(Boolean(inbox.phoneOnline));
+
+      if (rtcStage === 'idle') {
+        if (inbox.incomingCall) {
+          setIncomingRtcCall((prev) => {
+            if (!prev || prev.callId !== inbox.incomingCall?.callId) {
+              startIncomingRingtone();
+            }
+            return inbox.incomingCall;
+          });
+        } else {
+          setIncomingRtcCall((prev) => {
+            if (prev) stopSoftphoneTones();
+            return null;
+          });
+        }
+      }
+    };
+
+    void pollErpInbox();
+    const timer = window.setInterval(() => void pollErpInbox(), 1800);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [callerPhoneInput, resolvedVoiceCompany, rtcStage]);
 
   const refreshCenter = useCallback(async () => {
     setLoading(true);
@@ -256,6 +463,152 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
   useEffect(() => {
     void refreshCenter();
   }, [refreshCenter]);
+
+  // Poll active WebRTC call state
+  useEffect(() => {
+    if (!rtcCallId) return;
+    let cancelled = false;
+
+    const tick = async () => {
+      const state = await fetchSoftphoneSession(rtcCallId);
+      if (cancelled || !state) return;
+
+      if (rtcSessionRef.current && state.answerSdp) {
+        await rtcSessionRef.current.applyRemoteAnswerAndCandidates(state);
+      }
+      if (state.status === 'connected' && rtcStage !== 'connected') {
+        stopSoftphoneTones();
+        rtcConnectedAtRef.current = state.connectedAtMs || Date.now();
+        setRtcStage('connected');
+      } else if (state.status === 'ended') {
+        cleanupErpRtcCall();
+        void refreshCenter();
+        onNotify(
+          'انتهت المكالمة الصوتية الحية',
+          state.endedReason === 'declined'
+            ? 'تم اعتذار أو رفض المكالمة من الجوال.'
+            : 'انتهت المكالمة وتم توثيقها مجانا في سجل المكالمات.',
+          'info'
+        );
+      }
+    };
+
+    void tick();
+    const id = window.setInterval(() => void tick(), 1200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [cleanupErpRtcCall, onNotify, refreshCenter, rtcCallId, rtcStage]);
+
+  useEffect(() => {
+    if (rtcStage !== 'connected') return;
+    const started = rtcConnectedAtRef.current || Date.now();
+    rtcConnectedAtRef.current = started;
+    const id = window.setInterval(() => {
+      setRtcElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [rtcStage]);
+
+  const handleStartFreeWebrtcOutbound = useCallback(async () => {
+    const normalized = normalizeSaudiMobile(callerPhoneInput);
+    if (!normalized) {
+      onNotify('رقم جوال غير صالح', 'يرجى إدخال رقم سعودي صحيح بصيغة 05XXXXXXXX.', 'warning');
+      return;
+    }
+    stopAllAudio();
+    try {
+      await unlockSoftphoneAudio();
+      setRtcStage('dialing');
+      startOutboundRingback();
+      const { session, targetOnline, phoneMasked } = await ActiveWebrtcVoiceSession.startCaller({
+        companyId: resolvedVoiceCompany,
+        phone: normalized,
+        direction: 'outbound',
+        callerLabel: `استقبال ${resolvedVoiceCompany}`,
+        onRemoteConnected: () => {
+          stopSoftphoneTones();
+          if (!rtcConnectedAtRef.current) rtcConnectedAtRef.current = Date.now();
+          setRtcStage('connected');
+        },
+      });
+      rtcSessionRef.current = session;
+      setRtcCallId(session.callId);
+      onNotify(
+        targetOnline ? 'يرن الآن على جوال العميل' : 'بانتظار فتح رابط الهاتف على الجوال',
+        targetOnline
+          ? `جوال (${phoneMasked}) يرن الآن صوتيا — اقبل المكالمة من شاشة الجوال للتحدث.`
+          : `افتح رابط الهاتف المجاني أو امسح رمز QR من الجوال (${callerPhoneInput}) ليستقبل الرنين فورا.`,
+        targetOnline ? 'success' : 'info'
+      );
+    } catch (err) {
+      cleanupErpRtcCall();
+      onNotify(
+        'تعذر بدء المكالمة الصوتية',
+        err instanceof Error ? err.message : 'تأكد من السماح للمتصفح باستخدام الميكروفون.',
+        'error'
+      );
+    }
+  }, [callerPhoneInput, cleanupErpRtcCall, onNotify, resolvedVoiceCompany]);
+
+  const handleAnswerFreeWebrtcInbound = useCallback(async () => {
+    if (!incomingRtcCall) return;
+    stopAllAudio();
+    stopSoftphoneTones();
+    try {
+      const session = await ActiveWebrtcVoiceSession.answerIncoming({
+        incoming: incomingRtcCall,
+        onRemoteConnected: () => {
+          if (!rtcConnectedAtRef.current) rtcConnectedAtRef.current = Date.now();
+          setRtcStage('connected');
+        },
+      });
+      rtcSessionRef.current = session;
+      rtcConnectedAtRef.current = Date.now();
+      setRtcCallId(incomingRtcCall.callId);
+      setIncomingRtcCall(null);
+      setRtcStage('connected');
+    } catch (err) {
+      cleanupErpRtcCall();
+      onNotify(
+        'تعذر الرد على المكالمة',
+        err instanceof Error ? err.message : 'تأكد من السماح للمتصفح باستخدام الميكروفون.',
+        'error'
+      );
+    }
+  }, [cleanupErpRtcCall, incomingRtcCall, onNotify]);
+
+  const handleDeclineFreeWebrtcInbound = useCallback(async () => {
+    if (!incomingRtcCall) return;
+    const cid = incomingRtcCall.callId;
+    cleanupErpRtcCall();
+    await hangupSoftphoneCall(cid, 'declined');
+    void refreshCenter();
+  }, [cleanupErpRtcCall, incomingRtcCall, refreshCenter]);
+
+  const handleHangupFreeWebrtc = useCallback(async () => {
+    const cid = rtcCallId;
+    cleanupErpRtcCall();
+    if (cid) {
+      await hangupSoftphoneCall(cid, 'completed');
+      void refreshCenter();
+    }
+  }, [cleanupErpRtcCall, refreshCenter, rtcCallId]);
+
+  const handleToggleRtcMute = useCallback(() => {
+    setRtcMuted((prev) => {
+      const next = !prev;
+      rtcSessionRef.current?.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const recognitionRef = useRef<BrowserSpeechRecognitionInstance | null>(null);
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
+  const outboundWindow = useMemo(() => evaluateOutboundWindow(new Date()), []);
 
   useEffect(() => {
     const unsub = subscribeAudioState((speaking) => setIsSpeaking(speaking));
@@ -535,6 +888,74 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
     [onNotify, refreshCenter]
   );
 
+  const handleDirectInputUnifonicDial = useCallback(async () => {
+    const normalized = normalizeSaudiMobile(callerPhoneInput);
+    if (!normalized) {
+      onNotify('رقم جوال غير صالح', 'يرجى إدخال رقم سعودي صحيح بصيغة 05XXXXXXXX.', 'warning');
+      return;
+    }
+    const resolvedCompany =
+      activeCompanyId === 'all' || activeCompanyId.toUpperCase() === 'KAS'
+        ? 'SAF'
+        : activeCompanyId.toUpperCase();
+    const res = await triggerUnifonicOutboundCall({
+      companyId: resolvedCompany,
+      phone: normalized,
+    });
+    if (res.ok) {
+      onNotify(
+        'تم إطلاق مكالمة Unifonic الصوتية الحية',
+        `رقم المكالمة (${res.callSid}) قيد الرنين الآن للرقم ${res.callerPhoneMasked || normalized}.`,
+        'success'
+      );
+      void refreshCenter();
+    } else {
+      onNotify(
+        'حالة الاتصال الشبكي (Unifonic Voice)',
+        res.messageAr || 'تعذر إطلاق المكالمة الشبكية.',
+        res.code === 'UNIFONIC_NOT_CONFIGURED' ? 'info' : 'warning'
+      );
+    }
+  }, [activeCompanyId, callerPhoneInput, onNotify, refreshCenter]);
+
+  const handleRunCloudE2eTest = useCallback(async () => {
+    const normalized = normalizeSaudiMobile(callerPhoneInput);
+    if (!normalized) {
+      onNotify('رقم جوال غير صالح', 'يرجى إدخال رقم سعودي صحيح بصيغة 05XXXXXXXX.', 'warning');
+      return;
+    }
+    const resolvedCompany =
+      activeCompanyId === 'all' || activeCompanyId.toUpperCase() === 'KAS'
+        ? 'SAF'
+        : activeCompanyId.toUpperCase();
+    setTestingE2e(true);
+    try {
+      const res = await runLiveVoiceCallFlowTest({
+        companyId: resolvedCompany,
+        phone: normalized,
+      });
+      setE2eResult(res);
+      if (res.ok && res.inboundTest) {
+        speakIfEnabled(res.inboundTest.greetingAr, res.inboundTest.persona);
+        await refreshCenter();
+        await onWorkspaceMutated?.();
+        onNotify(
+          'اكتمل اختبار الاتصال والاستقبال السحابي',
+          `تم فحص الاستقبال والاتصال الصادر وتوثيق السجل للرقم (${res.phoneMasked || normalized}).`,
+          'success'
+        );
+      } else {
+        onNotify(
+          'تنبيه فحص الاتصال السحابي',
+          res.messageAr || res.error || 'تعذر إتمام الفحص السحابي.',
+          'warning'
+        );
+      }
+    } finally {
+      setTestingE2e(false);
+    }
+  }, [activeCompanyId, callerPhoneInput, onNotify, onWorkspaceMutated, refreshCenter, speakIfEnabled]);
+
   const copyWebhookUrl = useCallback(
     (urlText: string, labelAr: string) => {
       void navigator.clipboard?.writeText(urlText);
@@ -611,6 +1032,332 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>تحديث</span>
           </button>
+        </div>
+      </div>
+
+      {/* Universal Android GSM SIM AI Gateway Hub (Works on ANY Android 8-15 Phone) */}
+      <div className="p-6 rounded-[24px] bg-white border-2 border-[#141414] space-y-4">
+        <div className="flex items-start justify-between flex-wrap gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#141414] text-white text-[11px] font-bold">
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>تطبيق مقسم الأندرويد الشامل (Universal Android APK v1.3 — يعمل على أي جهاز أندرويد)</span>
+            </div>
+            <h3 className="text-base font-bold text-[#141414] m-0 pt-1">
+              حوّل أي هاتف أندرويد (Android 8 إلى Android 15 — من أي شركة مصنعة) إلى مقسم ذكي يستقبل ويتصل بالعملاء.
+            </h3>
+            <p className="text-xs text-[#707070] m-0 leading-relaxed">
+              متوافق مع جميع الهواتف (سامسونج، شاومي، هونر، هواوي، أوبو، فيفو، موتورولا، بيكسل وغيرها) بدون روت أو مع روت: ثبّت ملف <strong>kas-ai-gsm-gateway.apk</strong>، امنح الخطوة (أ) والخطوة (ب) داخل التطبيق، وأدخل رمز الربط أدناه.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 ${
+                gsmStatus?.gateway?.online
+                  ? 'bg-[#141414] text-white'
+                  : 'bg-[#f3f3f3] text-[#707070] border border-[#e0e0e0]'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  gsmStatus?.gateway?.online ? 'bg-[#22c55e]' : 'bg-[#adadad]'
+                }`}
+              />
+              <span>
+                {gsmStatus?.gateway?.online
+                  ? `هاتف المقسم متصل (${gsmStatus.gateway.deviceModel || 'Android'} • بطارية ${gsmStatus.gateway.batteryPct}%)`
+                  : 'هاتف المقسم غير متصل بعد — ثبّت الـ APK وأدخل رمز الربط'}
+              </span>
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center p-4 rounded-2xl bg-[#f3f3f3]">
+          <div className="md:col-span-3 flex flex-col items-center justify-center bg-white rounded-2xl p-3 border border-[#e0e0e0]">
+            {gsmApkQrUrl ? (
+              <img
+                src={gsmApkQrUrl}
+                alt="QR لتنزيل تطبيق مقسم الأندرويد المروت APK"
+                className="w-32 h-32 object-contain"
+              />
+            ) : (
+              <div className="w-32 h-32 flex items-center justify-center text-[#707070]">
+                <QrCode className="w-8 h-8" />
+              </div>
+            )}
+            <span className="text-[10px] font-bold text-[#707070] mt-1 text-center">
+              امسح الكود لتنزيل ملف APK على الهاتف المتروك
+            </span>
+          </div>
+
+          <div className="md:col-span-9 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={apkDownloadLink}
+                download="kas-ai-gsm-gateway.apk"
+                className="px-4 py-2.5 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-xs font-bold inline-flex items-center gap-1.5 no-underline"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>تنزيل تطبيق المقسم (kas-ai-gsm-gateway.apk)</span>
+              </a>
+
+              <button
+                type="button"
+                disabled={gsmIssuingCode}
+                onClick={() => void handleIssueGsmPairingCode()}
+                className="px-4 py-2.5 rounded-full bg-white hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>
+                  {gsmIssuingCode ? 'جار إصدار الرمز...' : 'إصدار رمز ربط الهاتف المروت (GSM-XXXX)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={gsmDialing}
+                onClick={() => void handleEnqueueGsmSimCall()}
+                className="px-4 py-2.5 rounded-full bg-white hover:bg-[#e0e0e0] border border-[#141414] text-[#141414] text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <PhoneOutgoing className="w-3.5 h-3.5" />
+                <span>
+                  {gsmDialing
+                    ? 'جار الإرسال...'
+                    : `اتصال شريحة فعلي (GSM) بالرقم (${callerPhoneInput || '0543389314'})`}
+                </span>
+              </button>
+            </div>
+
+            {gsmPairingCode && (
+              <div className="p-3 rounded-2xl bg-white border border-[#141414] flex items-center justify-between gap-2">
+                <div className="text-xs">
+                  <span className="text-[#707070] font-semibold">رمز ربط الهاتف المروت لشركة {resolvedVoiceCompany}: </span>
+                  <span dir="ltr" className="font-mono font-bold text-sm text-[#141414]">
+                    {gsmPairingCode}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyWebhookUrl(gsmPairingCode, 'رمز ربط الهاتف المروت')}
+                  className="px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>نسخ الرمز</span>
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="p-2.5 rounded-xl bg-white border border-[#e0e0e0]">
+                <span className="text-[#707070] block">مسار الصوت الفعلي</span>
+                <span className="font-bold text-[#141414]">
+                  {gsmStatus?.gateway?.audioMode === 'wired_aux_noroot'
+                    ? 'منفذ السلك 3.5mm الصامت (بدون روت)'
+                    : gsmStatus?.gateway?.audioMode === 'speaker_half_duplex_noroot' ||
+                        gsmStatus?.gateway?.audioMode === 'speaker_half_duplex'
+                      ? 'السبيكر الذكي (بدون روت)'
+                      : gsmStatus?.gateway?.audioMode === 'root_incall_hal'
+                        ? 'Root Incall_Music HAL'
+                        : 'بانتظار ربط الهاتف'}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#e0e0e0]">
+                <span className="text-[#707070] block">حالة خط الشريحة</span>
+                <span className="font-bold text-[#141414]">
+                  {gsmStatus?.gateway?.callState || 'IDLE'}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#e0e0e0]">
+                <span className="text-[#707070] block">أوامر الاتصال الصادر الأخيرة</span>
+                <span className="font-bold text-[#141414]">
+                  {gsmStatus?.recentCommands?.length ?? 0} أمر في السجل
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Free Zero-Cost Browser-to-Mobile Live WebRTC Softphone Hub */}
+      <div className="p-6 rounded-[24px] bg-white border-2 border-[#141414] space-y-4">
+        <div className="flex items-start justify-between flex-wrap gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#141414] text-white text-[11px] font-bold">
+              <Radio className="w-3.5 h-3.5" />
+              <span>الحل المجاني المباشر (0 ⃁) — هاتف ويب صوتي ثنائي الاتجاه (WebRTC)</span>
+            </div>
+            <h3 className="text-base font-bold text-[#141414] m-0 pt-1">
+              اتصال واستقبال صوتي حي مع جوال ({callerPhoneInput || '0543389314'}) بدون أي اشتراك اتصالات أو مفاتيح خارجية.
+            </h3>
+            <p className="text-xs text-[#707070] m-0 leading-relaxed">
+              امسح رمز الـ QR بكاميرا جوالك ({callerPhoneInput || '0543389314'}) أو افتح الرابط أدناه على الجوال: يمكنك حينها <strong>الاتصال من الجوال ليرن هنا في النظام</strong>، أو <strong>الضغط على اتصال مجاني من هنا ليرن جوالك مباشرة</strong> وتتحدثان بالصوت الحي عبر الميكروفون.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 ${
+                phoneOnline
+                  ? 'bg-[#141414] text-white'
+                  : 'bg-[#f3f3f3] text-[#707070] border border-[#e0e0e0]'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${phoneOnline ? 'bg-[#22c55e]' : 'bg-[#adadad]'}`}
+              />
+              <span>
+                {phoneOnline
+                  ? `جوال (${callerPhoneInput || '0543389314'}) متصل ومستعد للرنين الآن`
+                  : `جوال (${callerPhoneInput || '0543389314'}) غير فاتح لصفحة الهاتف بعد`}
+              </span>
+            </span>
+          </div>
+        </div>
+
+        {/* Live Incoming Call Banner on ERP Desktop */}
+        {incomingRtcCall && rtcStage === 'idle' && (
+          <div className="p-4 rounded-2xl bg-[#141414] text-white flex items-center justify-between flex-wrap gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center">
+                <PhoneIncoming className="w-5 h-5 text-white animate-pulse" />
+              </div>
+              <div>
+                <div className="text-[11px] text-[#adadad] font-semibold">
+                  مكالمة صوتية مجانية واردة الآن من الجوال
+                </div>
+                <div className="text-sm font-bold">
+                  {incomingRtcCall.callerLabel || incomingRtcCall.phoneMasked} •{' '}
+                  <span dir="ltr" className="font-mono">
+                    {incomingRtcCall.phoneMasked}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleAnswerFreeWebrtcInbound()}
+                className="px-5 py-2.5 rounded-full bg-white text-[#141414] text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <PhoneCall className="w-4 h-4" />
+                <span>رد والتحدث عبر الميكروفون</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeclineFreeWebrtcInbound()}
+                className="px-4 py-2.5 rounded-full bg-white/15 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <PhoneOff className="w-4 h-4" />
+                <span>رفض</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Active Live WebRTC Call Bar on ERP Desktop */}
+        {rtcStage !== 'idle' && (
+          <div className="p-4 rounded-2xl bg-[#141414] text-white flex items-center justify-between flex-wrap gap-3">
+            <div className="flex items-center gap-3">
+              <PhoneCall className="w-5 h-5 text-white" />
+              <div>
+                <div className="text-xs font-bold">
+                  {rtcStage === 'dialing'
+                    ? `جار الرنين الحي على جوال (${callerPhoneInput || '0543389314'})...`
+                    : `مكالمة صوتية متصلة الآن مع (${callerPhoneInput || '0543389314'})`}
+                </div>
+                <div className="text-lg font-mono font-bold">
+                  {rtcStage === 'connected' ? formatCallDurationClock(rtcElapsedSec) : 'يرن...'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleRtcMute}
+                className={`px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 ${
+                  rtcMuted ? 'bg-white text-[#141414]' : 'bg-white/15 text-white'
+                }`}
+              >
+                {rtcMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                <span>{rtcMuted ? 'إلغاء الكتم' : 'كتم الميكروفون'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleHangupFreeWebrtc()}
+                className="px-5 py-2 rounded-full bg-[#b42318] text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                <span>إنهاء المكالمة</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center p-4 rounded-2xl bg-[#f3f3f3]">
+          <div className="md:col-span-3 flex flex-col items-center justify-center bg-white rounded-2xl p-3 border border-[#e0e0e0]">
+            {softphoneQrUrl ? (
+              <img
+                src={softphoneQrUrl}
+                alt="QR لفتح الهاتف المجاني على الجوال"
+                className="w-32 h-32 object-contain"
+              />
+            ) : (
+              <div className="w-32 h-32 flex items-center justify-center text-[#707070]">
+                <QrCode className="w-8 h-8" />
+              </div>
+            )}
+            <span className="text-[10px] font-bold text-[#707070] mt-1 text-center">
+              امسح الكود بكاميرا جوال {callerPhoneInput || '0543389314'}
+            </span>
+          </div>
+
+          <div className="md:col-span-9 space-y-3">
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-bold text-[#141414]">
+                رابط الهاتف المجاني المخصص لجوال ({callerPhoneInput || '0543389314'}):
+              </span>
+              <div className="flex items-center gap-2 bg-white rounded-2xl px-3 py-2 border border-[#e0e0e0]">
+                <span dir="ltr" className="font-mono text-xs text-[#141414] truncate flex-1">
+                  {mobileSoftphoneLink}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyWebhookUrl(mobileSoftphoneLink, 'رابط الهاتف المجاني للجوال')}
+                  className="px-3 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>نسخ الرابط</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={rtcStage !== 'idle'}
+                onClick={() => void handleStartFreeWebrtcOutbound()}
+                className="px-5 py-2.5 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40"
+              >
+                <PhoneOutgoing className="w-4 h-4" />
+                <span>اتصال صوتي مجاني الآن بجوال {callerPhoneInput || '0543389314'}</span>
+              </button>
+
+              {normalizeSaudiMobile(callerPhoneInput) && (
+                <a
+                  href={`https://wa.me/${(normalizeSaudiMobile(callerPhoneInput) || '').replace(/^\+/, '')}?text=${encodeURIComponent(`افتح خط الاتصال والاستقبال الصوتي المجاني المباشر مع نظام مجموعة السليم:\n${mobileSoftphoneLink}`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2.5 rounded-full bg-white hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold inline-flex items-center gap-1.5 no-underline"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>إرسال رابط الهاتف لجوالك عبر واتساب</span>
+                </a>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -719,7 +1466,7 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
                 disabled={Boolean(activeSession)}
                 value={callerPhoneInput}
                 onChange={(e) => setCallerPhoneInput(e.target.value)}
-                placeholder="0551234567"
+                placeholder="0543389314"
                 className="w-full rounded-2xl bg-white py-2 px-3 text-xs font-semibold text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
               />
             </div>
@@ -783,6 +1530,88 @@ export const CrmAiVoiceCenterTab: React.FC<CrmAiVoiceCenterTabProps> = ({
               )}
             </div>
           </div>
+
+          {/* Direct Test & Carrier Actions for Entered Number */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={testingE2e}
+              onClick={() => void handleRunCloudE2eTest()}
+              className="px-3.5 py-2 rounded-full bg-[#141414] hover:bg-[#262626] text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>
+                {testingE2e
+                  ? 'جار اختبار الاستقبال والاتصال...'
+                  : 'اختبار الاستقبال والاتصال السحابي (E2E)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!outboundWindow.allowed}
+              onClick={() => void handleDirectInputUnifonicDial()}
+              className="px-3.5 py-2 rounded-full bg-white hover:bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span>رنين شبكي (Unifonic SIP)</span>
+            </button>
+
+            {normalizeSaudiMobile(callerPhoneInput) && (
+              <>
+                <a
+                  href={`tel:${normalizeSaudiMobile(callerPhoneInput)}`}
+                  className="px-3.5 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1.5 no-underline transition-colors"
+                >
+                  <PhoneOutgoing className="w-3.5 h-3.5" />
+                  <span>اتصال هاتفي من جهازك</span>
+                </a>
+                <a
+                  href={`https://wa.me/${(normalizeSaudiMobile(callerPhoneInput) || '').replace(/^\+/, '')}?text=${encodeURIComponent('حياكم الله من مجموعة خالد السليم القابضة — نختبر معكم خط التواصل المباشر لخدمة العملاء.')}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1.5 no-underline transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>واتساب مباشر للرقم</span>
+                </a>
+              </>
+            )}
+          </div>
+
+          {e2eResult?.ok && e2eResult.inboundTest && e2eResult.outboundTest && (
+            <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold text-[#141414]">
+                  نتيجة فحص الاستقبال والاتصال للرقم ({e2eResult.phoneMasked}) — شركة {e2eResult.companyId}
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#141414] text-white text-[10px] font-bold">
+                  {e2eResult.auditLogged ? 'موثق في سجل المكالمات' : 'فحص فوري'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="p-3 rounded-xl bg-white space-y-1">
+                  <div className="font-bold text-[#141414]">1. اختبار الاستقبال (Inbound IVR)</div>
+                  <div className="text-[#707070]">
+                    الشخصية: {e2eResult.inboundTest.persona === 'faris' ? 'فارس' : 'نورة'} | مطابقة السير: {e2eResult.inboundTest.matchedCvsCount}
+                  </div>
+                  <div className="text-[#707070]">
+                    رقم التحويل للمستشار:{' '}
+                    <span dir="ltr" className="font-mono text-[#141414]">
+                      {e2eResult.inboundTest.warmTransferMasked || 'غير مضبوط'}
+                    </span>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-white space-y-1">
+                  <div className="font-bold text-[#141414]">2. اختبار الاتصال الصادر (Outbound)</div>
+                  <div className="text-[#707070]">
+                    ضوابط CST: {e2eResult.outboundTest.cstAllowed ? 'مسموح الآن' : 'موقوف زمنيا'} | DNC: {e2eResult.outboundTest.dncBlocked ? 'محظور' : 'سليم'}
+                  </div>
+                  <div className="text-[#707070]">{e2eResult.outboundTest.pstnMessageAr}</div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Active Session Extracted Slots Pills */}
           {activeSession && (

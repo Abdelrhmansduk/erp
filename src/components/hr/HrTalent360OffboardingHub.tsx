@@ -13,6 +13,7 @@ import {
   Scale,
 } from 'lucide-react';
 import { realErpDataStore } from '../../services/realErpDataStore';
+import { saveUnifiedEmployeeProfile } from '../../services/employeeProfileSync';
 import { maskNationalId } from '../../utils/pdplMasking';
 import { useAppStore } from '../../stores/appStore';
 import { shareHrOfficialEmailEml } from '../../services/quickShareService';
@@ -23,12 +24,19 @@ import {
 } from '../../services/hrAdvancedComplianceEngine';
 import { journalEngine } from '../../services/accounting/journalEngine';
 import { cryptoRandomInt } from '../../utils/securitySanitizers';
+import {
+  generateOfficialKasCorporateEmail,
+  generateStrongClientPassword,
+  provisionNewlyAddedHrEmployeeAccount,
+} from '../../services/authService';
+import { triggerNewEmployeeOnboardingConsequences } from '../../services/employeeWelcomeBroadcastService';
 
 export interface CorporateCandidateRecord {
   id: string;
   company_id: string;
   full_name: string;
   national_id: string;
+  personal_email?: string;
   job_title: string;
   department: string;
   offered_salary: number;
@@ -132,6 +140,7 @@ export const HrTalent360OffboardingHub: React.FC<HrTalent360OffboardingHubProps>
   // ATS Form
   const [candName, setCandName] = useState('');
   const [candNatId, setCandNatId] = useState('1094827165');
+  const [candPersonalEmail, setCandPersonalEmail] = useState('');
   const [candJob, setCandJob] = useState('أخصائي موارد بشرية ورواتب');
   const [candDept, setCandDept] = useState('الموارد البشرية');
   const [candSalary, setCandSalary] = useState<number>(8500);
@@ -187,6 +196,7 @@ export const HrTalent360OffboardingHub: React.FC<HrTalent360OffboardingHubProps>
       company_id: companyCode,
       full_name: candName.trim(),
       national_id: candNatId.trim() || '1094827165',
+      personal_email: candPersonalEmail.trim().toLowerCase() || undefined,
       job_title: candJob.trim(),
       department: candDept.trim(),
       offered_salary: candSalary,
@@ -198,6 +208,7 @@ export const HrTalent360OffboardingHub: React.FC<HrTalent360OffboardingHubProps>
     await realErpDataStore.addRecord('hr_corporate_candidates', rec);
     setCandidates((prev) => [rec, ...prev]);
     setCandName('');
+    setCandPersonalEmail('');
     addNotification({
       type: 'info',
       title: 'إضافة مرشح وإصدار عرض وظيفي إلكتروني',
@@ -206,34 +217,54 @@ export const HrTalent360OffboardingHub: React.FC<HrTalent360OffboardingHubProps>
   };
 
   const handleConvertCandidateToEmployee = async (cand: CorporateCandidateRecord) => {
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const empCode = `EMP-${companyCode}-${cryptoRandomInt(1000, 10000)}`;
+    const nowIso = new Date().toISOString();
+    const todayIso = nowIso.slice(0, 10);
+    const empCode = `EMP-${companyCode}-${cryptoRandomInt(100, 999)}`;
     const basic = Math.round(cand.offered_salary * 0.65);
     const housing = Math.round(cand.offered_salary * 0.25);
     const transport = Math.max(0, cand.offered_salary - basic - housing);
+    const corporateEmail = generateOfficialKasCorporateEmail({
+      nameAr: cand.full_name,
+      employeeCode: empCode,
+      companyCode,
+      existingEmails: employees.map((e) => (e as any).email || '').filter(Boolean),
+    });
+    const initialPassword = generateStrongClientPassword();
 
+    const savedProfile = await saveUnifiedEmployeeProfile(
+      {
+        id: empCode,
+        company_id: companyCode,
+        employee_code: empCode,
+        name: cand.full_name,
+        national_id: cand.national_id,
+        email: corporateEmail,
+        personal_email: cand.personal_email || undefined,
+        job_title: cand.job_title,
+        department: cand.department,
+        branch: 'الفرع الرئيسي - الرياض',
+        grade: 'الدرجة الثالثة (أخصائي)',
+        hire_date: todayIso,
+        basic_salary: basic,
+        housing_allowance: housing,
+        transport_allowance: transport,
+        salary: cand.offered_salary,
+        leave_balance: 21,
+        is_new_gosi_subscriber: true,
+        signature_status: 'موقّع ومعتمد',
+        status: 'نشط',
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      null,
+      'التوظيف الداخلي (ATS)'
+    );
     const newEmployee = {
-      id: `emp-${Date.now()}`,
-      company_id: companyCode,
-      employee_code: empCode,
-      name: cand.full_name,
-      national_id: cand.national_id,
-      job_title: cand.job_title,
-      department: cand.department,
-      branch: 'الفرع الرئيسي - الرياض',
-      grade: 'الدرجة الثالثة (أخصائي)',
-      hire_date: todayIso,
-      basic_salary: basic,
-      housing_allowance: housing,
-      transport_allowance: transport,
-      salary: cand.offered_salary,
-      leave_balance: 21,
-      is_new_gosi_subscriber: true,
-      signature_status: 'موقّع ومعتمد' as const,
-      status: 'نشط' as const,
+      ...(savedProfile as any),
+      id: String(savedProfile.id || empCode),
+      employee_code: String(savedProfile.employee_code || empCode),
+      created_at: nowIso,
     };
-
-    await realErpDataStore.addRecord('hr_employees', newEmployee);
     await realErpDataStore.addRecord('employee_contracts', {
       id: `QIWA-${empCode}`,
       company_id: companyCode,
@@ -268,14 +299,51 @@ export const HrTalent360OffboardingHub: React.FC<HrTalent360OffboardingHubProps>
       )
     );
 
+    const provRes = await provisionNewlyAddedHrEmployeeAccount({
+      employeeCode: empCode,
+      fullNameAr: cand.full_name,
+      email: corporateEmail,
+      personalEmail: cand.personal_email,
+      initialPassword,
+      jobTitleAr: cand.job_title,
+      departmentAr: cand.department,
+      companyId: companyCode,
+      companyNameAr: companyName,
+      branch: 'الفرع الرئيسي - الرياض',
+      sendCredentialsEmail: true,
+      portalUrl: 'https://kas-erp.com',
+    });
+
+    await triggerNewEmployeeOnboardingConsequences({
+      companyId: companyCode,
+      companyNameAr: companyName,
+      employeeId: newEmployee.id,
+      employeeCode: empCode,
+      employeeName: cand.full_name,
+      nationalId: cand.national_id,
+      jobTitle: cand.job_title,
+      department: cand.department,
+      branch: 'الفرع الرئيسي - الرياض',
+      hireDate: todayIso,
+      salary: cand.offered_salary,
+      email: corporateEmail,
+      personalEmail: cand.personal_email,
+      initialPassword,
+      autoBroadcastToScreens: true,
+      autoSendWelcomeEmail: true,
+      alreadyDispatchedByEdge: Boolean(provRes.emailSent),
+      emailDeliveredTo: provRes.emailDeliveredTo,
+      edgeMessageId: provRes.resendMessageId,
+    });
+
     if (onCandidateHired) {
       onCandidateHired(newEmployee);
     }
 
     addNotification({
       type: 'success',
-      title: 'تم تحويل المرشح إلى موظف وتوليد عقد قوى وخطة التهيئة',
-      message: `أُضيف (${cand.full_name}) برقم وظيفي (${empCode}) إلى سجل الموظفين وعقود قوى آلياً.`,
+      title: 'تم تحويل المرشح إلى موظف وإنشاء البريد الوظيفي وإرسال كلمة المرور',
+      message: `أُضيف (${cand.full_name}) برقم وظيفي (${empCode}) وبريد رسمي (${corporateEmail}) وتم إرسال كلمة المرور المبدئية آلياً.`,
     });
   };
 
@@ -686,6 +754,20 @@ export const HrTalent360OffboardingHub: React.FC<HrTalent360OffboardingHubProps>
                   className="w-full px-3 py-2 rounded-[16px] bg-[#ffffff] border border-[#e0e0e0] text-xs font-mono font-bold text-[#141414]"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#141414] mb-1">
+                البريد الشخصي للمرشح (لإرسال الإيميل الوظيفي وكلمة المرور عند التعيين)
+              </label>
+              <input
+                type="email"
+                dir="ltr"
+                value={candPersonalEmail}
+                onChange={(e) => setCandPersonalEmail(e.target.value)}
+                placeholder="candidate@gmail.com"
+                className="w-full px-3.5 py-2 rounded-[16px] bg-[#ffffff] border border-[#e0e0e0] text-xs font-mono text-[#141414]"
+              />
             </div>
 
             <button

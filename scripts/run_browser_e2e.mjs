@@ -189,6 +189,25 @@ async function main() {
     await submitBtn.scrollIntoViewIfNeeded?.();
     await submitBtn.click();
 
+    // Complete mandatory 2FA challenge if prompted for khalid@kas.sa
+    const twoFactorBackupSwitch = await page
+      .waitForSelector('[data-slot="switch-2fa-backup-btn"]', { timeout: 3500 })
+      .catch(() => null);
+    if (twoFactorBackupSwitch) {
+      const BACKUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const seed = 'ALSULAIM-DEDICATED-BACKUP-V1|khalid@kas.sa|KAS-EMP-001|V1|SLOT-1';
+      const dig = crypto.createHash('sha1').update(seed, 'utf8').digest();
+      let rawCode = '';
+      for (let j = 0; j < 8; j++) rawCode += BACKUP_ALPHABET[dig[j] % BACKUP_ALPHABET.length];
+      const khalidBackupCode = `${rawCode.slice(0, 4)}-${rawCode.slice(4, 8)}`;
+      await twoFactorBackupSwitch.click();
+      await page.waitForSelector('#login-google-backup-input', { timeout: 3000 });
+      await page.type('#login-google-backup-input', khalidBackupCode, { delay: 8 });
+      const confirm2faBtn = await page.$('button[type="submit"]');
+      if (confirm2faBtn) await confirm2faBtn.click();
+      console.log('  2.5️⃣ Verified Mandatory 2FA Second-Factor Challenge (`khalid@kas.sa`)');
+    }
+
     // Wait deterministically for the Executive Greeting Splash Screen to transition into the Google Account Binding Prompt
     const googleBindingEl = await page
       .waitForSelector('#bind-google-email-input', { timeout: 12000 })

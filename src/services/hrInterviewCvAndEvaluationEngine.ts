@@ -662,9 +662,25 @@ export async function extractDocumentTextUniversal(file: File): Promise<{
 // ─── IndexedDB CV Binary Storage Vault ───────────────────────────────────────
 
 const CV_IDB_KEY_PREFIX = 'HR_INTV_CV_BIN_';
+const CV_CLOUD_ENTITY = 'hr_candidate_cv_vault';
+const MAX_CLOUD_SYNC_CV_BYTES = 1_800_000;
 
 export async function saveCandidateCvBinary(payload: StoredCvBinaryPayload): Promise<void> {
   await erpIndexedStorage.setAsync(`${CV_IDB_KEY_PREFIX}${payload.cvStorageId}`, payload);
+  if ((payload.dataUrl?.length || 0) <= MAX_CLOUD_SYNC_CV_BYTES) {
+    try {
+      await realErpDataStore.addRecord<StoredCvBinaryPayload & { id: string }>(
+        CV_CLOUD_ENTITY,
+        {
+          ...payload,
+          id: payload.cvStorageId,
+        },
+        []
+      );
+    } catch {
+      // ignore cloud sync fallback errors
+    }
+  }
 }
 
 export async function loadCandidateCvBinary(
@@ -674,12 +690,33 @@ export async function loadCandidateCvBinary(
   const res = await erpIndexedStorage.getAsync<StoredCvBinaryPayload>(
     `${CV_IDB_KEY_PREFIX}${cvStorageId}`
   );
-  return res || null;
+  if (res) return res;
+  try {
+    const cloudRows = await realErpDataStore.getRecords<StoredCvBinaryPayload & { id: string }>(
+      CV_CLOUD_ENTITY,
+      []
+    );
+    const matched = (cloudRows || []).find(
+      (r) => r && (r.cvStorageId === cvStorageId || r.id === cvStorageId)
+    );
+    if (matched && matched.cvStorageId) {
+      await erpIndexedStorage.setAsync(`${CV_IDB_KEY_PREFIX}${cvStorageId}`, matched);
+      return matched;
+    }
+  } catch {
+    // ignore cloud fallback errors
+  }
+  return null;
 }
 
 export async function deleteCandidateCvBinary(cvStorageId?: string): Promise<void> {
   if (!cvStorageId) return;
   await erpIndexedStorage.removeAsync(`${CV_IDB_KEY_PREFIX}${cvStorageId}`);
+  try {
+    await realErpDataStore.deleteRecord(CV_CLOUD_ENTITY, cvStorageId, []);
+  } catch {
+    // ignore cloud delete fallback errors
+  }
 }
 
 // ─── Smart Bulk CV-to-Candidate Matching Engine ──────────────────────────────

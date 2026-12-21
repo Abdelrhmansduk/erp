@@ -110,13 +110,13 @@ export interface GovAdapter {
 
 // ─── Saudi identifier validators ─────────────────────────────────────────────
 
-export const SAUDI_NATIONAL_ID_OR_IQAMA_REGEX = /^[12]\d{9}$/;
-export const SAUDI_IQAMA_REGEX = /^2\d{9}$/;
+export const SAUDI_NATIONAL_ID_OR_IQAMA_REGEX = /^[1-9]\d{9}$/;
+export const SAUDI_IQAMA_REGEX = /^[2-9]\d{9}$/;
 export const SAUDI_IBAN_REGEX = /^SA\d{22}$/;
 export const SAUDI_VAT_REGEX = /^3\d{13}3$/;
 export const MUSANED_CONTRACT_REGEX = /^(MSN-\d{4}-\d{6}|\d{8,12})$/;
 export const VISA_NUMBER_REGEX = /^\d{10}$/;
-export const BORDER_NUMBER_REGEX = /^3\d{9}$/;
+export const BORDER_NUMBER_REGEX = /^[3-9]\d{9}$/;
 export const ETIMAD_REFERENCE_REGEX = /^(ETM-\d{4}-\d{6}|\d{12})$/;
 export const GOSI_WAGE_CAP = 45000;
 
@@ -192,7 +192,7 @@ function validateEmployeeId(r: Rec): GovIssue[] {
   const id = pick(r, ID_KEYS);
   return isValidNationalIdOrIqama(id)
     ? []
-    : [err('INVALID_ID', 'national_id', 'رقم الهوية الوطنية/الإقامة يجب أن يتكون من 10 أرقام ويبدأ بـ 1 أو 2.')];
+    : [err('INVALID_ID', 'national_id', 'رقم الهوية الوطنية/الإقامة يجب أن يتكون من 10 أرقام (1 للهوية الوطنية أو 2-9 لهوية المقيم/الحدود).')];
 }
 
 function daysUntil(dateStr: string, now: Date): number | null {
@@ -266,7 +266,7 @@ const musanedAdapter: GovAdapter = {
     )
       issues.push(err('INVALID_MUSANED_CONTRACT', 'musaned_number', 'رقم عقد مساند غير صالح (MSN-YYYY-XXXXXX أو 8–12 رقماً).'));
     if (!isValidNationalIdOrIqama(pick(r, ['client_national_id', 'client_id_number', 'clientNationalId', 'national_id', 'id_number'])))
-      issues.push(err('INVALID_CLIENT_ID', 'client_national_id', 'هوية صاحب العمل يجب أن تكون 10 أرقام وتبدأ بـ 1 أو 2.'));
+      issues.push(err('INVALID_CLIENT_ID', 'client_national_id', 'هوية صاحب العمل يجب أن تكون 10 أرقام (1 للهوية الوطنية أو 2-9 لهوية المقيم).'));
     if (!pick(r, ['maid_passport', 'passport_number', 'workerPassport', 'passport']))
       issues.push(err('MISSING_PASSPORT', 'maid_passport', 'رقم جواز العاملة مطلوب.'));
     if (num(r, ['amount', 'recruitmentFee', 'total_amount', 'price', 'contract_value']) <= 0)
@@ -512,10 +512,10 @@ const muqeemAdapter: GovAdapter = {
     if (isSaudiEmployee(r)) return [];
     const issues: GovIssue[] = [];
     if (!isValidIqama(pick(r, ['iqama_number', 'iqamaNumber', 'national_id'])))
-      issues.push(err('INVALID_IQAMA', 'iqama_number', 'رقم الإقامة يجب أن يتكون من 10 أرقام ويبدأ بالرقم 2.'));
+      issues.push(err('INVALID_IQAMA', 'iqama_number', 'رقم هوية المقيم/الحدود يجب أن يتكون من 10 أرقام ويبدأ برقم مقيم (2-9).'));
     if (!pick(r, ['passport_number', 'passportNumber', 'passport'])) issues.push(err('MISSING_PASSPORT', 'passport_number', 'رقم الجواز مطلوب.'));
     const border = pick(r, ['border_number', 'borderNumber']);
-    if (border && !isValidBorderNumber(border)) issues.push(warn('INVALID_BORDER', 'border_number', 'رقم الحدود غير مطابق للصيغة (10 أرقام تبدأ بـ 3).'));
+    if (border && !isValidBorderNumber(border)) issues.push(warn('INVALID_BORDER', 'border_number', 'رقم الحدود غير مطابق للصيغة (10 أرقام تبدأ بـ 3 أو رقم حدود معتمد).'));
     const days = daysUntil(pick(r, ['iqama_expiry', 'iqamaExpiry', 'iqama_expiry_date']), ctx.now);
     if (days !== null && days < 0) issues.push(err('IQAMA_EXPIRED', 'iqama_expiry', 'الإقامة منتهية الصلاحية.'));
     else if (days !== null && days <= 30) issues.push(warn('IQAMA_EXPIRING', 'iqama_expiry', `الإقامة تنتهي خلال ${days} يوماً.`));
@@ -653,7 +653,7 @@ const nafathAdapter: GovAdapter = {
   roadmapPhase: 4,
   validate: (r) => {
     const issues: GovIssue[] = [];
-    if (!isValidNationalIdOrIqama(pick(r, ID_KEYS))) issues.push(err('INVALID_ID', 'national_id', 'هوية العميل يجب أن تكون 10 أرقام وتبدأ بـ 1 أو 2.'));
+    if (!isValidNationalIdOrIqama(pick(r, ID_KEYS))) issues.push(err('INVALID_ID', 'national_id', 'هوية العميل يجب أن تكون 10 أرقام (1 للهوية الوطنية أو 2-9 لهوية المقيم).'));
     if (flag(r, ['consent_signed', 'pdpl_consent', 'consentSigned']) !== true)
       issues.push(err('PDPL_CONSENT_MISSING', 'consent_signed', 'موافقة معالجة البيانات الشخصية (PDPL) غير موثقة.'));
     return issues;
@@ -801,7 +801,7 @@ export function buildStandardPayload(
 export function maskSensitivePayloadText(text: string): string {
   return text
     .replace(/\bSA(\d{2})\d{16}(\d{4})\b/g, 'SA$1****************$2')
-    .replace(/\b([12]\d)\d{6}(\d{2})\b/g, '$1******$2');
+    .replace(/\b([1-9]\d)\d{6}(\d{2})\b/g, '$1******$2');
 }
 
 // ─── Environment configuration (no secrets) ──────────────────────────────────

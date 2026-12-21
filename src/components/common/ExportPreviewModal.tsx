@@ -1495,7 +1495,7 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
                     id: 'reem_hr_signature',
                     checked: includeReemHrSignature,
                     onChange: () => setIncludeReemHrSignature((v) => !v),
-                    label: 'تضمين توقيع مديرة الموارد البشرية (أ. ريم بن حسين — HR@kas.sa)',
+                    label: 'تضمين توقيع إدارة الموارد البشرية (HR@kas.sa)',
                   },
                   {
                     id: 'signatures',

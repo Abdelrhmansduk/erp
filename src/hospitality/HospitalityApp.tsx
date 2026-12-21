@@ -15,6 +15,7 @@ import { extractPairingCodeFromUrl, hospErrorMessage } from './shared/hospitalit
 import { unlockHospitalityAudio } from './shared/soundEngine';
 import { PairingScreen } from './shared/PairingScreen';
 import { HospitalityLottie } from './shared/HospitalityLottie';
+import { registerDynamicHospCompanies } from './shared/HospIcons';
 import { TabletHeader } from './shared/TabletHeader';
 import { LocationHome } from './customer/LocationHome';
 import { StationHome } from './kds/StationHome';
@@ -64,6 +65,8 @@ export function HospitalityApp() {
     try {
       await flushDeviceOfflineQueue();
       const data = await bootstrapDevice();
+      if (data.companies) registerDynamicHospCompanies(data.companies);
+      registerDynamicHospCompanies([data.company]);
       failures.current = 0;
       setOnline(true);
       setPhase({ kind: 'ready', data });
@@ -81,6 +84,8 @@ export function HospitalityApp() {
 
   const doPair = useCallback(async (code: string) => {
     const data = await pairDevice(code);
+    if (data.companies) registerDynamicHospCompanies(data.companies);
+    registerDynamicHospCompanies([data.company]);
     stripPairingParam();
     failures.current = 0;
     setRepairOpen(false);

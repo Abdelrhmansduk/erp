@@ -208,12 +208,24 @@ function resolveInitialRouteFromUrl(): {
     return { flowState: 'login', activeTab: 'network-biometrics', loginPortalCode: null };
   }
 
-  // Always open Login directly on root '/' or when first opening the website without an active login session
-  if (!path || path === 'login' || !hasActiveBrowserLogin) {
+  const hasAuthTokenReturn =
+    searchParams.has('token_hash') ||
+    searchParams.get('type') === 'recovery' ||
+    searchParams.get('type') === 'magiclink' ||
+    window.location.hash.includes('type=recovery') ||
+    window.location.hash.includes('access_token=');
+
+  // Always open Login directly on root '/' or when returning from password recovery / magic link or without an active login session
+  if (!path || path === 'login' || hasAuthTokenReturn || !hasActiveBrowserLogin) {
     try {
       if (path !== 'login' && window.history?.replaceState) {
         const targetPortal = queryPortal || savedTarget;
-        window.history.replaceState(null, '', targetPortal ? `/login/${targetPortal}` : '/login');
+        const preservedSuffix = `${window.location.search || ''}${window.location.hash || ''}`;
+        window.history.replaceState(
+          null,
+          '',
+          `${targetPortal ? `/login/${targetPortal}` : '/login'}${preservedSuffix}`
+        );
       }
     } catch {
       // ignore history errors

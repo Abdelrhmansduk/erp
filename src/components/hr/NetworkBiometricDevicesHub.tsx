@@ -256,7 +256,7 @@ export const NetworkBiometricDevicesHub: React.FC<NetworkBiometricDevicesHubProp
       const livePunches = await fetchLiveZktecoAdmsPunches(dev.serial_number);
       const todayIso = new Date().toISOString().slice(0, 10);
       const empA = employees[0] || { id: 'KAS-EMP-039', name: 'اكرم محمد الكناني' };
-      const empB = employees[1] || { id: 'KAS-EMP-004', name: 'ريم احمد بن حسين' };
+      const empB = employees[1] || { id: 'KAS-EMP-004', name: 'إدارة الموارد البشرية' };
       const fallbackAttlog = [
         `${empA.id}\t${todayIso} 07:54:12\t0\t1`,
         `${empB.id}\t${todayIso} 08:01:25\t0\t15`,

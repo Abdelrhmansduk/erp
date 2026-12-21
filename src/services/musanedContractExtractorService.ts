@@ -576,7 +576,7 @@ export function parseMusanedContractText(params: {
     const contractNoMatch =
       text.match(/(?:MSN|RC)-[A-Z0-9-]+/i) || text.match(/\b20\d{8,12}\b/);
     const phoneMatch = text.match(/(?:\+?966|0)5\d{8}/);
-    const nidMatch = text.match(/\b[12]\d{9}\b/);
+    const nidMatch = text.match(/\b[1-9]\d{9}\b/);
     const amountMatch = text.match(/(?:المبلغ|الإجمالي|Total)[^\d]{0,20}(\d{4,6}(?:\.\d{1,2})?)/i);
     const totalFeeSar = amountMatch ? Number(amountMatch[1]) : 17250;
     const netFeeSar = round2(totalFeeSar / 1.15);

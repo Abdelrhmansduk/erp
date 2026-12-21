@@ -5,6 +5,7 @@
  * Privileged mutations run through `/api/hospitality-admin` (Cloudflare Edge).
  */
 import { supabase } from './supabaseClient';
+import { recoverSupabaseSessionFromEdgeOrGoogle } from './supabaseSessionBridge';
 import type {
   HospArchiveResult,
   HospAuditLogRow,
@@ -25,11 +26,11 @@ import type {
   HospServiceRequestType,
   HospStation,
 } from '../types/hospitality';
-import { buildStationHoursWithMode, toDeviceInsert } from '../hospitality/shared/hospitalityLogic';
+import { buildStationHoursWithMode, normalizeClaimCode, toDeviceInsert } from '../hospitality/shared/hospitalityLogic';
 
 export const HOSP_COLUMNS = {
   settings:
-    'company_id,enabled,max_devices,manager_emails,expense_account_code,clearing_account_code,default_cost_center_code,max_items_per_order,max_items_per_session,idle_seconds,session_idle_minutes,languages,timezone,logo_url,welcome_title_ar,welcome_title_en,admin_pin,stuck_order_minutes,ring_until_started,promo_slides,created_at,updated_at',
+    'company_id,company_name_ar,company_name_en,enabled,max_devices,manager_emails,expense_account_code,clearing_account_code,default_cost_center_code,max_items_per_order,max_items_per_session,idle_seconds,session_idle_minutes,languages,timezone,logo_url,welcome_title_ar,welcome_title_en,admin_pin,stuck_order_minutes,ring_until_started,promo_slides,created_at,updated_at',
   settingsLegacy:
     'company_id,enabled,max_devices,manager_emails,expense_account_code,clearing_account_code,default_cost_center_code,max_items_per_order,max_items_per_session,idle_seconds,session_idle_minutes,languages,timezone,logo_url,welcome_title_ar,welcome_title_en,admin_pin,stuck_order_minutes,created_at,updated_at',
   locations:
@@ -53,19 +54,71 @@ function unwrap<T>(result: { data: T | null; error: { message: string } | null }
 
 const nowIso = () => new Date().toISOString();
 
-async function callAdminGateway<T>(body: Record<string, unknown>): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-  if (sessionData?.session?.access_token) {
-    headers.Authorization = `Bearer ${sessionData.session.access_token}`;
+function isAuthOrJwtErrorMessage(msg: string): boolean {
+  const low = (msg || '').toLowerCase();
+  return (
+    low.includes('invalid_or_expired_jwt') ||
+    low.includes('unauthorized_kas_session') ||
+    low.includes('jwt expired') ||
+    low.includes('invalid jwt') ||
+    low.includes('pgrst301') ||
+    low.includes('http 401')
+  );
+}
+
+function promptCloudSessionReactivationIfBrowser(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('kas-open-cloud-sync-modal'));
   }
-  const resp = await fetch('/api/hospitality-admin', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers,
-    body: JSON.stringify(body),
-  });
-  const payload = (await resp.json().catch(() => null)) as { ok?: boolean; data?: T; error?: string } | null;
+}
+
+async function callAdminGateway<T>(body: Record<string, unknown>): Promise<T> {
+  const getActiveToken = async (): Promise<string | undefined> => {
+    const { data: sessionData } = await supabase.auth
+      .getSession()
+      .catch(() => ({ data: { session: null } }));
+    const sess = sessionData?.session;
+    if (sess?.access_token && (!sess.expires_at || sess.expires_at * 1000 > Date.now() + 30_000)) {
+      return sess.access_token;
+    }
+    const rec = await recoverSupabaseSessionFromEdgeOrGoogle();
+    return rec.accessToken;
+  };
+
+  const sendGatewayRequest = async (token?: string) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const resp = await fetch('/api/hospitality-admin', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(body),
+    });
+    const payload = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      data?: T;
+      error?: string;
+    } | null;
+    return { resp, payload };
+  };
+
+  const initialToken = await getActiveToken();
+  let { resp, payload } = await sendGatewayRequest(initialToken);
+
+  if (
+    resp.status === 401 ||
+    (payload?.error && isAuthOrJwtErrorMessage(payload.error))
+  ) {
+    const recovered = await recoverSupabaseSessionFromEdgeOrGoogle();
+    // Retry once with recovered JWT, or without stale Authorization header so Edge session cookie authenticates
+    ({ resp, payload } = await sendGatewayRequest(recovered.accessToken));
+    if (resp.status === 401) {
+      promptCloudSessionReactivationIfBrowser();
+    }
+  }
+
   if (!resp.ok || !payload || payload.ok === false) {
     throw new Error(payload?.error || `HTTP ${resp.status}`);
   }
@@ -160,6 +213,8 @@ export async function getManageableCompanies(): Promise<string[]> {
 export type HospSettingsPatch = Partial<
   Pick<
     HospCompanySettings,
+    | 'company_name_ar'
+    | 'company_name_en'
     | 'enabled'
     | 'max_devices'
     | 'manager_emails'
@@ -185,6 +240,51 @@ export async function updateCompanySettings(companyId: string, patch: HospSettin
   return unwrap(
     await supabase.from('hosp_company_settings').update(patch).eq('company_id', companyId).select(HOSP_COLUMNS.settings).single()
   );
+}
+
+export interface CreateHospitalityCompanyInput {
+  companyId: string;
+  companyNameAr: string;
+  companyNameEn?: string | null;
+  logoUrl?: string | null;
+  welcomeTitleAr?: string | null;
+  welcomeTitleEn?: string | null;
+  maxDevices?: number;
+  managerEmails?: string[];
+  expenseAccountCode?: string | null;
+  clearingAccountCode?: string | null;
+  defaultCostCenterCode?: string | null;
+  cloneFromCompanyId?: string | null;
+  seedDefaultMenu?: boolean;
+  seedDefaultLocations?: boolean;
+}
+
+export interface CreateHospitalityCompanyResult {
+  ok: boolean;
+  company_id: string;
+  company_name_ar: string;
+  company_name_en: string;
+  locations_added: number;
+  clone_result?: Record<string, unknown> | null;
+  seed_result?: Record<string, unknown> | null;
+}
+
+export async function createHospitalityCompany(
+  input: CreateHospitalityCompanyInput
+): Promise<CreateHospitalityCompanyResult> {
+  return callAdminGateway<CreateHospitalityCompanyResult>({
+    action: 'create_company',
+    ...input,
+  });
+}
+
+export async function deleteHospitalityCompany(
+  companyId: string
+): Promise<{ ok: boolean; deleted_company_id: string }> {
+  return callAdminGateway<{ ok: boolean; deleted_company_id: string }>({
+    action: 'delete_company',
+    companyId,
+  });
 }
 
 /* ---------------- Locations, Cost Centers, Employees & Favorites ---------------- */
@@ -315,6 +415,10 @@ export async function listErpEmployees(companyId: string): Promise<Array<{ id: s
 
 export async function listStations(companyId: string): Promise<HospStation[]> {
   return unwrap(await supabase.from('hosp_stations').select(HOSP_COLUMNS.stations).eq('company_id', companyId).order('name'));
+}
+
+export async function listAllStations(): Promise<HospStation[]> {
+  return unwrap(await supabase.from('hosp_stations').select(HOSP_COLUMNS.stations).order('name'));
 }
 
 export type HospStationDraft = Pick<HospStation, 'name' | 'kind' | 'opening_hours' | 'warn_minutes' | 'late_minutes'>;
@@ -608,10 +712,14 @@ export async function saveModifier(
 
 /* ---------------- Devices ---------------- */
 
-export async function listDevices(companyId: string): Promise<HospDevice[]> {
-  return unwrap(
-    await supabase.from('hosp_devices').select(HOSP_COLUMNS.devices).eq('company_id', companyId).order('created_at', { ascending: false })
-  );
+export async function listDevices(companyId: string, includeSharedKitchen = true): Promise<HospDevice[]> {
+  let query = supabase.from('hosp_devices').select(HOSP_COLUMNS.devices);
+  if (includeSharedKitchen) {
+    query = query.or(`company_id.eq.${companyId},role.in.(station,delivery)`);
+  } else {
+    query = query.eq('company_id', companyId);
+  }
+  return unwrap(await query.order('created_at', { ascending: false }));
 }
 
 export async function createDevice(draft: {
@@ -621,7 +729,16 @@ export async function createDevice(draft: {
   location_id?: string | null;
   station_id?: string | null;
 }): Promise<HospDevice> {
-  return unwrap(await supabase.from('hosp_devices').insert(toDeviceInsert(draft)).select(HOSP_COLUMNS.devices).single());
+  const row = toDeviceInsert(draft);
+  const first = await supabase.from('hosp_devices').insert(row).select(HOSP_COLUMNS.devices).single();
+  if (first.error && (isAuthOrJwtErrorMessage(first.error.message) || first.error.message.toLowerCase().includes('row-level security'))) {
+    const rec = await recoverSupabaseSessionFromEdgeOrGoogle();
+    if (rec.ok) {
+      return unwrap(await supabase.from('hosp_devices').insert(row).select(HOSP_COLUMNS.devices).single());
+    }
+    promptCloudSessionReactivationIfBrowser();
+  }
+  return unwrap(first);
 }
 
 export async function updateDevice(
@@ -632,11 +749,30 @@ export async function updateDevice(
   if (patch.name !== undefined) payload.name = patch.name.trim();
   if (patch.location_id !== undefined) payload.location_id = patch.location_id;
   if (patch.station_id !== undefined) payload.station_id = patch.station_id;
-  return unwrap(await supabase.from('hosp_devices').update(payload).eq('id', id).select(HOSP_COLUMNS.devices).single());
+  const first = await supabase.from('hosp_devices').update(payload).eq('id', id).select(HOSP_COLUMNS.devices).single();
+  if (first.error && (isAuthOrJwtErrorMessage(first.error.message) || first.error.message.toLowerCase().includes('row-level security'))) {
+    const rec = await recoverSupabaseSessionFromEdgeOrGoogle();
+    if (rec.ok) {
+      return unwrap(await supabase.from('hosp_devices').update(payload).eq('id', id).select(HOSP_COLUMNS.devices).single());
+    }
+    promptCloudSessionReactivationIfBrowser();
+  }
+  return unwrap(first);
 }
 
 export async function issuePairingCode(deviceId: string): Promise<HospPairingCode> {
   return callAdminGateway<HospPairingCode>({ action: 'issue_pairing_code', deviceId });
+}
+
+export async function approveDeviceClaim(
+  deviceId: string,
+  claimCode: string
+): Promise<{ ok: boolean; claim_code: string; device_id: string; code: string; expires_at: string }> {
+  return callAdminGateway({
+    action: 'approve_device_claim',
+    deviceId,
+    claimCode: normalizeClaimCode(claimCode),
+  });
 }
 
 export async function revokeDevice(deviceId: string, reason?: string): Promise<void> {
@@ -665,11 +801,13 @@ export async function deleteDevicesAdmin(
 
 export interface HospLiveOrderRow {
   id: string;
+  company_id?: string;
   daily_number: number;
   business_date: string;
   order_kind?: 'order' | 'service';
   service_type?: HospServiceRequestType | null;
   location_id: string;
+  location_name?: string | null;
   source_device_id?: string | null;
   delivered_by_device_id?: string | null;
   delivered_by_device_name?: string | null;
@@ -707,36 +845,43 @@ export interface HospLiveOrderRow {
 }
 
 export async function listLiveAndRecentOrders(companyId: string, limit = 200): Promise<HospLiveOrderRow[]> {
-  const primaryRes = await supabase
+  let primaryQuery = supabase
     .from('hosp_orders')
     .select(
-      'id,daily_number,business_date,order_kind,service_type,location_id,source_device_id,delivered_by_device_id,session_id,status,scheduled_for,guest_name_snapshot,guest_rating,is_on_hold,hold_reason,note,created_at,acknowledged_at,ready_at,picked_up_at,delivered_at,cancel_requested_at,cancelled_at,updated_at'
-    )
-    .eq('company_id', companyId)
-    .order('created_at', { ascending: false })
-    .limit(limit);
-  const orders =
-    primaryRes.error && primaryRes.error.message.includes('does not exist')
-      ? unwrap<Array<Omit<HospLiveOrderRow, 'items'>>>(
-          await supabase
-            .from('hosp_orders')
-            .select('id,daily_number,business_date,location_id,session_id,status,scheduled_for,guest_name_snapshot,note,created_at,ready_at,delivered_at')
-            .eq('company_id', companyId)
-            .order('created_at', { ascending: false })
-            .limit(limit)
-        )
-      : unwrap<Array<Omit<HospLiveOrderRow, 'items'>>>(primaryRes);
+      'id,company_id,daily_number,business_date,order_kind,service_type,location_id,source_device_id,delivered_by_device_id,session_id,status,scheduled_for,guest_name_snapshot,guest_rating,is_on_hold,hold_reason,note,created_at,acknowledged_at,ready_at,picked_up_at,delivered_at,cancel_requested_at,cancelled_at,updated_at'
+    );
+  if (companyId !== 'ALL') {
+    primaryQuery = primaryQuery.eq('company_id', companyId);
+  }
+  const primaryRes = await primaryQuery.order('created_at', { ascending: false }).limit(limit);
+  let orders: Array<Omit<HospLiveOrderRow, 'items'>>;
+  if (primaryRes.error && primaryRes.error.message.includes('does not exist')) {
+    let legacyQuery = supabase
+      .from('hosp_orders')
+      .select('id,company_id,daily_number,business_date,location_id,session_id,status,scheduled_for,guest_name_snapshot,note,created_at,ready_at,delivered_at');
+    if (companyId !== 'ALL') {
+      legacyQuery = legacyQuery.eq('company_id', companyId);
+    }
+    orders = unwrap<Array<Omit<HospLiveOrderRow, 'items'>>>(
+      await legacyQuery.order('created_at', { ascending: false }).limit(limit)
+    );
+  } else {
+    orders = unwrap<Array<Omit<HospLiveOrderRow, 'items'>>>(primaryRes);
+  }
   if (orders.length === 0) return [];
   const orderIds = orders.map(o => o.id);
-  const [itemsRes, devicesRes] = await Promise.all([
+  const locationIds = Array.from(new Set(orders.map(o => o.location_id).filter(Boolean)));
+  const [itemsRes, devicesRes, locationsRes] = await Promise.all([
     supabase
       .from('hosp_order_items')
       .select('id,order_id,menu_item_id,station_id,name_snapshot,qty,unit_cost,status,guest_label,unavailable_reason,started_at,ready_at,created_at')
       .in('order_id', orderIds),
     supabase
       .from('hosp_devices')
-      .select('id,name,location_id,revoked_at')
-      .eq('company_id', companyId),
+      .select('id,name,location_id,revoked_at'),
+    locationIds.length > 0
+      ? supabase.from('hosp_locations').select('id,name,floor').in('id', locationIds)
+      : Promise.resolve({ data: [] as Array<{ id: string; name: string; floor: string | null }>, error: null }),
   ]);
   const items = unwrap<
     Array<{
@@ -764,6 +909,11 @@ export async function listLiveAndRecentOrders(companyId: string, limit = 200): P
       devByLoc.set(d.location_id, d.name);
     }
   }
+  const locList = locationsRes.error ? [] : (locationsRes.data ?? []);
+  const locById = new Map<string, string>();
+  for (const loc of locList) {
+    locById.set(loc.id, loc.floor ? `${loc.name} (طابق ${loc.floor})` : loc.name);
+  }
   const byOrder = new Map<string, HospLiveOrderRow['items']>();
   for (const it of items) {
     const arr = byOrder.get(it.order_id) ?? [];
@@ -772,6 +922,7 @@ export async function listLiveAndRecentOrders(companyId: string, limit = 200): P
   }
   return orders.map(o => ({
     ...o,
+    location_name: locById.get(o.location_id) ?? null,
     device_name:
       (o.source_device_id ? devById.get(o.source_device_id) : undefined) ??
       devByLoc.get(o.location_id) ??

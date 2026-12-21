@@ -152,10 +152,10 @@ export const CompanySelectorPortal: React.FC<CompanySelectorPortalProps> = ({ on
                     <span className="display-sm block mt-1" style={{ fontSize: '22px', fontWeight: 330, color: '#141414' }}>106,006 ⃁</span>
                     <span className="pill-tag-mint" style={{ fontSize: '10px', marginTop: '4px' }}>فواتير ZATCA</span>
                   </div>
-                  <div className="card-pricing-featured" style={{ padding: '14px 18px', borderRadius: '12px', background: '#141414', color: '#ffffff', border: '1px solid rgba(255,255,255,0.15)' }}>
-                    <span style={{ fontSize: '11.5px', color: '#adadad', fontWeight: 550 }}>فريق العمل</span>
-                    <span className="display-sm block mt-1" style={{ fontSize: '22px', fontWeight: 330, color: '#ffffff' }}>4 أعضاء</span>
-                    <span className="pill-tag-mint" style={{ fontSize: '10px', marginTop: '4px' }}>طاقم إدارة المنافسات</span>
+                  <div className="card-pricing" style={{ padding: '14px 18px', borderRadius: '12px', background: '#ffffff', color: '#141414' }}>
+                    <span style={{ fontSize: '11.5px', color: '#707070', fontWeight: 550 }}>فريق العمل</span>
+                    <span className="display-sm block mt-1" style={{ fontSize: '22px', fontWeight: 330, color: '#141414' }}>4 أعضاء</span>
+                    <span className="pill-tag-shade" style={{ fontSize: '10px', marginTop: '4px' }}>طاقم إدارة المنافسات</span>
                   </div>
                   <div className="card-pricing" style={{ padding: '14px 18px', borderRadius: '12px', background: '#ffffff', color: '#141414' }}>
                     <span style={{ fontSize: '11.5px', color: '#707070', fontWeight: 550 }}>الرقم الضريبي</span>

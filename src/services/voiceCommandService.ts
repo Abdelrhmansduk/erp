@@ -484,7 +484,7 @@ export async function dispatchVoiceCommand(
       };
     }
 
-    if (norm.includes('استوديو المراسلات') || norm.includes('بريد ريم') || norm.includes('مراسلات الموارد')) {
+    if (norm.includes('استوديو المراسلات') || norm.includes('بريد الموارد') || norm.includes('مراسلات الموارد')) {
       callbacks.onNavigate?.('reem-hr-emails', 'استوديو المراسلات الرسمية للموارد البشرية (HR@kas.sa)');
       return {
         isCommand: true,

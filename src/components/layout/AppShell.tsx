@@ -3,6 +3,7 @@ import { Keyboard, UploadCloud, X, Zap } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { MobileBottomNav } from './MobileBottomNav';
+import { UnifiedCaseTimelineDrawer } from '../common/UnifiedCaseTimelineDrawer';
 import { recordRecentTab } from '../../utils/pinnedTabs';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { employeeOperationsEngine } from '../../services/employeeOperationsEngine';
@@ -527,6 +528,9 @@ export const AppShell: React.FC<AppShellProps> = ({
             {children}
           </div>
         </main>
+
+        {/* Global Cross-Department Unified Case Timeline Drawer */}
+        <UnifiedCaseTimelineDrawer />
 
         {/* Native-Feel Mobile Bottom Navigation Bar (< 1024px) */}
         {!isPartHidden('part:mobile-bottom-nav') && (

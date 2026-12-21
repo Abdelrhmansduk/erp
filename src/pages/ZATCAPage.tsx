@@ -364,10 +364,14 @@ export const ZATCAPage: React.FC = () => {
       });
       return;
     }
-    if (clientNationalId.trim() && !/^[12]\d{9}$/.test(clientNationalId.trim())) {
+    const cleanClientNatId = clientNationalId
+      .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .trim();
+    if (cleanClientNatId && !/^[1-9]\d{9}$/.test(cleanClientNatId)) {
       addNotification({
         title: 'رقم الهوية غير صالح',
-        message: 'يجب أن يتكون رقم الهوية الوطنية / الإقامة من 10 أرقام ويبدأ بـ 1 أو 2.',
+        message: 'يجب أن يتكون رقم الهوية الوطنية / هوية المقيم من 10 أرقام (1 للهوية الوطنية أو 2-9 لهوية المقيم/الحدود).',
         type: 'warning',
       });
       return;
@@ -916,10 +920,10 @@ export const ZATCAPage: React.FC = () => {
                         }
                         type={
                           inv.invoice_type === 'CREDIT_NOTE'
-                            ? 'danger'
-                            : inv.invoice_type === 'DEBIT_NOTE'
                             ? 'warning'
-                            : 'purple'
+                            : inv.invoice_type === 'DEBIT_NOTE'
+                            ? 'info'
+                            : 'shade'
                         }
                       />
                     </td>

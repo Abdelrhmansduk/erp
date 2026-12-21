@@ -15,6 +15,8 @@ import type {
 export const HOSP_PUBLIC_ORIGIN = 'https://cafe.kas-erp.com';
 export const PAIRING_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const PAIRING_CODE_LENGTH = 12;
+export const CLAIM_CODE_LENGTH = 6;
+export const CLAIM_QR_PREFIX = 'KAS-HOSP-IPAD:';
 /** A device is considered online when it pinged within this window. */
 export const DEVICE_ONLINE_WINDOW_MS = 90_000;
 
@@ -52,6 +54,72 @@ export function extractPairingCodeFromUrl(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Extracts a valid 12-char pairing code from a URL, embedded link, or raw typed/pasted code. */
+export function extractPairingCodeFromInput(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  const fromUrl = extractPairingCodeFromUrl(trimmed);
+  if (fromUrl) return fromUrl;
+  const urlMatch = /https?:\/\/[^\s]+/i.exec(trimmed);
+  if (urlMatch) {
+    const embedded = extractPairingCodeFromUrl(urlMatch[0]);
+    if (embedded) return embedded;
+  }
+  const pairParamMatch = /[?#&]pair=([A-Za-z0-9-]+)/i.exec(trimmed);
+  if (pairParamMatch) {
+    const paramCode = normalizePairingCode(pairParamMatch[1]);
+    if (isValidPairingCode(paramCode)) return paramCode;
+  }
+  const norm = normalizePairingCode(trimmed);
+  return isValidPairingCode(norm) ? norm : null;
+}
+
+export function normalizeClaimCode(raw: string | null | undefined): string {
+  return (raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export function isValidClaimCode(raw: string | null | undefined): boolean {
+  const code = normalizeClaimCode(raw);
+  if (code.length !== CLAIM_CODE_LENGTH) return false;
+  for (const ch of code) {
+    if (!PAIRING_CODE_ALPHABET.includes(ch)) return false;
+  }
+  return true;
+}
+
+/** "ABC-DEF" for iPad self-claim display and admin manual entry. */
+export function formatClaimCode(raw: string): string {
+  const code = normalizeClaimCode(raw).slice(0, CLAIM_CODE_LENGTH);
+  return code.match(/.{1,3}/g)?.join('-') ?? code;
+}
+
+export function buildClaimQrPayload(code: string): string {
+  return `${CLAIM_QR_PREFIX}${normalizeClaimCode(code)}`;
+}
+
+/** Extracts a 6-char iPad self-claim code from a QR payload, URL, or raw code. */
+export function extractClaimCode(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed.toUpperCase().startsWith(CLAIM_QR_PREFIX)) {
+    const payloadCode = normalizeClaimCode(trimmed.slice(CLAIM_QR_PREFIX.length));
+    return isValidClaimCode(payloadCode) ? payloadCode : null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const fromQuery = parsed.searchParams.get('hosp_claim') || parsed.searchParams.get('claim');
+    const fromHash =
+      new URLSearchParams(parsed.hash.replace(/^#/, '')).get('hosp_claim') ||
+      new URLSearchParams(parsed.hash.replace(/^#/, '')).get('claim');
+    const code = normalizeClaimCode(fromQuery || fromHash);
+    if (isValidClaimCode(code)) return code;
+  } catch {
+    // Fall through to raw code check
+  }
+  const norm = normalizeClaimCode(trimmed);
+  return isValidClaimCode(norm) ? norm : null;
 }
 
 export type HospDeviceStatus = 'revoked' | 'unpaired' | 'online' | 'offline';
@@ -296,6 +364,7 @@ export type HospErrorKind =
   | 'pairing_invalid'
   | 'limit'
   | 'forbidden'
+  | 'session_expired'
   | 'disabled'
   | 'station_closed'
   | 'item_unavailable'
@@ -311,8 +380,16 @@ export function classifyHospError(error: unknown): HospErrorKind {
   const msg = (error instanceof Error ? error.message : String((error as { message?: string })?.message ?? error ?? ''))
     .toLowerCase();
   if (msg.includes('revoked or unknown') || msg.includes('invalid device token')) return 'revoked';
-  if (msg.includes('pairing code') || msg.includes('device revoked')) return 'pairing_invalid';
+  if (msg.includes('pairing code') || msg.includes('claim code') || msg.includes('device revoked')) return 'pairing_invalid';
   if (msg.includes('device limit')) return 'limit';
+  if (
+    msg.includes('invalid_or_expired_jwt') ||
+    msg.includes('unauthorized_kas_session') ||
+    msg.includes('jwt expired') ||
+    msg.includes('cloud_session_reauth_required')
+  ) {
+    return 'session_expired';
+  }
   if (msg.includes('not allowed') || msg.includes('row-level security') || msg.includes('permission denied') || msg.includes('only group administrators')) return 'forbidden';
   if (msg.includes('disabled')) return 'disabled';
   if (msg.includes('station closed') || msg.includes('station archived')) return 'station_closed';
@@ -331,6 +408,8 @@ export const HOSP_ERROR_MESSAGES_AR: Record<HospErrorKind, string> = {
   pairing_invalid: 'رمز الربط غير صحيح أو انتهت صلاحيته أو استُخدم من قبل.',
   limit: 'تم الوصول إلى الحد الأقصى لعدد الأجهزة لهذه الشركة.',
   forbidden: 'لا تملك صلاحية إدارة الضيافة لهذه الشركة.',
+  session_expired:
+    'انتهت صلاحية الجلسة السحابية (بسبب تحديث كلمات المرور للمرحلة الأولى أو انتهاء وقت الجلسة). يرجى تفعيل الجلسة السحابية بكلمة المرور الجديدة أو إعادة تسجيل الدخول.',
   disabled: 'خدمة الضيافة متوقفة لهذه الشركة.',
   station_closed: 'القسم المسؤول مغلق في هذا التوقيت. اختر جدولة الطلب لوقت عمل القسم أو افتح القسم من شاشة الإدارة/البار.',
   item_unavailable: 'أحد الأصناف المختارة أصبح غير متوفر حاليا. يرجى تحديث القائمة أو استبداله.',
@@ -347,7 +426,57 @@ export function hospErrorMessage(error: unknown): string {
   const kind = classifyHospError(error);
   if (kind !== 'unknown') return HOSP_ERROR_MESSAGES_AR[kind];
   const raw = error instanceof Error ? error.message : String((error as { message?: string })?.message ?? '');
+  if (/^hosp:\s*/i.test(raw) && /[\u0600-\u06FF]/.test(raw)) {
+    return raw.replace(/^hosp:\s*/i, '').trim();
+  }
   return raw ? `${HOSP_ERROR_MESSAGES_AR.unknown} (${raw})` : HOSP_ERROR_MESSAGES_AR.unknown;
+}
+
+/** Auto-suggests an uppercase ASCII company code (2-12 chars) from an English or Arabic company name. */
+export function suggestHospitalityCompanyCode(nameEn?: string | null, nameAr?: string | null): string {
+  const cleanEn = (nameEn ?? '').trim();
+  if (cleanEn) {
+    const stop = new Set(['AL', 'EL', 'THE', 'AND', 'OF', 'FOR', 'CO', 'COMPANY', 'GROUP', 'HOLDING', 'LTD', 'LLC']);
+    const words = cleanEn
+      .toUpperCase()
+      .replace(/[^A-Z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(w => w.length > 0 && !stop.has(w));
+    if (words.length >= 2) {
+      const initials = words.map(w => w[0]).join('').slice(0, 6);
+      if (initials.length >= 3) return initials;
+      return (words[0].slice(0, 3) + words[1].slice(0, 2)).slice(0, 6);
+    }
+    if (words.length === 1) {
+      return words[0].slice(0, 6);
+    }
+  }
+  const arMap: Record<string, string> = {
+    ا: 'A', أ: 'A', إ: 'A', آ: 'A', ب: 'B', ت: 'T', ث: 'T', ج: 'J', ح: 'H', خ: 'K',
+    د: 'D', ذ: 'Z', ر: 'R', ز: 'Z', س: 'S', ش: 'S', ص: 'S', ض: 'D', ط: 'T', ظ: 'Z',
+    ع: 'A', غ: 'G', ف: 'F', ق: 'Q', ك: 'K', ل: 'L', م: 'M', ن: 'N', ه: 'H', و: 'W', ي: 'Y', ى: 'A',
+  };
+  const arStop = new Set(['شركة', 'شركه', 'مؤسسة', 'موسسه', 'مجموعة', 'مجموعه', 'فرع', 'قسم', 'وكالة', 'وكاله']);
+  const arWords = (nameAr ?? '')
+    .trim()
+    .split(/\s+/)
+    .map(w => w.replace(/^ال/, ''))
+    .filter(w => w.length > 0 && !arStop.has(w));
+  if (arWords.length >= 2) {
+    const code = arWords
+      .map(w => arMap[w[0]] || '')
+      .join('')
+      .slice(0, 6);
+    if (code.length >= 2) return code.length === 2 ? `${code}C` : code;
+  }
+  if (arWords.length === 1) {
+    const letters = Array.from(arWords[0])
+      .map(ch => arMap[ch] || '')
+      .join('')
+      .slice(0, 4);
+    if (letters.length >= 2) return letters;
+  }
+  return '';
 }
 
 export const WEEKDAY_ORDER = WEEKDAYS;

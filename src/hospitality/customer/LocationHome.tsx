@@ -24,7 +24,6 @@ import {
   Coffee,
   Flame,
   GlassWater,
-  HOSP_COMPANY_BRANDING,
   HospGlyph,
   Languages,
   Minus,
@@ -34,6 +33,7 @@ import {
   SlidersHorizontal,
   Star,
   Users,
+  getHospCompanyBranding,
 } from '../shared/HospIcons';
 import { hospErrorMessage, isStationOpen } from '../shared/hospitalityLogic';
 import { HospitalityLottie } from '../shared/HospitalityLottie';
@@ -161,7 +161,7 @@ export function LocationHome({ data, syncSeq }: Props) {
     window.setTimeout(() => setToast(prev => (prev === msg ? null : prev)), 3200);
   };
 
-  const brand = HOSP_COMPANY_BRANDING[data.company.company_id] ?? HOSP_COMPANY_BRANDING.HOLDING;
+  const brand = getHospCompanyBranding(data.company.company_id);
   const logoUrl = data.company.logo_url || brand.logoUrl;
   const isMorning = new Date().getHours() < 12;
   const welcomeTitle = isAr

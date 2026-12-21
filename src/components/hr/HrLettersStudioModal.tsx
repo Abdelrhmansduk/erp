@@ -788,7 +788,7 @@ export const HrLettersStudioModal: React.FC<HrLettersStudioModalProps> = ({
               <label className="flex items-center justify-between p-2.5 rounded-[14px] bg-[#ffffff] border border-[#141414] cursor-pointer">
                 <span className="text-xs font-bold text-[#141414] inline-flex items-center gap-2">
                   <FileSignature className="w-4 h-4 text-[#141414]" />
-                  تضمين توقيع مديرة الموارد البشرية (أ. ريم بن حسين — HR@kas.sa)
+                  تضمين توقيع إدارة الموارد البشرية (HR@kas.sa)
                 </span>
                 <input
                   type="checkbox"

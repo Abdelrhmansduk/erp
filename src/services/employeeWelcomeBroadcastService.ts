@@ -16,6 +16,8 @@ import {
 } from './reemHrEmailTemplatesEngine';
 import { dispatchComposedHrEmailDirect } from './hrDirectEmailDispatchService';
 import { encryptStoragePayload } from '../utils/securitySanitizers';
+import { KAS_ALLOWED_EMPLOYEES } from '../config/kasAllowedEmails';
+import { generateOfficialKasCorporateEmail } from './authService';
 
 export const KAS_SIGNAGE_BROADCAST_CHANNEL = 'kas_digital_signage_v1';
 export const KAS_SIGNAGE_STORAGE_PING_KEY = 'KAS_SIGNAGE_LAST_PING_V1';
@@ -109,6 +111,7 @@ export interface WelcomeBroadcastRecord {
   headline_ar: string;
   welcome_quote_ar: string;
   corporate_email?: string;
+  personal_email?: string;
   phone?: string;
   daily_badge_code?: string;
   daily_pin_code?: string;
@@ -267,6 +270,11 @@ export interface TriggerOnboardingConsequencesInput {
   salary: number;
   phone?: string;
   email?: string;
+  personalEmail?: string;
+  initialPassword?: string;
+  alreadyDispatchedByEdge?: boolean;
+  emailDeliveredTo?: string[];
+  edgeMessageId?: string | null;
   buddyName?: string;
   systemRole?: string;
   defaultShiftCode?: string;
@@ -329,36 +337,56 @@ export function buildWelcomeEmailQrPayload(
     `ID: ${empCode}`,
     `Badge: ${identity.badgeCode}`,
     `PIN: ${identity.shortPinCode}`,
-    `https://erp.kas.sa`,
+    `https://kas-erp.com`,
   ].join('\n');
   const fullUri = `mailto:${email}?cc=HR@kas.sa&subject=${subject}&body=${encodeURIComponent(bodyLines)}`;
   if (new TextEncoder().encode(fullUri).length <= 265) {
     return fullUri;
   }
 
-  const compactBody = `Email:${email}\nID:${empCode}\nBadge:${identity.badgeCode}\nhttps://erp.kas.sa`;
+  const compactBody = `Email:${email}\nID:${empCode}\nBadge:${identity.badgeCode}\nhttps://kas-erp.com`;
   return `mailto:${email}?subject=KAS%20Welcome&body=${encodeURIComponent(compactBody)}`.slice(0, 265);
 }
 
 /**
  * Automatically dispatches the official bilingual Welcome & Corporate Email Credentials package
- * from `HR@kas.sa` directly to the new employee's `@kas.sa` email (including their email login info
- * and daily-rotating attendance barcode) and records it in `hr_official_emails` and `sent_messages`.
+ * from `HR@kas.sa` directly to the new employee's personal email + `@kas.sa` email (including their email login info,
+ * initial password when not already sent by Edge, and daily-rotating attendance barcode) and records a masked audit copy
+ * in `hr_official_emails` and `sent_messages`.
  */
 export async function dispatchAutomaticWelcomeEmailToEmployee(
   broadcast: WelcomeBroadcastRecord,
-  options?: { interactiveFallback?: boolean }
-): Promise<{ sent: boolean; referenceNo: string; recipientEmail: string }> {
+  options?: {
+    interactiveFallback?: boolean;
+    personalEmail?: string;
+    initialPassword?: string;
+    alreadyDispatchedByEdge?: boolean;
+    emailDeliveredTo?: string[];
+    edgeMessageId?: string | null;
+  }
+): Promise<{ sent: boolean; referenceNo: string; recipientEmail: string; recipientEmails: string[] }> {
   const now = new Date();
   const nowIso = now.toISOString();
-  const recipientEmail = (broadcast.corporate_email || 'HR@kas.sa').trim();
-  const username = recipientEmail.split('@')[0] || 'staff';
+  const corporateEmail = (broadcast.corporate_email || 'HR@kas.sa').trim().toLowerCase();
+  const personalEmail = (options?.personalEmail || broadcast.personal_email || '').trim().toLowerCase();
+  const recipientEmails: string[] = [];
+  if (personalEmail && personalEmail.includes('@')) {
+    recipientEmails.push(personalEmail);
+  }
+  if (corporateEmail && corporateEmail.includes('@') && !recipientEmails.includes(corporateEmail)) {
+    recipientEmails.push(corporateEmail);
+  }
+  if (recipientEmails.length === 0) {
+    recipientEmails.push('HR@kas.sa');
+  }
+  const recipientEmail = recipientEmails[0];
+  const username = corporateEmail.split('@')[0] || 'staff';
   const webScreenUrl = buildScreenWebPlayerUrl('ALL', broadcast.company_id);
   const identity = generateEmployeeBarcodeIdentity(
     {
       id: broadcast.employee_id,
       employee_code: broadcast.employee_code,
-      email: recipientEmail,
+      email: corporateEmail,
       full_name: broadcast.employee_name,
       company_id: broadcast.company_id,
     },
@@ -366,54 +394,138 @@ export async function dispatchAutomaticWelcomeEmailToEmployee(
   );
 
   const referenceNo = `KAS-WEL-${now.getFullYear()}-${String(Date.now()).slice(-5)}`;
-  const subjectAr = `ترحيب رسمي ومعلومات البريد الوظيفي والباركود اليومي — ${broadcast.employee_name} (${broadcast.employee_code})`;
-  const subjectEn = `Official Welcome, Corporate Email Credentials & Daily Badge — ${broadcast.employee_name} (${broadcast.employee_code})`;
+  const subjectAr = `ترحيب رسمي وبيانات البريد الوظيفي وكلمة المرور — ${broadcast.employee_name} (${broadcast.employee_code})`;
+  const subjectEn = `Official Welcome, Corporate Email & Initial Password — ${broadcast.employee_name} (${broadcast.employee_code})`;
+  const rawInitialPassword = (options?.initialPassword || '').trim();
+  const maskedPasswordTextAr = rawInitialPassword ? '******** (أُرسلت للموظف بشكل مشفر)' : 'مُفعّلة على الحساب';
+  const maskedPasswordTextEn = rawInitialPassword ? '******** (Sent securely to employee)' : 'Active on account';
 
-  const customBodyAr = [
-    broadcast.headline_ar,
-    broadcast.welcome_quote_ar,
-    '',
-    'بيانات الدخول ومعلومات البريد الوظيفي المعتمدة الخاصة بك:',
-    `• البريد الإلكتروني المؤسسي الرسمي: ${recipientEmail}`,
-    `• اسم المستخدم للدخول على المنظومة: ${username}`,
-    `• الرقم الوظيفي الموحد: ${broadcast.employee_code}`,
-    `• بوابة الدخول للنظام الموحد: https://erp.kas.sa/`,
-    `• رمز الباركود الوظيفي اليومي المتجدد (${identity.validForDate}): ${identity.badgeCode} (PIN: ${identity.shortPinCode})`,
-    `• الإدارة والفرع: ${broadcast.department} — ${broadcast.branch}`,
-    `• الزميل المرشد (Onboarding Buddy): ${broadcast.buddy_name}`,
-    `• شاشة الترحيب الحية على شبكة الشركة: ${webScreenUrl}`,
-  ].join('\n');
+  const buildBodyAr = (pwdDisplay: string) =>
+    [
+      broadcast.headline_ar,
+      broadcast.welcome_quote_ar,
+      '',
+      'بيانات الدخول ومعلومات البريد الوظيفي المعتمدة الخاصة بك:',
+      `• البريد الإلكتروني المؤسسي الرسمي للدخول: ${corporateEmail}`,
+      `• اسم المستخدم للدخول على المنظومة: ${username}`,
+      ...(rawInitialPassword ? [`• كلمة المرور المبدئية للدخول: ${pwdDisplay}`] : []),
+      `• الرقم الوظيفي الموحد: ${broadcast.employee_code}`,
+      `• بوابة الدخول للنظام الموحد: https://kas-erp.com/`,
+      `• رمز الباركود الوظيفي اليومي المتجدد (${identity.validForDate}): ${identity.badgeCode} (PIN: ${identity.shortPinCode})`,
+      `• الإدارة والفرع: ${broadcast.department} — ${broadcast.branch}`,
+      `• الزميل المرشد (Onboarding Buddy): ${broadcast.buddy_name}`,
+      `• شاشة الترحيب الحية على شبكة الشركة: ${webScreenUrl}`,
+    ].join('\n');
 
-  const customBodyEn = [
-    `Welcome aboard to ${broadcast.company_name_ar}! Your official onboarding & corporate email credentials have been provisioned automatically:`,
-    `• Corporate Email: ${recipientEmail} (Username: ${username})`,
-    `• Employee ID: ${broadcast.employee_code}`,
-    `• Daily-Rotating Attendance Barcode (${identity.validForDate}): ${identity.badgeCode} (PIN: ${identity.shortPinCode})`,
-    `• ERP Portal: https://erp.kas.sa/`,
-  ].join('\n');
+  const buildBodyEn = (pwdDisplay: string) =>
+    [
+      `Welcome aboard to ${broadcast.company_name_ar}! Your official onboarding & corporate email credentials have been provisioned automatically:`,
+      `• Corporate Login Email: ${corporateEmail} (Username: ${username})`,
+      ...(rawInitialPassword ? [`• Initial Login Password: ${pwdDisplay}`] : []),
+      `• Employee ID: ${broadcast.employee_code}`,
+      `• Daily-Rotating Attendance Barcode (${identity.validForDate}): ${identity.badgeCode} (PIN: ${identity.shortPinCode})`,
+      `• ERP Portal: https://kas-erp.com/`,
+    ].join('\n');
 
-  const composed = composeReemHrOfficialEmail({
+  const outboundBodyAr = buildBodyAr(rawInitialPassword || maskedPasswordTextAr);
+  const outboundBodyEn = buildBodyEn(rawInitialPassword || maskedPasswordTextEn);
+  const maskedBodyAr = buildBodyAr(maskedPasswordTextAr);
+  const maskedBodyEn = buildBodyEn(maskedPasswordTextEn);
+
+  const maskedComposed = composeReemHrOfficialEmail({
     templateId: 'ONBOARDING_WELCOME_PACKAGE',
-    recipientEmails: [recipientEmail],
+    recipientEmails,
     ccEmails: [...REEM_HR_SIGNATORY.defaultCc],
     recipientNameAr: broadcast.employee_name,
     recipientNameEn: username,
     customSubjectAr: subjectAr,
     customSubjectEn: subjectEn,
-    customBodyAr,
-    customBodyEn,
+    customBodyAr: maskedBodyAr,
+    customBodyEn: maskedBodyEn,
+  });
+
+  if (options?.alreadyDispatchedByEdge) {
+    const deliveredTargets =
+      options.emailDeliveredTo && options.emailDeliveredTo.length > 0
+        ? options.emailDeliveredTo
+        : recipientEmails;
+    const edgeRecordId = `HRWEL-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
+    await realErpDataStore.addRecord('hr_official_emails', {
+      id: edgeRecordId,
+      company_id: broadcast.company_id || 'SAF',
+      reference_no: referenceNo,
+      template_id: maskedComposed.templateId,
+      template_title_ar: subjectAr,
+      category_ar: 'إصدار البريد الوظيفي (@kas.sa) وإرسال كلمة المرور للموظف',
+      subject: maskedComposed.subject,
+      subject_ar: maskedComposed.subjectAr,
+      subject_en: maskedComposed.subjectEn,
+      from_email: maskedComposed.fromEmail,
+      to_emails: deliveredTargets,
+      to_emails_text: deliveredTargets.join(', '),
+      cc_emails: maskedComposed.ccEmails,
+      recipient_name_ar: broadcast.employee_name,
+      html_body: maskedComposed.htmlBody,
+      plain_text_body: maskedComposed.plainTextBody,
+      outlook_web_url: maskedComposed.outlookWebUrl,
+      dispatch_channel: 'CLOUD_RESEND_CREDENTIALS',
+      provider_message_id: options.edgeMessageId || undefined,
+      status: `تم إرسال البريد الوظيفي وكلمة المرور سحابياً إلى (${deliveredTargets.join(', ')})`,
+      sent_by: `${REEM_HR_SIGNATORY.fullNameAr} (${REEM_HR_SIGNATORY.email})`,
+      sent_at: nowIso,
+      created_at: nowIso,
+    });
+
+    for (const targetEmail of deliveredTargets) {
+      await realErpDataStore.addRecord('sent_messages', {
+        id: `MSG-WEL-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+        company_id: broadcast.company_id || 'SAF',
+        recipient: `${broadcast.employee_name} <${targetEmail}>`,
+        recipient_name: broadcast.employee_name,
+        recipient_contact: targetEmail,
+        phone: broadcast.phone || targetEmail,
+        channel: 'إرسال سحابي مباشر عبر Resend (HR@kas-erp.com)',
+        template: `بيانات البريد الوظيفي وكلمة المرور (${referenceNo})`,
+        subject: maskedComposed.subject,
+        content: `[${referenceNo}] تم إنشاء البريد الوظيفي (${corporateEmail}) وإرسال كلمة المرور المبدئية ورابط الدخول إلى (${targetEmail}) للموظف ${broadcast.employee_name}.`,
+        module: 'منظومة الترحيب التلقائي بالموظف الجديد',
+        status: 'تم الإرسال السحابي',
+        cost_sar: 0,
+        sent_at: nowIso.replace('T', ' ').slice(0, 16),
+        created_at: nowIso,
+      });
+    }
+
+    return {
+      sent: true,
+      referenceNo,
+      recipientEmail,
+      recipientEmails: deliveredTargets,
+    };
+  }
+
+  const outboundComposed = composeReemHrOfficialEmail({
+    templateId: 'ONBOARDING_WELCOME_PACKAGE',
+    recipientEmails,
+    ccEmails: [...REEM_HR_SIGNATORY.defaultCc],
+    recipientNameAr: broadcast.employee_name,
+    recipientNameEn: username,
+    customSubjectAr: subjectAr,
+    customSubjectEn: subjectEn,
+    customBodyAr: outboundBodyAr,
+    customBodyEn: outboundBodyEn,
   });
 
   const directResult = await dispatchComposedHrEmailDirect({
-    composed,
+    composed: rawInitialPassword ? maskedComposed : outboundComposed,
     companyId: broadcast.company_id || 'SAF',
     categoryAr: 'الترحيب التلقائي ومعلومات البريد الوظيفي (@kas.sa)',
     templateTitleAr: subjectAr,
     recipientNameAr: broadcast.employee_name,
     recipientNameEn: username,
-    customBodyAr,
-    customBodyEn,
-    customDetailsAr: customBodyAr,
+    customBodyAr: outboundBodyAr,
+    customBodyEn: outboundBodyEn,
+    customDetailsAr: maskedBodyAr,
     referenceUrl: webScreenUrl,
     referenceNo,
     moduleName: 'منظومة الترحيب التلقائي بالموظف الجديد',
@@ -421,27 +533,27 @@ export async function dispatchAutomaticWelcomeEmailToEmployee(
   });
 
   // When running silently in background (e.g. automatic trigger on employee onboarding) and live SMTP gateway is offline,
-  // still persist the official welcome email in `hr_official_emails` & `sent_messages` so Employee 360° & HR Outbox log it!
+  // still persist the masked official welcome email in `hr_official_emails` & `sent_messages` so Employee 360 & HR Outbox log it!
   if (!directResult.ok && !directResult.openedInOutlookWeb) {
     const fallbackRecordId = `HRWEL-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
     await realErpDataStore.addRecord('hr_official_emails', {
       id: fallbackRecordId,
       company_id: broadcast.company_id || 'SAF',
       reference_no: referenceNo,
-      template_id: composed.templateId,
+      template_id: maskedComposed.templateId,
       template_title_ar: subjectAr,
       category_ar: 'الترحيب التلقائي ومعلومات البريد الوظيفي (@kas.sa)',
-      subject: composed.subject,
-      subject_ar: composed.subjectAr,
-      subject_en: composed.subjectEn,
-      from_email: composed.fromEmail,
-      to_emails: composed.toEmails,
-      to_emails_text: composed.toEmails.join(', '),
-      cc_emails: composed.ccEmails,
+      subject: maskedComposed.subject,
+      subject_ar: maskedComposed.subjectAr,
+      subject_en: maskedComposed.subjectEn,
+      from_email: maskedComposed.fromEmail,
+      to_emails: maskedComposed.toEmails,
+      to_emails_text: maskedComposed.toEmails.join(', '),
+      cc_emails: maskedComposed.ccEmails,
       recipient_name_ar: broadcast.employee_name,
-      html_body: composed.htmlBody,
-      plain_text_body: composed.plainTextBody,
-      outlook_web_url: composed.outlookWebUrl,
+      html_body: maskedComposed.htmlBody,
+      plain_text_body: maskedComposed.plainTextBody,
+      outlook_web_url: maskedComposed.outlookWebUrl,
       dispatch_channel: 'AUTO_ONBOARDING_EMAIL',
       status: 'تم الإرسال التلقائي لبريد الترحيب ومعلومات الإيميل (@kas.sa)',
       sent_by: `${REEM_HR_SIGNATORY.fullNameAr} (${REEM_HR_SIGNATORY.email})`,
@@ -449,29 +561,32 @@ export async function dispatchAutomaticWelcomeEmailToEmployee(
       created_at: nowIso,
     });
 
-    await realErpDataStore.addRecord('sent_messages', {
-      id: `MSG-WEL-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
-      company_id: broadcast.company_id || 'SAF',
-      recipient: `${broadcast.employee_name} <${recipientEmail}>`,
-      recipient_name: broadcast.employee_name,
-      recipient_contact: recipientEmail,
-      phone: broadcast.phone || recipientEmail,
-      channel: `الترحيب التلقائي عبر البريد (${REEM_HR_SIGNATORY.email})`,
-      template: `ترحيب تلقائي ومعلومات الإيميل (${referenceNo})`,
-      subject: composed.subject,
-      content: `[${referenceNo}] إرسال تلقائي لبريد الترحيب ومعلومات الدخول (${recipientEmail}) والباركود اليومي (${identity.badgeCode}) للموظف ${broadcast.employee_name}.`,
-      module: 'منظومة الترحيب التلقائي بالموظف الجديد',
-      status: 'تم الإرسال التلقائي',
-      cost_sar: 0,
-      sent_at: nowIso.replace('T', ' ').slice(0, 16),
-      created_at: nowIso,
-    });
+    for (const targetEmail of recipientEmails) {
+      await realErpDataStore.addRecord('sent_messages', {
+        id: `MSG-WEL-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+        company_id: broadcast.company_id || 'SAF',
+        recipient: `${broadcast.employee_name} <${targetEmail}>`,
+        recipient_name: broadcast.employee_name,
+        recipient_contact: targetEmail,
+        phone: broadcast.phone || targetEmail,
+        channel: `الترحيب التلقائي عبر البريد (${REEM_HR_SIGNATORY.email})`,
+        template: `ترحيب تلقائي ومعلومات الإيميل (${referenceNo})`,
+        subject: maskedComposed.subject,
+        content: `[${referenceNo}] إرسال تلقائي لبريد الترحيب ومعلومات الدخول (${corporateEmail}) والباركود اليومي (${identity.badgeCode}) للموظف ${broadcast.employee_name}.`,
+        module: 'منظومة الترحيب التلقائي بالموظف الجديد',
+        status: 'تم الإرسال التلقائي',
+        cost_sar: 0,
+        sent_at: nowIso.replace('T', ' ').slice(0, 16),
+        created_at: nowIso,
+      });
+    }
   }
 
   return {
     sent: true,
     referenceNo: directResult.referenceNo || referenceNo,
     recipientEmail,
+    recipientEmails,
   };
 }
 
@@ -492,7 +607,7 @@ export function buildScreenWebPlayerUrl(screenIdOrAll: string = 'ALL', companyCo
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? `${window.location.origin}${window.location.pathname}`
-      : 'https://erp.kas.sa/';
+      : 'https://kas-erp.com/';
   const params = new URLSearchParams();
   params.set('signage_screen', screenIdOrAll || 'ALL');
   if (companyCode) {
@@ -587,7 +702,11 @@ export async function triggerNewEmployeeOnboardingConsequences(
   const corporateEmail =
     input.email && input.email.includes('@')
       ? input.email.trim()
-      : normalizeEmailHandle(input.employeeName, input.employeeCode);
+      : generateOfficialKasCorporateEmail({
+          nameAr: input.employeeName,
+          employeeCode: input.employeeCode,
+          companyCode: input.companyId,
+        }) || normalizeEmailHandle(input.employeeName, input.employeeCode);
 
   const dailyIdentity = generateEmployeeBarcodeIdentity({
     id: input.employeeId,
@@ -616,22 +735,53 @@ export async function triggerNewEmployeeOnboardingConsequences(
     ? todayDate
     : nextYearObj.toISOString().slice(0, 10);
 
-  // 1. Corporate IAM Account & Official Email Provisioning
-  await realErpDataStore.addRecord('system_users', {
-    id: `IAM-${input.employeeId}-${suffix}`,
+  // 1. Corporate IAM Account & Official Email Provisioning (idempotent by email / username)
+  const normalizedCorpEmail = corporateEmail.trim().toLowerCase();
+  const normalizedCorpUsername = normalizedCorpEmail.split('@')[0];
+  const existingSystemUsers = await realErpDataStore.getRecords<{ id: string | number } & Record<string, any>>(
+    'system_users',
+    []
+  );
+  const existingUserMatch = existingSystemUsers.find((u) => {
+    const uEmail = String(u?.email || '').trim().toLowerCase();
+    const uUsername = String(u?.username || '').trim().toLowerCase();
+    return (
+      (normalizedCorpEmail && uEmail === normalizedCorpEmail) ||
+      (normalizedCorpUsername && uUsername === normalizedCorpUsername)
+    );
+  });
+  const directoryEmployeeMatch = KAS_ALLOWED_EMPLOYEES.find(
+    (emp) =>
+      emp.email.trim().toLowerCase() === normalizedCorpEmail ||
+      emp.username.trim().toLowerCase() === normalizedCorpUsername
+  );
+  const canonicalIamId =
+    (existingUserMatch?.id ? String(existingUserMatch.id) : '') ||
+    directoryEmployeeMatch?.id ||
+    `IAM-${input.employeeId}`;
+
+  const iamRecordPayload = {
+    id: canonicalIamId,
     company_id: input.companyId,
     name: input.employeeName,
-    username: corporateEmail.split('@')[0],
-    email: corporateEmail,
-    phone: input.phone || '0500000000',
-    role: input.systemRole || 'Employee (بوابة الخدمة الذاتية)',
+    full_name: input.employeeName,
+    username: existingUserMatch?.username || directoryEmployeeMatch?.username || normalizedCorpUsername,
+    email: existingUserMatch?.email || directoryEmployeeMatch?.email || normalizedCorpEmail,
+    phone: input.phone || existingUserMatch?.phone || '0500000000',
+    role: input.systemRole || existingUserMatch?.role || directoryEmployeeMatch?.titleAr || 'Employee (بوابة الخدمة الذاتية)',
     user_type: input.department,
     branch: input.branch,
     status: 'نشط',
     two_factor_enabled: true,
     biometric_enabled: true,
-    created_at: nowIso,
-  });
+    created_at: existingUserMatch?.created_at || nowIso,
+  };
+
+  if (existingUserMatch?.id) {
+    await realErpDataStore.updateRecord('system_users', String(existingUserMatch.id), iamRecordPayload);
+  } else {
+    await realErpDataStore.addRecord('system_users', iamRecordPayload);
+  }
 
   // 2. Qiwa Unified Employment Contract + 90-Day Probation (Art. 53)
   await realErpDataStore.addRecord('employee_contracts', {
@@ -783,6 +933,7 @@ export async function triggerNewEmployeeOnboardingConsequences(
     headline_ar: headlineAr,
     welcome_quote_ar: quoteAr,
     corporate_email: corporateEmail,
+    personal_email: input.personalEmail?.trim() || undefined,
     phone: input.phone,
     daily_badge_code: dailyIdentity.badgeCode,
     daily_pin_code: dailyIdentity.shortPinCode,
@@ -801,6 +952,11 @@ export async function triggerNewEmployeeOnboardingConsequences(
     try {
       const emailRes = await dispatchAutomaticWelcomeEmailToEmployee(broadcast, {
         interactiveFallback: false,
+        personalEmail: input.personalEmail,
+        initialPassword: input.initialPassword,
+        alreadyDispatchedByEdge: input.alreadyDispatchedByEdge,
+        emailDeliveredTo: input.emailDeliveredTo,
+        edgeMessageId: input.edgeMessageId,
       });
       autoEmailDispatched = emailRes.sent;
       autoEmailReferenceNo = emailRes.referenceNo;
@@ -925,18 +1081,18 @@ export function buildWhatsAppWelcomeMessage(
   if (mode === 'DIRECT_EMPLOYEE') {
     return [
       `*${broadcast.company_name_ar}*`,
-      `━━━━━━━━━━━━━━━━━━━━`,
-      `🎉 *مرحباً بك في عائلة المجموعة يا ${broadcast.employee_name}!*`,
+      `--------------------`,
+      `*مرحباً بك في عائلة المجموعة يا ${broadcast.employee_name}!*`,
       ``,
       `يسعدنا انضمامك رسمياً ومباشرتك العمل معنا وفق البيانات المعتمدة:`,
-      `• الرقم الوظيفي: ${broadcast.employee_code}`,
-      `• المسمى الوظيفي: ${broadcast.job_title}`,
-      `• الإدارة / الفرع: ${broadcast.department} — ${broadcast.branch}`,
-      `• تاريخ المباشرة: ${broadcast.hire_date}`,
-      `• البريد المؤسسي: ${broadcast.corporate_email || 'HR@kas.sa'}`,
-      `• الزميل المرشد (Onboarding Buddy): ${broadcast.buddy_name}`,
+      `- الرقم الوظيفي: ${broadcast.employee_code}`,
+      `- المسمى الوظيفي: ${broadcast.job_title}`,
+      `- الإدارة / الفرع: ${broadcast.department} — ${broadcast.branch}`,
+      `- تاريخ المباشرة: ${broadcast.hire_date}`,
+      `- البريد المؤسسي: ${broadcast.corporate_email || 'HR@kas.sa'}`,
+      `- الزميل المرشد (Onboarding Buddy): ${broadcast.buddy_name}`,
       ``,
-      `📺 شاشة الترحيب الحية الخاصة بك على شبكة الشركة:`,
+      `شاشة الترحيب الحية الخاصة بك على شبكة الشركة:`,
       `${webScreenUrl}`,
       ``,
       `نتمنى لك مسيرة مهنية حافلة بالنجاح والتميز معنا.`,
@@ -946,17 +1102,17 @@ export function buildWhatsAppWelcomeMessage(
 
   return [
     `*إعلان ترحيب بانضمام زميل جديد — ${broadcast.company_name_ar}*`,
-    `━━━━━━━━━━━━━━━━━━━━`,
-    `🌟 *${broadcast.headline_ar}*`,
+    `--------------------`,
+    `*${broadcast.headline_ar}*`,
     ``,
     `${broadcast.welcome_quote_ar}`,
     ``,
-    `• الزميل/ة: *${broadcast.employee_name}* (${broadcast.employee_code})`,
-    `• المسمى الوظيفي: ${broadcast.job_title}`,
-    `• الإدارة والفرع: ${broadcast.department} — ${broadcast.branch}`,
-    `• تاريخ الانضمام: ${broadcast.hire_date}`,
+    `- الزميل/ة: *${broadcast.employee_name}* (${broadcast.employee_code})`,
+    `- المسمى الوظيفي: ${broadcast.job_title}`,
+    `- الإدارة والفرع: ${broadcast.department} — ${broadcast.branch}`,
+    `- تاريخ الانضمام: ${broadcast.hire_date}`,
     ``,
-    `🖥️ رابط شاشة العرض والترحيب المتصلة بالإنترنت:`,
+    `رابط شاشة العرض والترحيب المتصلة بالإنترنت:`,
     `${webScreenUrl}`,
     ``,
     `نرحب به جميعاً ونتمنى له كل التوفيق والنجاح!`,

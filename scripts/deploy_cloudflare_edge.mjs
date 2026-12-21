@@ -302,6 +302,22 @@ async function deployMainEdgeWorker(assetsJwt) {
     workerSource = workerSource.replace('/*__KAS_VOICE_AGENT_GATEWAY__*/', `${voiceGatewaySrc}\n`);
     console.log('  📞 Recruitment AI Voice (Unifonic) & WhatsApp Gateway inlined (/api/voice-agent/*)');
   }
+
+  // Inline the Free Browser-to-Mobile WebRTC Softphone Gateway
+  const webrtcGatewayPath = path.join(ROOT, 'scripts', 'lib', 'webrtcSoftphoneGateway.mjs');
+  if (workerSource.includes('/*__KAS_WEBRTC_SOFTPHONE_GATEWAY__*/') && fs.existsSync(webrtcGatewayPath)) {
+    const webrtcGatewaySrc = fs.readFileSync(webrtcGatewayPath, 'utf8').replace(/^export\s+/gm, '');
+    workerSource = workerSource.replace('/*__KAS_WEBRTC_SOFTPHONE_GATEWAY__*/', `${webrtcGatewaySrc}\n`);
+    console.log('  [OK] Free WebRTC Softphone Gateway inlined (/api/webrtc-phone/*)');
+  }
+
+  // Inline the Rooted Android GSM AI Gateway
+  const gsmGatewayPath = path.join(ROOT, 'scripts', 'lib', 'gsmAndroidGateway.mjs');
+  if (workerSource.includes('/*__KAS_GSM_ANDROID_GATEWAY__*/') && fs.existsSync(gsmGatewayPath)) {
+    const gsmGatewaySrc = fs.readFileSync(gsmGatewayPath, 'utf8').replace(/^export\s+/gm, '');
+    workerSource = workerSource.replace('/*__KAS_GSM_ANDROID_GATEWAY__*/', `${gsmGatewaySrc}\n`);
+    console.log('  [OK] Rooted Android GSM AI Gateway inlined (/api/gsm-gateway/*)');
+  }
   const metadata = {
     main_module: 'edge-worker.mjs',
     compatibility_date: '2026-11-01',
@@ -310,7 +326,7 @@ async function deployMainEdgeWorker(assetsJwt) {
       config: {
         html_handling: 'auto-trailing-slash',
         not_found_handling: 'single-page-application',
-        run_worker_first: ['/*', '!/assets/*', '!/audio/*', '!/logos/*'],
+        run_worker_first: ['/*', '!/assets/*', '!/audio/*', '!/logos/*', '!/downloads/*'],
       },
     },
     bindings: [
@@ -396,10 +412,10 @@ async function syncEncryptedSecrets() {
     UNIFONIC_CALLER_ID_TOP: pick('UNIFONIC_CALLER_ID_TOP'),
     UNIFONIC_CALLER_ID_YAQ: pick('UNIFONIC_CALLER_ID_YAQ'),
     UNIFONIC_CALLER_ID_DAR: pick('UNIFONIC_CALLER_ID_DAR'),
-    UNIFONIC_TRANSFER_SAF: pick('UNIFONIC_TRANSFER_SAF'),
-    UNIFONIC_TRANSFER_TOP: pick('UNIFONIC_TRANSFER_TOP'),
-    UNIFONIC_TRANSFER_YAQ: pick('UNIFONIC_TRANSFER_YAQ'),
-    UNIFONIC_TRANSFER_DAR: pick('UNIFONIC_TRANSFER_DAR'),
+    UNIFONIC_TRANSFER_SAF: pick('UNIFONIC_TRANSFER_SAF') || '+966543389314',
+    UNIFONIC_TRANSFER_TOP: pick('UNIFONIC_TRANSFER_TOP') || '+966543389314',
+    UNIFONIC_TRANSFER_YAQ: pick('UNIFONIC_TRANSFER_YAQ') || '+966543389314',
+    UNIFONIC_TRANSFER_DAR: pick('UNIFONIC_TRANSFER_DAR') || '+966543389314',
     WHATSAPP_CLOUD_ACCESS_TOKEN: pick('WHATSAPP_CLOUD_ACCESS_TOKEN'),
     WHATSAPP_PHONE_NUMBER_ID: pick('WHATSAPP_PHONE_NUMBER_ID'),
     WHATSAPP_WEBHOOK_VERIFY_TOKEN: pick('WHATSAPP_WEBHOOK_VERIFY_TOKEN'),

@@ -119,6 +119,7 @@ export interface NewEmployeeWelcomeAndSignageHubProps {
   initialEmployeeId?: string;
   initialSubTab?: HubSectionTab;
   onSyncedToPayroll?: () => void;
+  onOpenAddNewEmployee?: () => void;
 }
 
 export type HubSectionTab = 'WELCOME_CONSEQUENCES' | 'SIGNAGE_SCREENS' | 'CUTOFF_RETRO_TICKETS';
@@ -131,6 +132,7 @@ export const NewEmployeeWelcomeAndSignageHub: React.FC<NewEmployeeWelcomeAndSign
   initialEmployeeId,
   initialSubTab,
   onSyncedToPayroll,
+  onOpenAddNewEmployee,
 }) => {
   const { addNotification } = useAppStore();
   const [activeSubTab, setActiveSubTab] = useState<HubSectionTab>(
@@ -154,7 +156,7 @@ export const NewEmployeeWelcomeAndSignageHub: React.FC<NewEmployeeWelcomeAndSign
   const [selectedEmpId, setSelectedEmpId] = useState<string>(
     initialEmployeeId || employees[0]?.id || ''
   );
-  const [buddyName, setBuddyName] = useState<string>('ريم احمد بن حسين (مرشد الاندماج الوظيفي - HR)');
+  const [buddyName, setBuddyName] = useState<string>('إدارة الموارد البشرية (مرشد الاندماج الوظيفي - HR)');
   const [starterDevice, setStarterDevice] = useState<string>(
     'حاسب محمول للأعمال Lenovo ThinkPad X1 + شريحة اتصال رسمية'
   );
@@ -839,6 +841,16 @@ export const NewEmployeeWelcomeAndSignageHub: React.FC<NewEmployeeWelcomeAndSign
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
+          {onOpenAddNewEmployee && (
+            <button
+              type="button"
+              onClick={onOpenAddNewEmployee}
+              className="px-4 py-2 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>+ إدراج موظف جديد</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveSubTab('WELCOME_CONSEQUENCES')}
@@ -911,7 +923,18 @@ export const NewEmployeeWelcomeAndSignageHub: React.FC<NewEmployeeWelcomeAndSign
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold mb-1">الموظف المنضم حديثاً *</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold">الموظف المنضم حديثاً *</label>
+                    {onOpenAddNewEmployee && (
+                      <button
+                        type="button"
+                        onClick={onOpenAddNewEmployee}
+                        className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-[#141414] text-white cursor-pointer"
+                      >
+                        + تسجيل موظف جديد
+                      </button>
+                    )}
+                  </div>
                   <select
                     aria-label="الموظف المنضم حديثاً"
                     value={selectedEmpId}

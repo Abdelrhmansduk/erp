@@ -242,4 +242,35 @@ describe('Phase 2 Recruitment Voice Gateway — Unifonic SIP & WhatsApp Cloud AP
     expect(res.jsonBody.fallbackMode).toBe('wa_web');
     expect(res.jsonBody.code).toBe('WHATSAPP_NOT_CONFIGURED');
   });
+
+  it('executes E2E inbound reception and outbound dial diagnostic for 0543389314 on POST /api/voice-agent/test-call-flow', async () => {
+    const res = await handleRecruitmentVoiceGateway({
+      method: 'POST',
+      pathname: '/api/voice-agent/test-call-flow',
+      body: {
+        companyId: 'SAF',
+        phone: '0543389314',
+        persistAudit: false,
+      },
+      salesTransferNumbers: {
+        SAF: '+966543389314',
+        TOP: '+966543389314',
+        YAQ: '+966543389314',
+        DAR: '+966543389314',
+      },
+      nowMs: MONDAY_11AM_RIYADH,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.jsonBody.ok).toBe(true);
+    expect(res.jsonBody.companyId).toBe('SAF');
+    expect(res.jsonBody.phoneMasked).toBe('+9665•••••314');
+    expect(res.jsonBody.inboundTest.ok).toBe(true);
+    expect(res.jsonBody.inboundTest.warmTransferConfigured).toBe(true);
+    expect(res.jsonBody.inboundTest.warmTransferMasked).toBe('+9665•••••314');
+    expect(res.jsonBody.outboundTest.cstAllowed).toBe(true);
+    expect(res.jsonBody.outboundTest.pstnStatusCode).toBe('UNIFONIC_NOT_CONFIGURED');
+    expect(JSON.stringify(res.jsonBody)).not.toContain('0543389314');
+    expect(JSON.stringify(res.jsonBody)).not.toContain('966543389314');
+  });
 });

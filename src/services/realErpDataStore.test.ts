@@ -369,4 +369,72 @@ describe('realErpDataStore (Offline & LocalStorage Persistence)', () => {
       expect(canAccessCloudTable('hr_career_applications', 'select')).toBe(true);
     }
   });
+
+  it('normalizes system_users full_name/email and prevents duplicate email/username 409 conflicts', async () => {
+    const clean = prepareSupabasePayload('system_users', {
+      id: 'IAM-EMP-100',
+      company_id: 'SAF',
+      name: 'سارة محمد بركات',
+      username: ' s.barakat.yaqoot ',
+      email: ' S.Barakat.Yaqoot@kas.sa ',
+      role: 'مبيعات استقدام',
+      branch: 'الرياض',
+      status: 'نشط',
+    });
+    expect(clean.full_name).toBe('سارة محمد بركات');
+    expect(clean.email).toBe('s.barakat.yaqoot@kas.sa');
+    expect(clean.username).toBe('s.barakat.yaqoot');
+    expect('name' in clean).toBe(false);
+
+    // Adding a second system_users record with a different id (e.g. IAM-...) for the same email reuses canonical id
+    await realErpDataStore.addRecord('system_users', {
+      id: 'KAS-EMP-018',
+      company_id: 'YAQ',
+      name: 'سارة بركات',
+      username: 's.barakat.yaqoot',
+      email: 's.barakat.yaqoot@kas.sa',
+      role: 'مبيعات استقدام',
+      branch: 'الرياض',
+      status: 'نشط',
+    });
+    const afterSecondAdd = await realErpDataStore.addRecord('system_users', {
+      id: 'IAM-EMP-018-99999',
+      company_id: 'YAQ',
+      name: 'سارة محمد مضوي بركات',
+      username: 's.barakat.yaqoot',
+      email: 'S.BARAKAT.YAQOOT@KAS.SA',
+      role: 'مبيعات استقدام — ياقوت نجد',
+      branch: 'الرياض',
+      status: 'نشط',
+    });
+
+    const matchingEmailRows = afterSecondAdd.filter(
+      (u: any) => String(u.email).toLowerCase() === 's.barakat.yaqoot@kas.sa'
+    );
+    expect(matchingEmailRows).toHaveLength(1);
+    expect(matchingEmailRows[0].id).toBe('KAS-EMP-018');
+
+    // mergeRemoteWithPendingLocal recognizes remote row with UUID id as matching local row with same email
+    localStorage.setItem(
+      'ALSULAIM_ERP_PENDING_V1_system_users',
+      JSON.stringify(['KAS-EMP-018'])
+    );
+    const mergedWithRemoteUuid = mergeRemoteWithPendingLocal<any>(
+      'system_users',
+      [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          company_id: 'YAQ',
+          full_name: 'سارة محمد مضوي بركات',
+          username: 's.barakat.yaqoot',
+          email: 's.barakat.yaqoot@kas.sa',
+          role: 'مبيعات استقدام — ياقوت نجد',
+          status: 'نشط',
+        },
+      ],
+      'YAQ'
+    );
+    expect(mergedWithRemoteUuid).toHaveLength(1);
+    expect(mergedWithRemoteUuid[0].id).toBe('22222222-2222-4222-8222-222222222222');
+  });
 });

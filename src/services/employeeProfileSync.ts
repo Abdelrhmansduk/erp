@@ -7,6 +7,11 @@
 
 import { realErpDataStore } from './realErpDataStore';
 import { erpIndexedStorage } from './storage/erpIndexedStorage';
+import {
+  supabase,
+  isDummySupabase,
+  hasActiveSupabaseAuthSession,
+} from './supabaseClient';
 import { cryptoRandomInt, encryptStoragePayload, decryptStoragePayload } from '../utils/securitySanitizers';
 import {
   CanonicalEntityCode,
@@ -98,7 +103,9 @@ export async function saveUnifiedEmployeeProfile(
       ? basic + housing + transport + otherAllowances
       : Number(input.salary ?? base.salary ?? basic + housing + transport + otherAllowances);
 
-  const nowIso = new Date().toISOString().slice(0, 10);
+  const nowFullIso = new Date().toISOString();
+  const nowIso = nowFullIso.slice(0, 10);
+  const isEditing = Boolean(existingRecord && existingRecord.id);
   const empId = String(input.id || base.id || `emp-${Date.now()}`);
   const empCode = String(
     input.employee_code ||
@@ -200,9 +207,11 @@ export async function saveUnifiedEmployeeProfile(
     bank_name: String(input.bank_name ?? base.bank_name ?? 'مصرف الراجحي'),
     iban: String(input.iban ?? base.iban ?? ''),
     leave_balance: Number(input.leave_balance ?? base.leave_balance ?? 21),
-    status: String(input.status ?? base.status ?? 'على رأس العمل'),
+    status: String(input.status ?? base.status ?? 'نشط'),
     system_role: String(input.system_role ?? base.system_role ?? '').trim() || undefined,
     notes: String(input.notes ?? base.notes ?? ''),
+    created_at: String(input.created_at ?? base.created_at ?? nowFullIso),
+    updated_at: nowFullIso,
     custom_fields: Array.isArray(input.custom_fields)
       ? input.custom_fields
           .map((f: any, idx: number) => ({
@@ -232,69 +241,203 @@ export async function saveUnifiedEmployeeProfile(
     });
   }
 
-  // Sync hr_employees
-  const hrRows = await realErpDataStore.getRecords<any>('hr_employees', []);
-  const existingHr = hrRows.find(
-    (r) => String(r.id) === empId || (r.employee_code && r.employee_code === empCode)
-  );
+  // Sync hr_employees across all companies so IDs/codes never collide across subsidiaries
+  const hrRows = await realErpDataStore.getRecords<any>('hr_employees', [], 'all');
+  const existingHr = isEditing
+    ? hrRows.find(
+        (r) => String(r.id) === empId || (r.employee_code && r.employee_code === empCode)
+      )
+    : hrRows.find((r) => String(r.id) === empId);
+
   if (existingHr) {
     await realErpDataStore.updateRecord<any>('hr_employees', existingHr.id, merged);
   } else {
     await realErpDataStore.addRecord<any>('hr_employees', merged);
   }
 
-  // Sync employees
-  const coreRows = await realErpDataStore.getRecords<any>('employees', []);
-  const existingCore = coreRows.find(
-    (r) =>
-      String(r.id) === empId ||
-      (r.employee_code && r.employee_code === empCode) ||
-      (r.name && r.name === base.name)
-  );
-  if (existingCore) {
-    await realErpDataStore.updateRecord<any>('employees', existingCore.id, {
-      ...existingCore,
-      ...merged,
-      id: existingCore.id,
+  return merged;
+}
+
+const PROTECTED_ROOT_ADMIN_EMAILS = new Set([
+  'khalid@kas.sa',
+  'a.salif.dev@kas.sa',
+]);
+
+export function checkEmployeeDeleteSafety(
+  employee: Record<string, any>,
+  currentUserEmail?: string | null
+): { allowed: boolean; blockReasonAr?: string } {
+  const empEmail = String(employee?.email || '').trim().toLowerCase();
+  const actorEmail = String(currentUserEmail || '').trim().toLowerCase();
+  if (empEmail && PROTECTED_ROOT_ADMIN_EMAILS.has(empEmail)) {
+    return {
+      allowed: false,
+      blockReasonAr: `لا يمكن حذف الحساب السيادي الأساسي (${empEmail}) لحماية استمرارية الإدارة العليا للنظام.`,
+    };
+  }
+  if (empEmail && actorEmail && empEmail === actorEmail) {
+    return {
+      allowed: false,
+      blockReasonAr: `لا يمكنك حذف ملفك الوظيفي النشط حالياً (${empEmail}) أثناء تسجيل دخولك به.`,
+    };
+  }
+  return { allowed: true };
+}
+
+async function syncDeletedEmployeeAccessState(
+  employee: Record<string, any>,
+  isActive: boolean
+): Promise<void> {
+  const empId = String(employee?.id || '').trim();
+  const empEmail = String(employee?.email || '').trim().toLowerCase();
+
+  // 1. Update system_users status cleanly if present
+  try {
+    const sysUsers = await realErpDataStore.getRecords<any>('system_users', [], 'all');
+    const matchedSysUsers = (Array.isArray(sysUsers) ? sysUsers : []).filter((u) => {
+      const uid = String(u?.id || '').trim();
+      const uEmail = String(u?.email || '').trim().toLowerCase();
+      return (
+        (empId && (uid === empId || uid === `IAM-${empId}`)) ||
+        (empEmail && uEmail === empEmail)
+      );
     });
-  } else {
-    await realErpDataStore.addRecord<any>('employees', merged);
+    for (const sysUser of matchedSysUsers) {
+      await realErpDataStore.updateRecord('system_users', sysUser.id, {
+        ...sysUser,
+        status: isActive ? 'نشط' : 'موقوف مؤقتاً (سلة المحذوفات)',
+      });
+    }
+  } catch {
+    // non-blocking
   }
 
-  return merged;
+  // 2. Toggle kas_allowed_emails.is_active on cloud if provisioned and not a protected root admin
+  if (
+    empEmail &&
+    !PROTECTED_ROOT_ADMIN_EMAILS.has(empEmail) &&
+    !isDummySupabase &&
+    import.meta.env.MODE !== 'test' &&
+    hasActiveSupabaseAuthSession()
+  ) {
+    try {
+      await supabase
+        .from('kas_allowed_emails')
+        .update({ is_active: isActive, updated_at: new Date().toISOString() })
+        .ilike('email', empEmail);
+    } catch {
+      // non-blocking
+    }
+  }
 }
 
 export async function softDeleteUnifiedEmployeeProfile(
   employee: Record<string, any>,
-  reason?: string
+  reason?: string,
+  deletedBy?: string
 ): Promise<RecycleBinEntry> {
+  const empId = String(employee.id || '').trim();
+  const empCode = String(employee.employee_code || '').trim();
+  const empEmail = String(employee.email || '').trim().toLowerCase();
+
   const entry = archiveRecordBeforeSoftDelete({
     tableName: 'hr_employees',
-    record: employee,
-    recordTitle: employee.name || employee.employee_code || String(employee.id),
+    record: { ...employee },
+    recordTitle: employee.name || employee.employee_code || empId,
     reason: reason || 'نقل ملف الموظف إلى سلة المحذوفات المؤقتة',
+    deletedBy: deletedBy || 'إدارة الموارد البشرية',
     companyId: employee.company_id,
   });
 
-  await realErpDataStore.deleteRecord('hr_employees', String(employee.id));
+  const idsToDelete = new Set<string>();
+  if (empId) idsToDelete.add(empId);
 
-  const coreRows = await realErpDataStore.getRecords<any>('employees', []);
-  const matchCore = coreRows.find(
-    (r) =>
-      String(r.id) === String(employee.id) ||
-      (employee.employee_code && r.employee_code === employee.employee_code) ||
-      (employee.name && r.name === employee.name)
-  );
-  if (matchCore) {
-    await realErpDataStore.deleteRecord('employees', String(matchCore.id));
+  const [allHrRows, allCoreRows] = await Promise.all([
+    realErpDataStore.getRecords<any>('hr_employees', [], 'all'),
+    realErpDataStore.getRecords<any>('employees', [], 'all'),
+  ]);
+
+  const matchesTargetEmployee = (r: any): boolean => {
+    if (!r) return false;
+    const rid = String(r.id || '').trim();
+    const rCode = String(r.employee_code || '').trim();
+    const rEmail = String(r.email || '').trim().toLowerCase();
+    if (empId && rid === empId) return true;
+    if (empCode && rCode && rCode === empCode) return true;
+    if (empEmail && rEmail && rEmail === empEmail) return true;
+    return false;
+  };
+
+  for (const r of [...(Array.isArray(allHrRows) ? allHrRows : []), ...(Array.isArray(allCoreRows) ? allCoreRows : [])]) {
+    if (matchesTargetEmployee(r) && r.id !== undefined && r.id !== null) {
+      idsToDelete.add(String(r.id));
+    }
+  }
+
+  for (const targetId of idsToDelete) {
+    await realErpDataStore.deleteRecord('hr_employees', targetId);
+    await realErpDataStore.deleteRecord('employees', targetId);
+  }
+
+  await syncDeletedEmployeeAccessState(employee, false);
+
+  try {
+    await realErpDataStore.addRecord('activity_log', {
+      id: `LOG-DEL-EMP-${Date.now()}-${cryptoRandomInt(100, 999)}`,
+      company_id: normalizeEmployeeEntityCode(employee),
+      user_name: deletedBy || 'إدارة الموارد البشرية',
+      role: 'HR Admin',
+      action_type: 'حذف مؤقت',
+      module: 'الموارد البشرية',
+      details: `نقل ملف الموظف (${employee.name || empCode || empId}) إلى سلة المحذوفات المؤقتة (30 يوماً) — السبب: ${
+        reason || 'حذف إداري قابل للاسترجاع'
+      }`,
+      severity: 'تنبيه',
+      created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    });
+  } catch {
+    // non-blocking audit log
   }
 
   return entry;
 }
 
-export async function restoreUnifiedEmployeeFromBin(entry: RecycleBinEntry): Promise<void> {
-  if (!entry?.payload) return;
-  await saveUnifiedEmployeeProfile(entry.payload, null, 'استعادة من سلة المحذوفات');
+export async function restoreUnifiedEmployeeFromBin(
+  entry: RecycleBinEntry
+): Promise<Record<string, any> | null> {
+  if (!entry?.payload) return null;
+  const restoredPayload = {
+    ...entry.payload,
+    id: String(entry.payload.id || entry.originalId || `EMP-REST-${Date.now()}`),
+    status:
+      entry.payload.status && entry.payload.status !== 'محذوف'
+        ? entry.payload.status
+        : 'نشط',
+  };
+  const saved = await saveUnifiedEmployeeProfile(
+    restoredPayload,
+    restoredPayload,
+    'استعادة من سلة المحذوفات'
+  );
+  await syncDeletedEmployeeAccessState(saved, true);
+
+  try {
+    await realErpDataStore.addRecord('activity_log', {
+      id: `LOG-RST-EMP-${Date.now()}-${cryptoRandomInt(100, 999)}`,
+      company_id: normalizeEmployeeEntityCode(saved),
+      user_name: 'إدارة الموارد البشرية',
+      role: 'HR Admin',
+      action_type: 'استرجاع',
+      module: 'الموارد البشرية',
+      details: `استرجاع ملف الموظف (${saved.name || saved.employee_code || saved.id}) من سلة المحذوفات وإعادة تفعيل سجله الوظيفي`,
+      severity: 'عادي',
+      created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    });
+  } catch {
+    // non-blocking audit log
+  }
+
+  return saved;
 }
 
 export async function getPersistentEmployeeDocuments(

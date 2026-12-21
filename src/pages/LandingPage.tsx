@@ -164,7 +164,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
       const landingTitle = routeInfo.departmentDef.defaultTabTitle;
 
       if (routeInfo.companyId === 'all') {
-        setActiveCompanyId('SAF');
+        setActiveCompanyId('all');
         useAppStore.getState().setActiveCompanyId('all' as any);
       } else {
         const compUpper = routeInfo.companyId.toUpperCase() as CompanyId;
@@ -202,7 +202,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
       const landingTitle = routeInfo.departmentDef.defaultTabTitle;
 
       if (routeInfo.companyId === 'all') {
-        setActiveCompanyId('SAF');
+        setActiveCompanyId('all');
         useAppStore.getState().setActiveCompanyId('all' as any);
       } else {
         const compUpper = routeInfo.companyId.toUpperCase() as CompanyId;
@@ -297,15 +297,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
       if (result.error) {
         setErrorMsg(result.error);
       } else {
-        const routeInfo = resolveDepartmentAndCompany(loginEmail);
-        const landingTab = routeInfo.departmentDef.defaultTab;
-        const landingTitle = routeInfo.departmentDef.defaultTabTitle;
+        const resolvedCorporateEmail = result.user?.email || loginEmail;
+        const routeInfo = resolveDepartmentAndCompany(resolvedCorporateEmail);
+        const landingTab = result.user?.default_tab || routeInfo.departmentDef.defaultTab;
+        const landingTitle = result.user?.default_tab_title || routeInfo.departmentDef.defaultTabTitle;
+        const effectiveComp = result.user?.company_id || routeInfo.companyId;
 
-        if (routeInfo.companyId === 'all') {
-          setActiveCompanyId('SAF');
+        if (effectiveComp === 'all') {
+          setActiveCompanyId('all');
           useAppStore.getState().setActiveCompanyId('all' as any);
         } else {
-          const compUpper = routeInfo.companyId.toUpperCase() as CompanyId;
+          const compUpper = effectiveComp.toUpperCase() as CompanyId;
           setActiveCompanyId(compUpper);
           useAppStore.getState().setActiveCompanyId(compUpper as any);
         }
@@ -395,7 +397,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
         routeInfo.departmentDef.defaultTabTitle;
 
       if (routeInfo.companyId === 'all') {
-        setActiveCompanyId('SAF');
+        setActiveCompanyId('all');
         useAppStore.getState().setActiveCompanyId('all' as any);
       } else {
         const compUpper = routeInfo.companyId.toUpperCase() as CompanyId;
@@ -919,7 +921,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
                       <button
                         type="button"
                         onClick={() => {
-                          setFlowState('login');
+                          if (!identifier.trim()) {
+                            setFlowState('login');
+                            return;
+                          }
+                          setErrorMsg(null);
+                          setSuccessMsg(null);
+                          setLoading(true);
+                          void authService.requestPasswordReset(identifier.trim()).then(({ error }) => {
+                            setLoading(false);
+                            if (error) {
+                              setErrorMsg(error);
+                            } else {
+                              setSuccessMsg(
+                                'تم إرسال رابط استعادة كلمة المرور الرسمي (https://kas-erp.com) إلى بريدك الإلكتروني.'
+                              );
+                            }
+                          });
                         }}
                         className="text-[11px] font-bold text-[#707070] hover:text-[#141414] transition-colors cursor-pointer"
                       >
@@ -938,8 +956,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onSelectCompany }) => 
                       <Lock className="w-4 h-4 text-[#707070] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <button
                         type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#707070] hover:text-[#141414] cursor-pointer"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-pressed={showPassword}
+                        aria-label="إظهار أو إخفاء كلمة المرور"
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full flex items-center justify-center text-[#707070] hover:text-[#141414] cursor-pointer"
                       >
                         {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>

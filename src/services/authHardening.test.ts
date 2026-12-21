@@ -110,12 +110,12 @@ describe('authService — session hardening & hybrid email auth characterization
     expect(emptyRes.data).toBeNull();
     expect(emptyRes.error).not.toBeNull();
 
-    const noPassRes = await authService.signInWithEmail('hr@kas.sa', 'ريم احمد بن حسين');
+    const noPassRes = await authService.signInWithEmail('hr@kas.sa', 'إدارة الموارد البشرية');
     expect(noPassRes.data).toBeNull();
     expect(noPassRes.error).not.toBeNull();
 
     const hrPass = provisionVerifiedStrongPassword('hr@kas.sa');
-    const validRes = await authService.signInWithEmail('hr@kas.sa', 'ريم احمد بن حسين', undefined, hrPass);
+    const validRes = await authService.signInWithEmail('hr@kas.sa', 'إدارة الموارد البشرية', undefined, hrPass);
     expect(validRes.error).toBeNull();
     expect(validRes.data?.email).toBe('hr@kas.sa');
   });
@@ -329,7 +329,8 @@ describe('authService — session hardening & hybrid email auth characterization
 
     const hrHead = await authService.signIn('HR@kas.sa', provisionVerifiedStrongPassword('hr@kas.sa'));
     expect(hrHead.error).toBeNull();
-    expect(hrHead.data?.full_name).toContain('ريم احمد بن حسين');
+    expect(hrHead.data?.full_name).toContain('إدارة الموارد البشرية');
+    expect(hrHead.data?.full_name).not.toContain('ريم');
     expect(hrHead.data?.department_id).toBe('hr');
     expect(hrHead.data?.default_tab).toBe('employees');
     expect(authService.isTabAuthorizedForUser(hrHead.data, 'employees')).toBe(true);

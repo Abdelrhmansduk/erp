@@ -15,6 +15,7 @@ import {
   ArrowRight,
   Ban,
   BellRing,
+  Building2,
   CalendarClock,
   Camera,
   Check,
@@ -24,6 +25,7 @@ import {
   Clock,
   CloudUpload,
   Coffee,
+  Copy,
   CopyPlus,
   Croissant,
   CupSoda,
@@ -38,6 +40,7 @@ import {
   Languages,
   Layers,
   Leaf,
+  Link2,
   Lock,
   LockOpen,
   MapPin,
@@ -93,6 +96,7 @@ export {
   ArrowRight,
   Ban,
   BellRing,
+  Building2,
   CalendarClock,
   Camera,
   Check,
@@ -102,6 +106,7 @@ export {
   Clock,
   CloudUpload,
   Coffee,
+  Copy,
   CopyPlus,
   Croissant,
   CupSoda,
@@ -116,6 +121,7 @@ export {
   Languages,
   Layers,
   Leaf,
+  Link2,
   Lock,
   LockOpen,
   MapPin,
@@ -382,6 +388,115 @@ export const HOSP_COMPANY_BRANDING: Record<
     logoUrl: '/hospitality/logos/dar.png',
   },
 };
+
+const DYNAMIC_HOSP_BRANDING: Record<
+  string,
+  {
+    nameAr: string;
+    nameEn: string;
+    shortAr: string;
+    logoUrl: string;
+  }
+> = {};
+
+function deriveShortArabicCompanyName(fullAr: string, fallback: string): string {
+  const cleaned = fullAr
+    .replace(/^(شركة|مؤسسة|مجموعة|فرع)\s+/u, '')
+    .trim();
+  return cleaned || fullAr.trim() || fallback;
+}
+
+/**
+ * Registers custom or database-renamed hospitality companies at runtime so ERP tabs,
+ * Live Operations, Visitor iPads, Unified Main Kitchen KDS, and Delivery tablets
+ * automatically display the exact Arabic/English name and logo of any newly added company.
+ */
+export function registerDynamicHospCompanies(
+  input:
+    | Array<{
+        company_id: string;
+        company_name_ar?: string | null;
+        company_name_en?: string | null;
+        logo_url?: string | null;
+      }>
+    | Record<
+        string,
+        {
+          name_ar?: string | null;
+          name_en?: string | null;
+          logo_url?: string | null;
+        }
+      >
+    | null
+    | undefined
+): void {
+  if (!input) return;
+  const entries: Array<{
+    code: string;
+    nameAr?: string | null;
+    nameEn?: string | null;
+    logoUrl?: string | null;
+  }> = Array.isArray(input)
+    ? input.map(row => ({
+        code: (row.company_id ?? '').trim().toUpperCase(),
+        nameAr: row.company_name_ar,
+        nameEn: row.company_name_en,
+        logoUrl: row.logo_url,
+      }))
+    : Object.entries(input).map(([key, val]) => ({
+        code: key.trim().toUpperCase(),
+        nameAr: val?.name_ar,
+        nameEn: val?.name_en,
+        logoUrl: val?.logo_url,
+      }));
+
+  for (const item of entries) {
+    if (!item.code) continue;
+    const base = HOSP_COMPANY_BRANDING[item.code];
+    const prev = DYNAMIC_HOSP_BRANDING[item.code];
+    const trimmedAr = item.nameAr?.trim() || '';
+    const trimmedEn = item.nameEn?.trim() || '';
+    const trimmedLogo = item.logoUrl?.trim() || '';
+
+    const nameAr = trimmedAr || prev?.nameAr || base?.nameAr || item.code;
+    const nameEn = trimmedEn || prev?.nameEn || base?.nameEn || item.code;
+    const shortAr =
+      base && (!trimmedAr || trimmedAr === base.nameAr || trimmedAr === base.shortAr)
+        ? base.shortAr
+        : trimmedAr
+          ? deriveShortArabicCompanyName(trimmedAr, item.code)
+          : prev?.shortAr || base?.shortAr || item.code;
+    const logoUrl = trimmedLogo || prev?.logoUrl || base?.logoUrl || '/hospitality/logos/group-logo.png';
+
+    DYNAMIC_HOSP_BRANDING[item.code] = { nameAr, nameEn, shortAr, logoUrl };
+  }
+}
+
+export function getHospCompanyBranding(companyId?: string | null): {
+  nameAr: string;
+  nameEn: string;
+  shortAr: string;
+  logoUrl: string;
+} {
+  const code = (companyId ?? '').trim().toUpperCase() || 'HOLDING';
+  return (
+    DYNAMIC_HOSP_BRANDING[code] ??
+    HOSP_COMPANY_BRANDING[code] ?? {
+      nameAr: code,
+      nameEn: code,
+      shortAr: code,
+      logoUrl: '/hospitality/logos/group-logo.png',
+    }
+  );
+}
+
+export function getHospCompanyShortLabel(companyId?: string | null, lang = 'ar'): string | null {
+  if (!companyId) return null;
+  const code = companyId.trim().toUpperCase();
+  const entry = DYNAMIC_HOSP_BRANDING[code] ?? HOSP_COMPANY_BRANDING[code];
+  if (!entry) return code;
+  return lang === 'ar' ? entry.shortAr : entry.nameEn.split(' ').slice(0, 2).join(' ');
+}
 
 /** Built-in 24 studio product visuals selectable in one click inside MenuPanel. */
 export const HOSP_CATALOG_GALLERY: Array<{

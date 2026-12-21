@@ -2004,7 +2004,7 @@ async function executeDispatchReemHrOfficialEmail(
       `• الموضوع: ${composed.subject}\n` +
       `• التوقيع المعتمد: ${REEM_HR_SIGNATORY.nameEn} (${REEM_HR_SIGNATORY.titleEn})\n` +
       `• رقم الإرسالية الموثق: ${resolvedMessageId}`,
-    spokenSummary: `تم إرسال البريد الرسمي ثنائي اللغة من ${composed.fromEmail} إلى ${toAddress} بتوقيع ريم بن حسين بنجاح.`,
+    spokenSummary: `تم إرسال البريد الرسمي ثنائي اللغة من ${composed.fromEmail} إلى ${toAddress} بتوقيع إدارة الموارد البشرية بنجاح.`,
     data: {
       messageId: resolvedMessageId,
       from: composed.fromEmail,

@@ -1992,7 +1992,9 @@ export const AttendancesPage: React.FC = () => {
                             ? 'success'
                             : row.status === 'متأخر'
                             ? 'warning'
-                            : 'danger'
+                            : String(row.status || '').includes('غائب') || String(row.status || '').includes('غياب')
+                            ? 'danger'
+                            : 'info'
                         }
                       />
                     </td>

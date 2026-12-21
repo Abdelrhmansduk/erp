@@ -545,6 +545,18 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
               <span>{candidate.cvFileName ? 'استبدال الـ CV' : 'رفع CV للمرشح'}</span>
             </button>
 
+            {(cvBlobUrl || cvPayload?.dataUrl) && (
+              <a
+                href={cvBlobUrl || cvPayload?.dataUrl || '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-[11px] font-bold no-underline"
+              >
+                <Eye className="w-3 h-3" />
+                <span>فتح في نافذة مستقلة</span>
+              </a>
+            )}
+
             {cvPayload?.dataUrl && (
               <a
                 href={cvPayload.dataUrl}
@@ -587,11 +599,18 @@ export const HrCandidateMagicEyeModal: React.FC<HrCandidateMagicEyeModalProps> =
             </div>
           </div>
         ) : isPdf && (cvBlobUrl || cvPayload?.dataUrl) ? (
-          <iframe
-            title={`CV - ${candidate.candidateName}`}
-            src={cvBlobUrl || cvPayload?.dataUrl}
+          <object
+            data={cvBlobUrl || cvPayload?.dataUrl || undefined}
+            type="application/pdf"
+            aria-label={`CV - ${candidate.candidateName}`}
             className="w-full h-[470px] rounded-[18px] border border-[#e0e0e0] bg-[#ffffff]"
-          />
+          >
+            <iframe
+              title={`CV - ${candidate.candidateName}`}
+              src={cvBlobUrl || cvPayload?.dataUrl}
+              className="w-full h-[470px] rounded-[18px] border border-[#e0e0e0] bg-[#ffffff]"
+            />
+          </object>
         ) : isImage && (cvBlobUrl || cvPayload?.dataUrl) ? (
           <div className="rounded-[18px] border border-[#e0e0e0] bg-[#f3f3f3] p-3 max-h-[470px] overflow-auto flex justify-center">
             <img

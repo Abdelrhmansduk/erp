@@ -13,6 +13,7 @@ import { UniversalDocumentExtractorModal } from '../common/UniversalDocumentExtr
 import { EnterpriseErrorMonitorPanel } from '../monitoring/EnterpriseErrorMonitorPanel';
 import { EmployeePhotoAvatar } from '../auth/EmployeePhotoAvatar';
 import { NotificationDropdown } from '../common/NotificationDropdown';
+import { InterDepartmentHandoffInbox } from '../common/InterDepartmentHandoffInbox';
 import { runStartupGlobalSmartAlertsScan } from '../../services/hrSmartAlertsEngine';
 import { errorMonitorService } from '../../services/errorMonitorService';
 import { SIDEBAR_MENU } from '../../data/sidebarMenu';
@@ -632,6 +633,14 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Fingerprint className="w-4 h-4 text-[#059669] shrink-0" data-colored-icon="true" />
           </button>
+
+          {/* Inter-Department Handoff Inbox Pill (One-Click Receipt Across All 6 Departments) */}
+          {!isKhalidAnalyticsOnly && (
+            <InterDepartmentHandoffInbox
+              variant="header-pill"
+              onNavigate={(href, title) => navigateGuarded(href, title)}
+            />
+          )}
 
           {/* Internal Corporate Mail Quick Button (Hidden in Chairman Khalid's pure analytics workspace) */}
           {!isKhalidAnalyticsOnly && (

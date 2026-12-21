@@ -605,7 +605,14 @@ export const ComplaintsPage: React.FC = () => {
                     <td className="p-3.5">
                       <Badge
                         text={disp.executive_status}
-                        type={disp.executive_status === 'تم التسوية والاعتماد' ? 'success' : 'danger'}
+                        type={
+                          String(disp.executive_status || '').includes('تم')
+                            ? 'success'
+                            : String(disp.executive_status || '').includes('مرفوض') ||
+                              String(disp.executive_status || '').includes('مصعد')
+                            ? 'danger'
+                            : 'warning'
+                        }
                       />
                     </td>
                   </tr>

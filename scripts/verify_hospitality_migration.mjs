@@ -17,6 +17,9 @@ const MIGRATIONS = [
   'supabase/migrations/20261215050000_hospitality_order_source_device_tracking.sql',
   'supabase/migrations/20261215060000_fix_kitchen_order_reception_and_unified_kds.sql',
   'supabase/migrations/20261215080000_hospitality_management_delete_filter_recipes_audit.sql',
+  'supabase/migrations/20261219000000_unified_group_main_kitchen.sql',
+  'supabase/migrations/20261220000000_hospitality_add_company_engine.sql',
+  'supabase/migrations/20261221170000_link_module_visibility_to_hospitality_rls.sql',
 ];
 const db = new PGlite({ extensions: { pgcrypto } });
 
@@ -614,6 +617,188 @@ const delDevRes = await as('service_role', null, async () =>
   (await one(`SELECT public.hosp_admin_delete_devices('SAF', 'force_selected', ARRAY[$1::uuid], $2, 'HOLDING') AS r`,
     [safPairedDev.id, ADMIN.email])).r);
 check('delete_devices force_selected deletes previously paired/revoked test device cleanly', delDevRes.deleted_count === 1);
+
+// --- 19. Unified Group-Wide Main Kitchen & Delivery (Single Kitchen iPad Serves All Companies)
+const darOfficeDev = await as('authenticated', ADMIN, async () =>
+  (await one(`INSERT INTO public.hosp_devices (company_id, name, role, location_id) VALUES ('DAR', 'DAR Office Tab', 'location', $1) RETURNING id`, [darLoc.id])).id);
+const darOfficeTok = await pairTok(darOfficeDev);
+const darCoffee = await one(`SELECT id, name_ar FROM public.hosp_menu_items WHERE company_id = 'DAR' AND is_available = TRUE LIMIT 1`);
+
+// Place an order + a service request from DAR office while the active Main Kitchen (`kitTok`) & Delivery (`delTok`) tablets are paired under YAQ!
+const darCrossOrder = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_create_order($1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid, $2::jsonb, NULL, NULL, 'DAR Guest', 'Omar') AS r`,
+    [darOfficeTok, JSON.stringify([{ menu_item_id: darCoffee.id, qty: 2 }])])).r);
+const darCrossSvc = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_create_service_request($1, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'::uuid, 'water_refill', 'DAR Meeting Room', NULL) AS r`,
+    [darOfficeTok])).r);
+
+const mainKitchenQueueAll = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_station_queue($1, TRUE) AS r`, [kitTok])).r);
+const darCardOnMainKitchen = mainKitchenQueueAll.active_orders.find(o => o.order_id === darCrossOrder.id);
+const darSvcOnMainKitchen = (mainKitchenQueueAll.service_requests || []).find(s => s.order_id === darCrossSvc.id);
+check('Unified Main Kitchen KDS (paired to YAQ) receives orders and service requests from DAR with company_id tag',
+  !!darCardOnMainKitchen &&
+  darCardOnMainKitchen.company_id === 'DAR' &&
+  !!darSvcOnMainKitchen &&
+  darSvcOnMainKitchen.company_id === 'DAR');
+
+// Main Kitchen prepares & marks DAR order ready, completes DAR service call, and Runner (paired to YAQ) delivers DAR tray
+await as('service_role', null, () =>
+  db.query(`SELECT public.hosp_station_set_item_status($1, ARRAY[$2::uuid], 'preparing')`, [kitTok, darCardOnMainKitchen.items[0].id]));
+await as('service_role', null, () =>
+  db.query(`SELECT public.hosp_station_set_item_status($1, ARRAY[$2::uuid], 'ready')`, [kitTok, darCardOnMainKitchen.items[0].id]));
+await as('service_role', null, () =>
+  db.query(`SELECT public.hosp_station_control_order($1, $2::uuid, 'complete_service')`, [kitTok, darCrossSvc.id]));
+
+const unifiedRunnerQ = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_delivery_queue($1) AS r`, [delTok])).r);
+const darTrayOnRunner = unifiedRunnerQ.orders.find(o => o.id === darCrossOrder.id);
+check('Unified Delivery Runner (paired to YAQ) receives ready DAR tray with company_id=DAR',
+  !!darTrayOnRunner && darTrayOnRunner.company_id === 'DAR' && darTrayOnRunner.status === 'ready');
+
+await as('service_role', null, () =>
+  db.query(`SELECT public.hosp_delivery_update($1, ARRAY[$2::uuid], 'delivered')`, [delTok, darCrossOrder.id]));
+const darAuditCount = (await one(`SELECT count(*)::int AS c FROM public.hosp_audit_log WHERE company_id = 'DAR' AND order_id = $1`, [darCrossOrder.id])).c;
+check('Cross-company Main Kitchen & Delivery actions record audit logs under order owner company (DAR)',
+  darAuditCount >= 3);
+
+// Group-wide stock toggle: disabling an item from Main Kitchen disables matching item across YAQ and DAR simultaneously
+await as('service_role', null, () =>
+  db.query(`SELECT public.hosp_station_toggle_item($1, $2::uuid, FALSE)`, [kitTok, darCoffee.id]));
+const unavailableAcrossGroup = (await one(
+  `SELECT count(*)::int AS c FROM public.hosp_menu_items WHERE LOWER(TRIM(name_ar)) = LOWER(TRIM($1)) AND is_available = FALSE`,
+  [darCoffee.name_ar]
+)).c;
+check('Main Kitchen 86 stock toggle synchronizes item availability across all group companies',
+  unavailableAcrossGroup >= 2);
+
+// --- 20. Dynamic Creation & Deletion of a New Hospitality Company (`hosp_admin_create_company` & `hosp_admin_delete_company`)
+let nonAdminCreateBlocked = false;
+try {
+  await as('service_role', null, () =>
+    db.query(`SELECT public.hosp_admin_create_company('SRE', 'شركة السليم العقارية', 'Al-Sulaim Real Estate', NULL, NULL, NULL, 15, ARRAY['sre.mgr@kas.sa'], '5204', '2109', 'CC-SRE', 'YAQ', TRUE, TRUE, 'viewer.saf@kas.sa', 'SAF')`));
+} catch {
+  nonAdminCreateBlocked = true;
+}
+check('Non-group-admin is blocked from creating a new hospitality company', nonAdminCreateBlocked);
+
+const createSreRes = await as('service_role', null, async () =>
+  (await one(
+    `SELECT public.hosp_admin_create_company('SRE', 'شركة السليم العقارية', 'Al-Sulaim Real Estate', NULL, NULL, NULL, 15, ARRAY['sre.mgr@kas.sa'], '5204', '2109', 'CC-SRE', 'YAQ', TRUE, TRUE, $1, 'HOLDING') AS r`,
+    [ADMIN.email]
+  )).r);
+check('Group admin creates new hospitality company SRE with cloned menu & starter locations',
+  createSreRes.ok === true &&
+  createSreRes.company_id === 'SRE' &&
+  createSreRes.company_name_ar === 'شركة السليم العقارية' &&
+  createSreRes.locations_added === 2 &&
+  (createSreRes.clone_summary?.items_added ?? 0) > 0);
+
+// Ensure SRE items are available and verify authenticated SELECT on company_name_ar/company_name_en + order flow -> received by unified Main Kitchen!
+const sreRowAuth = await as('authenticated', ADMIN, () =>
+  one(`SELECT company_id, company_name_ar, company_name_en FROM public.hosp_company_settings WHERE company_id = 'SRE'`));
+check('Authenticated admin reads company_name_ar and company_name_en via column-level GRANT while channel_key stays hidden',
+  sreRowAuth?.company_name_ar === 'شركة السليم العقارية' && sreRowAuth?.company_name_en === 'Al-Sulaim Real Estate');
+
+await as('authenticated', ADMIN, () =>
+  db.query(`UPDATE public.hosp_menu_items SET is_available = TRUE WHERE company_id = 'SRE'`));
+const sreLoc = await one(`SELECT id FROM public.hosp_locations WHERE company_id = 'SRE' LIMIT 1`);
+const sreDevId = await as('authenticated', ADMIN, async () =>
+  (await one(`INSERT INTO public.hosp_devices (company_id, name, role, location_id) VALUES ('SRE', 'SRE Reception iPad', 'location', $1) RETURNING id`, [sreLoc.id])).id);
+const sreTok = await pairTok(sreDevId);
+const sreBoot = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_device_bootstrap($1, '1.0.0') AS r`, [sreTok])).r);
+check('hosp_device_bootstrap exposes custom company_name_ar and group companies map for newly added company SRE',
+  sreBoot.company.company_name_ar === 'شركة السليم العقارية' &&
+  sreBoot.companies?.SRE?.name_ar === 'شركة السليم العقارية');
+
+const sreItem = await one(`SELECT id FROM public.hosp_menu_items WHERE company_id = 'SRE' AND is_available = TRUE LIMIT 1`);
+const sreOrder = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_create_order($1, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'::uuid, $2::jsonb, NULL, NULL, 'SRE Guest', 'Khalid') AS r`,
+    [sreTok, JSON.stringify([{ menu_item_id: sreItem.id, qty: 1 }])])).r);
+const kitAfterSre = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_station_queue($1, TRUE) AS r`, [kitTok])).r);
+check('Unified Main Kitchen KDS immediately receives orders from newly created company SRE',
+  kitAfterSre.active_orders.some(o => o.order_id === sreOrder.id && o.company_id === 'SRE'));
+
+let coreDeleteBlocked = false;
+try {
+  await as('service_role', null, () =>
+    db.query(`SELECT public.hosp_admin_delete_company('SAF', $1, 'HOLDING')`, [ADMIN.email]));
+} catch {
+  coreDeleteBlocked = true;
+}
+check('Core 6 group companies are protected against deletion', coreDeleteBlocked);
+
+await as('service_role', null, () =>
+  db.query(`SELECT public.hosp_admin_create_company('TMPCO', 'شركة تجريبية', 'Temp Co', NULL, NULL, NULL, 5, ARRAY[]::TEXT[], NULL, NULL, NULL, NULL, FALSE, TRUE, $1, 'HOLDING')`, [ADMIN.email]));
+const delTmpRes = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_delete_company('TMPCO', $1, 'HOLDING') AS r`, [ADMIN.email])).r);
+const tmpLeft = (await one(`SELECT count(*)::int AS c FROM public.hosp_company_settings WHERE company_id = 'TMPCO'`)).c;
+check('Unused custom hospitality company can be deleted cleanly by group admin',
+  delTmpRes.ok === true && tmpLeft === 0);
+
+// --- Module Visibility Grant -> Hospitality RLS & Edge Admin integration (Malak TOP regression test)
+const MALAK_TOP = {
+  sub: '00000000-0000-0000-0000-000000000009',
+  email: 'm.alabdullatif.topaz@kas.sa',
+  app_metadata: { company_id: 'TOP', department_id: 'recruitment' },
+};
+
+await as('authenticated', MALAK_TOP, async () => {
+  const beforeManage = await one(`SELECT public.hosp_my_manageable_companies() AS c`);
+  check('Before visibility grant, TOP employee Malak has empty hosp_my_manageable_companies()',
+    Array.isArray(beforeManage.c) && beforeManage.c.length === 0);
+});
+
+await expectError(
+  'Non-admin employee cannot self-grant hospitality in module_visibility_settings',
+  () =>
+    as('authenticated', MALAK_TOP, () =>
+      db.query(
+        `INSERT INTO public.module_visibility_settings (scope, hidden_ids, updated_by) VALUES ('EMP:m.alabdullatif.topaz@kas.sa', ARRAY['+grant:hospitality'], 'm.alabdullatif.topaz@kas.sa')`
+      )
+    ),
+  /row-level security/i
+);
+
+await as('authenticated', ADMIN, () =>
+  db.query(
+    `INSERT INTO public.module_visibility_settings (scope, hidden_ids, updated_by)
+     VALUES ('EMP:m.alabdullatif.topaz@kas.sa', ARRAY['+grant:hospitality'], $1)
+     ON CONFLICT (scope) DO UPDATE SET hidden_ids = EXCLUDED.hidden_ids, updated_by = EXCLUDED.updated_by`,
+    [ADMIN.email]
+  )
+);
+
+await as('authenticated', MALAK_TOP, async () => {
+  const afterManage = await one(`SELECT public.hosp_my_manageable_companies() AS c`);
+  const visibleCos = (await db.query(`SELECT company_id FROM public.hosp_company_settings ORDER BY company_id`)).rows;
+  const insertedLoc = await one(
+    `INSERT INTO public.hosp_locations (company_id, name, kind) VALUES ('TOP', 'مكتب ملاك - توباز', 'office') RETURNING id`
+  );
+  check('After +grant:hospitality in module_visibility_settings, Malak gets [*] manageable companies, views all group companies, and writes hospitality data',
+    Array.isArray(afterManage.c) &&
+    afterManage.c.includes('*') &&
+    visibleCos.length >= 6 &&
+    Boolean(insertedLoc?.id));
+});
+
+const edgeSeedAsMalak = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_seed_default_menu('TOP', $1, 'TOP') AS r`, [MALAK_TOP.email])).r
+);
+check('Edge service_role RPCs (hosp_actor_can_manage) authorize Malak once +grant:hospitality is saved',
+  edgeSeedAsMalak?.ok === true);
+
+await as('authenticated', ADMIN, () =>
+  db.query(`UPDATE public.module_visibility_settings SET hidden_ids = ARRAY[]::TEXT[] WHERE scope = 'EMP:m.alabdullatif.topaz@kas.sa'`)
+);
+
+await as('authenticated', MALAK_TOP, async () => {
+  const revokedManage = await one(`SELECT public.hosp_my_manageable_companies() AS c`);
+  check('Clearing +grant:hospitality revokes hospitality management rights immediately',
+    Array.isArray(revokedManage.c) && revokedManage.c.length === 0);
+});
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

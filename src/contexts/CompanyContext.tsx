@@ -196,14 +196,34 @@ import { authService, getLockedSessionCompany } from '../services/authService';
 
 const CompanyContext = createContext<CompanyContextType | undefined>(undefined);
 
+const hasMultiCompanySessionScope = (
+  user: ReturnType<typeof authService.getCurrentUser>,
+  lockedCompany: string | null
+): boolean => {
+  if (!user) return false;
+  if (authService.isAdmin(user)) return true;
+  const normLocked = lockedCompany ? normalizeCompanyId(lockedCompany) : '';
+  const normUserComp = user.company_id ? normalizeCompanyId(user.company_id) : '';
+  return normLocked === 'all' || normUserComp === 'all';
+};
+
 export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeCompanyId, setActiveCompanyIdState] = useState<CompanyId>(() => {
     // Synchronous init from the locked session so isolated companies (e.g. KAS Trade)
     // never render a single frame with another company's defaults.
     try {
       const currentUser = authService.getCurrentUser();
-      if (currentUser && authService.isAdmin(currentUser)) return 'all';
       const locked = getLockedSessionCompany();
+      if (hasMultiCompanySessionScope(currentUser, locked)) {
+        const saved = decryptStoragePayload(localStorage.getItem('alsulaim_active_company'));
+        if (saved) {
+          const normSaved = normalizeCompanyId(saved);
+          if (normSaved !== 'KAS' || authService.canAccessKasCompanyOrReports(currentUser)) {
+            return normSaved;
+          }
+        }
+        return 'all';
+      }
       if (locked) return normalizeCompanyId(locked as CompanyId);
       if (currentUser?.company_id && currentUser.company_id !== 'all') {
         return normalizeCompanyId(currentUser.company_id as CompanyId);
@@ -219,22 +239,22 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const setActiveCompanyId = (id: CompanyId) => {
     const normalized = normalizeCompanyId(id);
     const currentUser = authService.getCurrentUser();
-    const isGroupAdmin = authService.isAdmin(currentUser);
     const sessionLocked = getLockedSessionCompany();
+    const isMultiCompany = hasMultiCompanySessionScope(currentUser, sessionLocked);
 
     if (normalized === 'KAS' && currentUser && !authService.canAccessKasCompanyOrReports(currentUser)) {
       return;
     }
 
-    // Enforce strict per-company session lock for non-Group-Admin sessions
-    if (sessionLocked && currentUser && !isGroupAdmin) {
+    // Enforce strict per-company session lock for single-subsidiary sessions
+    if (sessionLocked && currentUser && !isMultiCompany) {
       const enforcedCompany = normalizeCompanyId(sessionLocked);
       setActiveCompanyIdState(enforcedCompany);
       localStorage.setItem('alsulaim_active_company', encryptStoragePayload(enforcedCompany));
       return;
     }
 
-    if (normalized === 'all' && currentUser && !isGroupAdmin) {
+    if (normalized === 'all' && currentUser && !isMultiCompany) {
       const assigned = normalizeCompanyId((currentUser.company_id as CompanyId) || 'SAF');
       setActiveCompanyIdState(assigned);
       localStorage.setItem('alsulaim_active_company', encryptStoragePayload(assigned));
@@ -251,11 +271,12 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const currentUser = authService.getCurrentUser();
       const isGroupAdmin = authService.isAdmin(currentUser);
       const sessionLocked = getLockedSessionCompany();
+      const isMultiCompany = hasMultiCompanySessionScope(currentUser, sessionLocked);
       const saved = decryptStoragePayload(
         localStorage.getItem('alsulaim_active_company')
       ) as CompanyId | null;
 
-      if (sessionLocked && !isGroupAdmin) {
+      if (sessionLocked && !isMultiCompany) {
         const lockedCompany = normalizeCompanyId(sessionLocked);
         setActiveCompanyIdState(lockedCompany);
         localStorage.setItem('alsulaim_active_company', encryptStoragePayload(lockedCompany));
@@ -263,7 +284,7 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
 
-      if (currentUser && !isGroupAdmin && currentUser.company_id && currentUser.company_id !== 'all') {
+      if (currentUser && !isMultiCompany && currentUser.company_id && currentUser.company_id !== 'all') {
         const lockedCompany = normalizeCompanyId(currentUser.company_id);
         setActiveCompanyIdState(lockedCompany);
         localStorage.setItem('alsulaim_active_company', encryptStoragePayload(lockedCompany));
@@ -271,16 +292,31 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
 
-      if (currentUser && isGroupAdmin) {
+      if (
+        currentUser &&
+        (isGroupAdmin || currentUser.department_id === 'hr') &&
+        (!currentUser.company_id || currentUser.company_id === 'all')
+      ) {
         setActiveCompanyIdState('all');
         localStorage.setItem('alsulaim_active_company', encryptStoragePayload('all'));
         if (currentUser.branch) setActiveBranch(currentUser.branch);
         return;
       }
 
+      if (currentUser && isMultiCompany) {
+        const target =
+          saved && (normalizeCompanyId(saved) !== 'KAS' || authService.canAccessKasCompanyOrReports(currentUser))
+            ? normalizeCompanyId(saved)
+            : 'all';
+        setActiveCompanyIdState(target);
+        localStorage.setItem('alsulaim_active_company', encryptStoragePayload(target));
+        if (currentUser.branch) setActiveBranch(currentUser.branch);
+        return;
+      }
+
       if (saved) {
         const normSaved = normalizeCompanyId(saved);
-        if (normSaved === 'all' && !isGroupAdmin) {
+        if (normSaved === 'all' && !isMultiCompany) {
           setActiveCompanyIdState('SAF');
         } else {
           setActiveCompanyIdState(normSaved);
@@ -290,7 +326,11 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     syncCompanyFromAuth();
     window.addEventListener('alsulaim-auth-updated', syncCompanyFromAuth);
-    return () => window.removeEventListener('alsulaim-auth-updated', syncCompanyFromAuth);
+    window.addEventListener('alsulaim-visibility-updated', syncCompanyFromAuth);
+    return () => {
+      window.removeEventListener('alsulaim-auth-updated', syncCompanyFromAuth);
+      window.removeEventListener('alsulaim-visibility-updated', syncCompanyFromAuth);
+    };
   }, []);
 
   const normalizedId = normalizeCompanyId(activeCompanyId);
@@ -319,7 +359,11 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : visibleCompanies.find((c) => c.id === normalizedId || c.code === normalizedId) || GROUP_MASTER_ENTITY;
 
   const isGroupAdminView = normalizedId === 'all';
-  const isSessionCompanyLocked = Boolean(getLockedSessionCompany()) && !authService.isAdmin(authService.getCurrentUser());
+  const currentSessionUser = authService.getCurrentUser();
+  const currentLockedCompany = getLockedSessionCompany();
+  const isSessionCompanyLocked =
+    Boolean(currentLockedCompany) &&
+    !hasMultiCompanySessionScope(currentSessionUser, currentLockedCompany);
 
   const getCompanyByCode = (code: string): CompanyEntity | undefined => {
     const norm = normalizeCompanyId(code);

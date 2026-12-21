@@ -23,7 +23,9 @@ import {
 } from '../fieldEncryptionVaultClient';
 import { decryptStoragePayload, encryptStoragePayload } from '../../utils/securitySanitizers';
 import {
+  buildKasEdgeSessionCookie,
   handleEdgeFieldVaultAction,
+  requireAuthorizedKasSession,
   verifyEdgeDpopProof,
   // @ts-expect-error - Pure ESM Cloudflare Worker module has no .mjs ambient module entry in tsconfig
 } from '../../../cloudflare/edge-worker.mjs';
@@ -220,5 +222,50 @@ describe('Next-Gen Cryptography Suite (AES-256-GCM Vault + DPoP ES256 + HKDF Fie
     });
     expect(crossTenantAttempt.ok).toBe(false);
     expect(crossTenantAttempt.error).toContain('cross_tenant_decryption_denied');
+  });
+
+  it('falls back to HMAC-signed kas_edge_session cookie when Authorization Bearer JWT is expired or rotated', async () => {
+    const mockEnv = {
+      ERP_FIELD_MASTER_KEY: 'test-edge-hmac-secret-key-2026-32bytes!',
+      SUPABASE_URL: 'https://mock.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'svc-key',
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ message: 'Invalid JWT' }), { status: 401 })) as typeof fetch;
+
+    try {
+      // 1. Stale Bearer JWT WITHOUT Edge cookie -> strictly 401 invalid_or_expired_jwt
+      const reqNoCookie = new Request('https://kas-erp.com/api/hospitality-admin', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer staleHeader.stalePayload.staleSig' },
+      });
+      const denied = await requireAuthorizedKasSession(reqNoCookie, mockEnv);
+      expect(denied.authorized).toBe(false);
+      expect(denied.status).toBe(401);
+      expect(denied.error).toBe('invalid_or_expired_jwt');
+
+      // 2. Stale Bearer JWT WITH valid HMAC kas_edge_session cookie -> falls through and authorizes cleanly!
+      const setCookieHeader = await buildKasEdgeSessionCookie(
+        mockEnv,
+        'https://kas-erp.com/api/auth/supabase-session',
+        { email: 'a.salif.dev@kas.sa', companyId: 'all' }
+      );
+      const cookiePair = setCookieHeader.split(';')[0];
+      const reqWithCookie = new Request('https://kas-erp.com/api/hospitality-admin', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer staleHeader.stalePayload.staleSig',
+          Cookie: cookiePair,
+        },
+      });
+      const allowed = await requireAuthorizedKasSession(reqWithCookie, mockEnv);
+      expect(allowed.authorized).toBe(true);
+      expect(allowed.method).toBe('edge_session_cookie');
+      expect(allowed.email).toBe('a.salif.dev@kas.sa');
+      expect(allowed.companyId).toBe('all');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

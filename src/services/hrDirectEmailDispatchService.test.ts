@@ -213,15 +213,16 @@ describe('Direct Network HR Email Delivery (Zero .eml Downloads)', () => {
 
       expect(smtp.captured.rawData).not.toContain('X-Unsent: 1');
       expect(smtp.captured.rawData).toContain('Message-ID: <');
-      expect(smtp.captured.rawData).toContain('From: "Reem Bin Hussain - HR" <HR@kas.sa>');
+      expect(smtp.captured.rawData).toContain('From: "Human Resources Department" <HR@kas.sa>');
       expect(smtp.captured.rawData).not.toContain('Cc: Khalid@kas.sa');
       expect(smtp.captured.rawData).toContain(`Content-ID: <${KAS_GROUP_LOGO_CID}>`);
       expect(smtp.captured.rawData).toContain(attachmentB64);
 
       const unfoldedMime = smtp.captured.rawData.replace(/=\r?\n/g, '');
       expect(unfoldedMime).toContain('Times New Roman');
-      expect(unfoldedMime).toContain('Reem Bin Hussain');
-      expect(unfoldedMime).toContain('International HR &amp; Talent Acquisition Consultant');
+      expect(unfoldedMime).toContain('Human Resources Department');
+      expect(unfoldedMime).toContain('Human Resources &amp; Talent Acquisition');
+      expect(unfoldedMime).not.toContain('Reem');
       expect(unfoldedMime).toContain('Email: HR@kas.sa');
       expect(unfoldedMime).toContain('Mobile: +966 553452122');
 
@@ -230,8 +231,9 @@ describe('Direct Network HR Email Delivery (Zero .eml Downloads)', () => {
       );
       expect(textPartMatch).toBeTruthy();
       const decodedPlainText = decodeBase64Utf8(textPartMatch?.[1] || '');
-      expect(decodedPlainText).toContain('Reem Bin Hussain');
-      expect(decodedPlainText).toContain('International HR & Talent Acquisition Consultant');
+      expect(decodedPlainText).toContain('Human Resources Department');
+      expect(decodedPlainText).toContain('Human Resources & Talent Acquisition');
+      expect(decodedPlainText).not.toContain('Reem');
       expect(decodedPlainText).toContain('Email: HR@kas.sa');
       expect(decodedPlainText).toContain('Mobile: +966 553452122');
     } finally {
@@ -288,7 +290,8 @@ describe('Direct Network HR Email Delivery (Zero .eml Downloads)', () => {
     expect(graphBody.saveToSentItems).toBe(true);
     expect(graphBody.message.from.emailAddress.address).toBe('HR@kas.sa');
     expect(graphBody.message.ccRecipients[0].emailAddress.address).toBe('Khalid@kas.sa');
-    expect(graphBody.message.body.content).toContain('Reem Bin Hussain');
+    expect(graphBody.message.body.content).toContain('Human Resources Department');
+    expect(graphBody.message.body.content).not.toContain('Reem');
     expect(graphBody.message.body.content).toContain('Mobile: +966 553452122');
 
     const inlineAtt = graphBody.message.attachments.find((a: any) => a.isInline === true);

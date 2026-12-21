@@ -14,11 +14,13 @@ export interface VoiceGatewayStatusResponse {
     reasonAr: string;
   };
   companyCallerIdsConfigured: Record<'SAF' | 'TOP' | 'YAQ' | 'DAR', boolean>;
+  companyTransferNumbersConfigured?: Record<'SAF' | 'TOP' | 'YAQ' | 'DAR', boolean>;
   endpoints: {
     inboundWebhook: string;
     gatherWebhook: string;
     statusWebhook: string;
     outboundDial: string;
+    testCallFlow?: string;
     whatsappSendCards: string;
     whatsappWebhook: string;
   };
@@ -40,6 +42,39 @@ export interface WhatsAppCloudSendResponse {
   messageId?: string | null;
   recipientMasked?: string;
   code?: string;
+  messageAr?: string;
+}
+
+export interface VoiceCallFlowTestResponse {
+  ok: boolean;
+  companyId?: string;
+  phoneMasked?: string;
+  inboundTest?: {
+    ok: boolean;
+    callSid: string;
+    persona: 'faris' | 'noura';
+    recognizedClientName: string | null;
+    activeContractStage: string | null;
+    greetingAr: string;
+    replyAr: string;
+    matchedCvsCount: number;
+    warmTransferConfigured: boolean;
+    warmTransferMasked: string | null;
+  };
+  outboundTest?: {
+    cstAllowed: boolean;
+    cstReasonAr: string;
+    dncBlocked: boolean;
+    priorOutboundAttempts: number;
+    pstnCarrierConfigured: boolean;
+    pstnDialAttempted: boolean;
+    pstnDialSucceeded: boolean;
+    pstnStatusCode: string;
+    pstnMessageAr: string;
+    callSid: string;
+  };
+  auditLogged?: boolean;
+  error?: string;
   messageAr?: string;
 }
 
@@ -71,6 +106,7 @@ export async function triggerUnifonicOutboundCall(params: {
   try {
     const resp = await fetch('/api/voice-agent/unifonic/outbound-dial', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
@@ -100,6 +136,7 @@ export async function sendWhatsAppCvCardsViaCloudApi(params: {
   try {
     const resp = await fetch('/api/voice-agent/whatsapp/send-cards', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         companyId: params.companyId,
@@ -117,6 +154,35 @@ export async function sendWhatsAppCvCardsViaCloudApi(params: {
       ok: false,
       code: 'NETWORK_UNAVAILABLE',
       messageAr: 'تعذر الاتصال ببوابة WhatsApp Cloud API.',
+    };
+  }
+}
+
+/**
+ * Runs an authenticated end-to-end Inbound Reception + Outbound Dial diagnostic
+ * on `/api/voice-agent/test-call-flow` and logs the audited test calls in Supabase.
+ */
+export async function runLiveVoiceCallFlowTest(params: {
+  companyId: string;
+  phone: string;
+  utterance?: string;
+}): Promise<VoiceCallFlowTestResponse> {
+  try {
+    const resp = await fetch('/api/voice-agent/test-call-flow', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = (await resp.json().catch(() => ({}))) as Partial<VoiceCallFlowTestResponse>;
+    return {
+      ...data,
+      ok: Boolean(resp.ok && data.ok),
+    };
+  } catch {
+    return {
+      ok: false,
+      messageAr: 'تعذر الوصول لبوابة فحص الاتصال السحابية.',
     };
   }
 }

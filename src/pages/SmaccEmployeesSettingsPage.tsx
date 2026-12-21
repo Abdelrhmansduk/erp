@@ -277,10 +277,24 @@ export const SmaccEmployeesSettingsPage: React.FC = () => {
     const transport = Number(newEmp.transportAllowance) || 0;
     const total = basic + housing + transport;
 
+    const targetComp = String(newEmp.company_id || 'SAF').trim().toUpperCase();
+    const existingIds = new Set(
+      employees.flatMap((emp) => [
+        String(emp.id || '').toUpperCase(),
+        String(emp.employee_code || '').toUpperCase(),
+      ])
+    );
+    let nextSeq = Math.max(101, employees.length + 101);
+    let generatedCode = `EMP-${targetComp}-${nextSeq}`;
+    while (existingIds.has(generatedCode.toUpperCase())) {
+      nextSeq += 1;
+      generatedCode = `EMP-${targetComp}-${nextSeq}`;
+    }
+
     const unifiedInput = {
-      id: editingEmp ? editingEmp.id : `EMP-00${employees.length + 1}`,
-      employee_code: editingEmp?.employee_code || editingEmp?.id || `EMP-00${employees.length + 1}`,
-      company_id: newEmp.company_id || 'SAF',
+      id: editingEmp ? editingEmp.id : generatedCode,
+      employee_code: editingEmp?.employee_code || editingEmp?.id || generatedCode,
+      company_id: targetComp,
       name: newEmp.name.trim(),
       national_id: newEmp.nationalId.trim() || '1000000000',
       nationalId: newEmp.nationalId.trim() || '1000000000',
@@ -965,9 +979,18 @@ export const SmaccEmployeesSettingsPage: React.FC = () => {
             <input
               type="text"
               required
-              placeholder="10xxxxxxxx"
+              inputMode="numeric"
+              placeholder="10XXXXXXXX أو رقم مقيم (2 / 3 / 4...)"
               value={newEmp.nationalId}
-              onChange={(e) => setNewEmp({ ...newEmp, nationalId: e.target.value })}
+              onChange={(e) =>
+                setNewEmp({
+                  ...newEmp,
+                  nationalId: e.target.value
+                    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+                    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+                    .replace(/[\s-]/g, ''),
+                })
+              }
               className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none"
             />
           </div>

@@ -16,7 +16,7 @@ import {
   X, Trash2, TrendingUp, Shield, Key, Sparkles, Check, ChevronRight,
   Briefcase, Building2, Star, CheckCircle2, UserCog, Edit3,
   FileSignature, Scale, Printer, Fingerprint, Eye, Download, Lock, Calculator, BellRing,
-  RotateCcw, Settings, Scissors, CalendarCheck, CheckSquare, Square, MailCheck, Mail, Tv,
+  RotateCcw, RotateCw, Settings, Scissors, CalendarCheck, CheckSquare, Square, MailCheck, Mail, Tv,
   Radio, Wifi, WifiOff, RefreshCw, Copy
 } from 'lucide-react';
 import {
@@ -30,11 +30,16 @@ import {
 } from '../components/common/RecordQuickActions';
 import {
   archiveRecordBeforeSoftDelete,
+  listRecycleBinEntries,
+  hydrateRecycleBinFromCloudAsync,
+  popRecycleBinEntryForRestore,
+  reinsertRecycleBinEntry,
   RecycleBinEntry,
   shareHrOfficialEmailEml,
 } from '../services/quickShareService';
 import {
   CustomEmployeeField,
+  checkEmployeeDeleteSafety,
   saveUnifiedEmployeeProfile,
   softDeleteUnifiedEmployeeProfile,
   restoreUnifiedEmployeeFromBin,
@@ -117,7 +122,13 @@ import {
 } from '../services/hrSmartAlertsEngine';
 import { journalEngine } from '../services/accounting/journalEngine';
 import { maskNationalId, maskIban } from '../utils/pdplMasking';
-import { authService } from '../services/authService';
+import {
+  authService,
+  findAllowedKasEmployee,
+  generateOfficialKasCorporateEmail,
+  generateStrongClientPassword,
+  provisionNewlyAddedHrEmployeeAccount,
+} from '../services/authService';
 import { useModuleVisibility } from '../hooks/useModuleVisibility';
 import {
   isDemoOrSimulatedEmployeeRecord,
@@ -135,6 +146,18 @@ import {
 } from '../services/employeeHousingEngine';
 import { UserAddedHrDataModal } from '../components/hr/UserAddedHrDataModal';
 import { HrInterviewScheduleHub } from '../components/hr/HrInterviewScheduleHub';
+import { HrEmployeesCardsAndTableWorkspace } from '../components/hr/HrEmployeesCardsAndTableWorkspace';
+import {
+  listHrUndoActions,
+  listHrRedoActions,
+  recordHrReversibleAction,
+  popHrUndoAction,
+  pushHrUndoActionDirect,
+  pushHrRedoAction,
+  popHrRedoAction,
+  type HrReversibleAction,
+  type HrDeletedEmployeeBundle,
+} from '../services/hrActionUndoService';
 
 export interface EmployeeRecord {
   id: string;
@@ -144,6 +167,7 @@ export interface EmployeeRecord {
   national_id: string;
   phone?: string;
   email?: string;
+  personal_email?: string;
   job_title: string;
   department: string;
   branch: string;
@@ -453,21 +477,118 @@ export const mapGlobalTabToHrTab = (tabKey: string): HRTabType => {
 
 export const resolveInitialTab = mapGlobalTabToHrTab;
 
+function normalizeAsciiDigits(raw: string): string {
+  return String(raw || '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+function classifyNationalOrResidentId(rawId: string): {
+  cleaned: string;
+  badgeAr: string | null;
+  isSaudiNational: boolean;
+} {
+  const cleaned = normalizeAsciiDigits(rawId).replace(/[\s-]/g, '').trim();
+  if (!cleaned) return { cleaned: '', badgeAr: null, isSaudiNational: false };
+  const first = cleaned.charAt(0);
+  if (first === '1' && /^\d+$/.test(cleaned)) {
+    return { cleaned, badgeAr: 'هوية وطنية (1)', isSaudiNational: true };
+  }
+  if (first === '2' && /^\d+$/.test(cleaned)) {
+    return { cleaned, badgeAr: 'هوية مقيم (2)', isSaudiNational: false };
+  }
+  if ((first === '3' || first === '4') && /^\d+$/.test(cleaned)) {
+    return { cleaned, badgeAr: `هوية مقيم / حدود (${first})`, isSaudiNational: false };
+  }
+  if (/^[5-9]\d*$/.test(cleaned)) {
+    return { cleaned, badgeAr: `هوية مقيم / إقامة خاصة (${first})`, isSaudiNational: false };
+  }
+  return { cleaned, badgeAr: 'وثيقة هوية / مقيم', isSaudiNational: false };
+}
+
+function buildSuggestedKasCorporateEmail(
+  nameEnOrAr: string,
+  employeeCode: string,
+  companyCode: string,
+  existingEmails?: Iterable<string>
+): string {
+  return generateOfficialKasCorporateEmail({
+    nameAr: nameEnOrAr,
+    employeeCode,
+    companyCode,
+    existingEmails,
+  });
+}
+
+function sortEmployeesNewestFirst(list: EmployeeRecord[]): EmployeeRecord[] {
+  return [...list].sort((a: any, b: any) => {
+    const aIsCustom = !String(a?.id || '').startsWith('KAS-EMP-');
+    const bIsCustom = !String(b?.id || '').startsWith('KAS-EMP-');
+    const aCreated = a?.created_at ? Date.parse(String(a.created_at)) : 0;
+    const bCreated = b?.created_at ? Date.parse(String(b.created_at)) : 0;
+    const aTs = Number.isFinite(aCreated) ? aCreated : 0;
+    const bTs = Number.isFinite(bCreated) ? bCreated : 0;
+    if (aTs !== bTs) return bTs - aTs;
+    if (aIsCustom !== bIsCustom) return aIsCustom ? -1 : 1;
+    return 0;
+  });
+}
+
+function generateNextUniqueEmployeeCode(
+  companyCode: string,
+  existingList: Array<{ id?: string; employee_code?: string }>
+): string {
+  const cleanComp = String(companyCode || 'SAF').trim().toUpperCase();
+  const usedKeys = new Set<string>();
+  let maxSeqForCompany = 0;
+
+  for (const emp of existingList) {
+    const idStr = String(emp?.id || '').trim().toUpperCase();
+    const codeStr = String(emp?.employee_code || '').trim().toUpperCase();
+    if (idStr) usedKeys.add(idStr);
+    if (codeStr) usedKeys.add(codeStr);
+
+    for (const candidate of [idStr, codeStr]) {
+      const m = candidate.match(new RegExp(`^EMP-${cleanComp}-(\\d+)$`, 'i'));
+      if (m?.[1]) {
+        const num = parseInt(m[1], 10);
+        if (Number.isFinite(num) && num > maxSeqForCompany) {
+          maxSeqForCompany = num;
+        }
+      }
+    }
+  }
+
+  let nextNum = Math.max(1, maxSeqForCompany + 1);
+  let candidateCode = `EMP-${cleanComp}-${String(nextNum).padStart(3, '0')}`;
+  while (usedKeys.has(candidateCode.toUpperCase())) {
+    nextNum += 1;
+    candidateCode = `EMP-${cleanComp}-${String(nextNum).padStart(3, '0')}`;
+  }
+  return candidateCode;
+}
+
 export const HRPage: React.FC = () => {
   useModalEscape();
-  const { activeCompanyId, activeCompany } = useCompany();
+  const { activeCompanyId, activeCompany, setActiveCompanyId, isSessionCompanyLocked, companies: visibleCompanyOptions } = useCompany();
   const currentHrUser = authService.getCurrentUser();
+  const canViewKasEmployees = !currentHrUser || authService.canAccessKasCompanyOrReports(currentHrUser);
   const { isHrefBlocked } = useModuleVisibility();
   const effectiveCompanyCode = activeCompanyId && activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
   const { data: rawEmployees = EMPTY_RAW_EMPLOYEES } = useEmployees();
   const rawEmployeesRef = useRef<EmployeeRecord[]>(EMPTY_RAW_EMPLOYEES);
   rawEmployeesRef.current = Array.isArray(rawEmployees) ? (rawEmployees as EmployeeRecord[]) : EMPTY_RAW_EMPLOYEES;
   const hrReloadInFlightRef = useRef<boolean>(false);
+  const hrReloadQueuedRef = useRef<boolean>(false);
+  const hrLocalSavedEmployeesRef = useRef<Map<string, EmployeeRecord>>(new Map());
+  const hrDeletedEmployeeIdsRef = useRef<Set<string>>(new Set());
+  const allKnownEmployeesRef = useRef<Array<{ id?: string; employee_code?: string; email?: string }>>([]);
   const hrReloadDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { createItem, updateItem, deleteItem } = useTableMutation('employees');
   const { addNotification, setActiveTab: setStoreActiveTab } = useAppStore();
 
   const [employeesList, setEmployeesList] = useState<EmployeeRecord[]>(DEFAULT_MOCK_EMPLOYEES);
+  const [allGroupEmployees, setAllGroupEmployees] = useState<EmployeeRecord[]>(DEFAULT_MOCK_EMPLOYEES);
   const [promotions, setPromotions] = useState<PromotionRecord[]>(DEFAULT_MOCK_PROMOTIONS);
   const [vacations, setVacations] = useState<VacationRequest[]>(DEFAULT_VACATIONS);
   const [advances, setAdvances] = useState<AdvanceRequest[]>(DEFAULT_ADVANCES);
@@ -496,6 +617,57 @@ export const HRPage: React.FC = () => {
   }>({});
   const [revealPii, setRevealPii] = useState<boolean>(true);
   const [showUserAddedModal, setShowUserAddedModal] = useState<boolean>(false);
+  const [recycleBinTotalCount, setRecycleBinTotalCount] = useState<number>(
+    () => listRecycleBinEntries().length
+  );
+  const [recycleBinEmployeesCount, setRecycleBinEmployeesCount] = useState<number>(
+    () => listRecycleBinEntries('hr_employees').length
+  );
+  const [undoActions, setUndoActions] = useState<HrReversibleAction[]>(() => listHrUndoActions());
+  const [redoActions, setRedoActions] = useState<HrReversibleAction[]>(() => listHrRedoActions());
+  const [recentUndoBannerAction, setRecentUndoBannerAction] = useState<HrReversibleAction | null>(
+    null
+  );
+  const [isApplyingUndoRedo, setIsApplyingUndoRedo] = useState<boolean>(false);
+  const undoBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showActionUndoBanner = useCallback((action: HrReversibleAction | null) => {
+    if (undoBannerTimerRef.current) {
+      clearTimeout(undoBannerTimerRef.current);
+      undoBannerTimerRef.current = null;
+    }
+    setRecentUndoBannerAction(action);
+    if (action) {
+      undoBannerTimerRef.current = setTimeout(() => {
+        setRecentUndoBannerAction(null);
+      }, 18000);
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncBinCounts = () => {
+      setRecycleBinTotalCount(listRecycleBinEntries().length);
+      setRecycleBinEmployeesCount(listRecycleBinEntries('hr_employees').length);
+    };
+    const syncUndoRedo = () => {
+      setUndoActions(listHrUndoActions());
+      setRedoActions(listHrRedoActions());
+    };
+    syncBinCounts();
+    syncUndoRedo();
+    void hydrateRecycleBinFromCloudAsync().then(() => {
+      syncBinCounts();
+    });
+    window.addEventListener('erp-recycle-bin-updated', syncBinCounts);
+    window.addEventListener('erp-hr-undo-stack-changed', syncUndoRedo);
+    return () => {
+      if (undoBannerTimerRef.current) {
+        clearTimeout(undoBannerTimerRef.current);
+      }
+      window.removeEventListener('erp-recycle-bin-updated', syncBinCounts);
+      window.removeEventListener('erp-hr-undo-stack-changed', syncUndoRedo);
+    };
+  }, []);
   const syncedRadarCompanyRef = useRef<string | null>(null);
   const [hrSignageScreens, setHrSignageScreens] = useState<DigitalSignageScreenRecord[]>([]);
   const [hrNetworkScan, setHrNetworkScan] = useState<SignageNetworkScanReport | null>(null);
@@ -543,25 +715,56 @@ export const HRPage: React.FC = () => {
   }, [handleQuickHrScreenScan]);
 
   const reloadHrData = useCallback(() => {
-    if (hrReloadInFlightRef.current) return;
+    if (hrReloadInFlightRef.current) {
+      hrReloadQueuedRef.current = true;
+      return;
+    }
     hrReloadInFlightRef.current = true;
     const companyScope = activeCompanyId && activeCompanyId !== 'all' ? activeCompanyId : undefined;
     void sanitizeHrDemoDataPreservingUserAdditions()
       .then(() =>
         Promise.all([
-          realErpDataStore.getRecords<EmployeeRecord>('hr_employees', [], companyScope).then((hrRows) => {
-            const mergedMap = new Map<string, EmployeeRecord>();
+          realErpDataStore.getRecords<EmployeeRecord>('hr_employees', [], 'all').then((allHrRows) => {
+            allKnownEmployeesRef.current = Array.isArray(allHrRows) ? allHrRows : [];
+            const allVisibleMerged = new Map<string, EmployeeRecord>();
             for (const emp of rawEmployeesRef.current) {
-              if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
-                mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+              if (
+                emp &&
+                emp.id &&
+                !hrDeletedEmployeeIdsRef.current.has(emp.id) &&
+                !isDemoOrSimulatedEmployeeRecord(emp) &&
+                (canViewKasEmployees || emp.company_id !== 'KAS')
+              ) {
+                allVisibleMerged.set(emp.id, { ...(allVisibleMerged.get(emp.id) || ({} as EmployeeRecord)), ...emp });
               }
             }
-            for (const emp of Array.isArray(hrRows) ? hrRows : []) {
-              if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
-                mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+            for (const emp of Array.isArray(allHrRows) ? allHrRows : []) {
+              if (
+                emp &&
+                emp.id &&
+                !hrDeletedEmployeeIdsRef.current.has(emp.id) &&
+                !isDemoOrSimulatedEmployeeRecord(emp) &&
+                (canViewKasEmployees || emp.company_id !== 'KAS')
+              ) {
+                allVisibleMerged.set(emp.id, { ...(allVisibleMerged.get(emp.id) || ({} as EmployeeRecord)), ...emp });
               }
             }
-            setEmployeesList(Array.from(mergedMap.values()));
+            // Guarantee newly added/updated employees in this session are never overwritten by stale in-flight reads
+            for (const [savedId, savedEmp] of hrLocalSavedEmployeesRef.current.entries()) {
+              if (hrDeletedEmployeeIdsRef.current.has(savedId)) continue;
+              if (canViewKasEmployees || savedEmp.company_id !== 'KAS') {
+                allVisibleMerged.set(savedId, { ...(allVisibleMerged.get(savedId) || ({} as EmployeeRecord)), ...savedEmp });
+              }
+            }
+            const sortedAllVisible = sortEmployeesNewestFirst(Array.from(allVisibleMerged.values()));
+            setAllGroupEmployees(sortedAllVisible);
+
+            const scopedRows = companyScope
+              ? sortedAllVisible.filter(
+                  (r) => !r?.company_id || r.company_id === companyScope || r.company_id === 'all'
+                )
+              : sortedAllVisible;
+            setEmployeesList(scopedRows);
           }),
           realErpDataStore.getRecords<PromotionRecord>('hr_promotions', [], companyScope).then((d) => setPromotions(d)),
           realErpDataStore.getRecords<VacationRequest>('hr_leave_requests', [], companyScope).then((d) => setVacations(d)),
@@ -592,27 +795,72 @@ export const HRPage: React.FC = () => {
       )
       .finally(() => {
         hrReloadInFlightRef.current = false;
+        if (hrReloadQueuedRef.current) {
+          hrReloadQueuedRef.current = false;
+          reloadHrData();
+        }
       });
-  }, [activeCompanyId, effectiveCompanyCode]);
+  }, [activeCompanyId, effectiveCompanyCode, canViewKasEmployees]);
 
   // Merge newly arrived React Query employee rows into state without re-fetching all 15 HR tables
   useEffect(() => {
     if (!Array.isArray(rawEmployees) || rawEmployees.length === 0) return;
+    const companyScope = activeCompanyId && activeCompanyId !== 'all' ? activeCompanyId : undefined;
+    setAllGroupEmployees((prev) => {
+      const mergedAll = new Map<string, EmployeeRecord>();
+      for (const emp of prev) {
+        if (
+          emp &&
+          emp.id &&
+          !hrDeletedEmployeeIdsRef.current.has(emp.id) &&
+          !isDemoOrSimulatedEmployeeRecord(emp) &&
+          (canViewKasEmployees || emp.company_id !== 'KAS')
+        ) {
+          mergedAll.set(emp.id, emp);
+        }
+      }
+      for (const emp of rawEmployees as EmployeeRecord[]) {
+        if (
+          emp &&
+          emp.id &&
+          !hrDeletedEmployeeIdsRef.current.has(emp.id) &&
+          !isDemoOrSimulatedEmployeeRecord(emp) &&
+          (canViewKasEmployees || emp.company_id !== 'KAS')
+        ) {
+          mergedAll.set(emp.id, { ...(mergedAll.get(emp.id) || ({} as EmployeeRecord)), ...emp });
+        }
+      }
+      return sortEmployeesNewestFirst(Array.from(mergedAll.values()));
+    });
     setEmployeesList((prev) => {
       const mergedMap = new Map<string, EmployeeRecord>();
       for (const emp of rawEmployees as EmployeeRecord[]) {
-        if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
+        if (
+          emp &&
+          emp.id &&
+          !hrDeletedEmployeeIdsRef.current.has(emp.id) &&
+          !isDemoOrSimulatedEmployeeRecord(emp) &&
+          (canViewKasEmployees || emp.company_id !== 'KAS') &&
+          (!companyScope || !emp.company_id || emp.company_id === companyScope || emp.company_id === 'all')
+        ) {
           mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
         }
       }
       for (const emp of prev) {
-        if (emp && emp.id && !isDemoOrSimulatedEmployeeRecord(emp)) {
+        if (
+          emp &&
+          emp.id &&
+          !hrDeletedEmployeeIdsRef.current.has(emp.id) &&
+          !isDemoOrSimulatedEmployeeRecord(emp) &&
+          (canViewKasEmployees || emp.company_id !== 'KAS') &&
+          (!companyScope || !emp.company_id || emp.company_id === companyScope || emp.company_id === 'all')
+        ) {
           mergedMap.set(emp.id, { ...(mergedMap.get(emp.id) || ({} as EmployeeRecord)), ...emp });
         }
       }
-      return Array.from(mergedMap.values());
+      return sortEmployeesNewestFirst(Array.from(mergedMap.values()));
     });
-  }, [rawEmployees]);
+  }, [rawEmployees, activeCompanyId, canViewKasEmployees]);
 
   useEffect(() => {
     reloadHrData();
@@ -650,12 +898,14 @@ export const HRPage: React.FC = () => {
   useEffect(() => {
     setActiveTab(mapGlobalTabToHrTab(storeActiveTab));
     if (storeActiveTab === 'add-employee') {
-      setShowAddEmpModal(true);
+      handleOpenAddOrEditEmployee();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeActiveTab]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddEmpModal, setShowAddEmpModal] = useState(() => storeActiveTab === 'add-employee');
+  const [isSavingEmployee, setIsSavingEmployee] = useState(false);
   const [showPromotionModal, setShowPromotionModal] = useState(false);
   const [selectedEmpFor360, setSelectedEmpFor360] = useState<EmployeeRecord | null>(null);
   const [targetEmpForPromotion, setTargetEmpForPromotion] = useState<EmployeeRecord | null>(null);
@@ -691,6 +941,25 @@ export const HRPage: React.FC = () => {
   const [empNationality, setEmpNationality] = useState('سعودي');
   const [empPhone, setEmpPhone] = useState('0500000000');
   const [empEmail, setEmpEmail] = useState('');
+  const [empPersonalEmail, setEmpPersonalEmail] = useState('');
+  const [empEmailManuallyEdited, setEmpEmailManuallyEdited] = useState(false);
+  const [sendCredentialsEmail, setSendCredentialsEmail] = useState(true);
+  const [reissueExistingPassword, setReissueExistingPassword] = useState(false);
+  const [issuedCredentialsCopied, setIssuedCredentialsCopied] = useState(false);
+  const [issuedCredentialsModal, setIssuedCredentialsModal] = useState<{
+    employeeName: string;
+    employeeCode: string;
+    companyNameAr: string;
+    corporateEmail: string;
+    personalEmail?: string;
+    initialPassword: string;
+    phone?: string;
+    cloudProvisioned?: boolean;
+    emailSent: boolean;
+    deliveredTo: string[];
+    emailError?: string;
+    cloudError?: string;
+  } | null>(null);
   const [empIban, setEmpIban] = useState('');
   const [empBankName, setEmpBankName] = useState('مصرف الراجحي');
   const [empIqamaExpiry, setEmpIqamaExpiry] = useState('2027-12-31');
@@ -714,6 +983,9 @@ export const HRPage: React.FC = () => {
   const [empCustomFields, setEmpCustomFields] = useState<CustomEmployeeField[]>([]);
   const [createSystemUser, setCreateSystemUser] = useState(true);
   const [assignedRole, setAssignedRole] = useState('Sales Agent');
+  const [empInitialPassword, setEmpInitialPassword] = useState(() => generateStrongClientPassword());
+  const [empPasswordCopied, setEmpPasswordCopied] = useState(false);
+  const [empFormError, setEmpFormError] = useState<string | null>(null);
   const [showRecycleBinModal, setShowRecycleBinModal] = useState(false);
   const [agreementHideHoldingGroup, setAgreementHideHoldingGroup] = useState(false);
 
@@ -727,7 +999,8 @@ export const HRPage: React.FC = () => {
     notes: string;
   } | null>(null);
 
-  const syncBreakdownFromTotalSalary = (totalStr: string) => {
+  const syncBreakdownFromTotalSalary = (rawTotalStr: string) => {
+    const totalStr = normalizeAsciiDigits(rawTotalStr).replace(/[^0-9.]/g, '');
     setSalary(totalStr);
     const total = parseFloat(totalStr);
     if (!Number.isNaN(total) && total >= 0) {
@@ -743,8 +1016,9 @@ export const HRPage: React.FC = () => {
 
   const updateSalaryBreakdown = (
     part: 'basic' | 'housing' | 'transport' | 'other',
-    val: string
+    rawVal: string
   ) => {
+    const val = normalizeAsciiDigits(rawVal).replace(/[^0-9.]/g, '');
     const nextBasic = part === 'basic' ? val : empBasicSalary;
     const nextHousing = part === 'housing' ? val : empHousingAllowance;
     const nextTransport = part === 'transport' ? val : empTransportAllowance;
@@ -765,6 +1039,9 @@ export const HRPage: React.FC = () => {
 
   const handleOpenAddOrEditEmployee = (emp?: EmployeeRecord, presetJobTitle?: string) => {
     refreshOrganizationCatalogs();
+    setEmpFormError(null);
+    setEmpPasswordCopied(false);
+    const knownForCodes = [...allKnownEmployeesRef.current, ...employeesList];
     if (emp) {
       const totalSal = Number(emp.salary ?? 8000);
       const basic = Number(emp.basic_salary ?? Math.round(totalSal * 0.7));
@@ -781,6 +1058,11 @@ export const HRPage: React.FC = () => {
       setEmpNationality(emp.nationality || (String(emp.national_id || '').startsWith('1') ? 'سعودي' : 'مقيم'));
       setEmpPhone(emp.phone || '0500000000');
       setEmpEmail(emp.email || '');
+      setEmpPersonalEmail(emp.personal_email || '');
+      setEmpEmailManuallyEdited(true);
+      setReissueExistingPassword(false);
+      setSendCredentialsEmail(true);
+      setEmpInitialPassword(generateStrongClientPassword());
       setEmpIban(emp.iban || '');
       setEmpBankName(emp.bank_name || 'مصرف الراجحي');
       setEmpIqamaExpiry(emp.iqama_expiry || emp.iqama_expiry_date || '2027-12-31');
@@ -806,15 +1088,20 @@ export const HRPage: React.FC = () => {
       setCreateSystemUser(false);
     } else {
       const defComp = (activeCompanyId && activeCompanyId !== 'all' ? activeCompanyId : 'SAF') as CanonicalEntityCode;
+      const nextCode = generateNextUniqueEmployeeCode(defComp, knownForCodes);
       setEditingEmpRecord(null);
       setEmpCompanyCode(defComp);
-      setEmpCode(`EMP-${defComp}-${String(employeesList.length + 1).padStart(3, '0')}`);
+      setEmpCode(nextCode);
       setName('');
       setEmpNameEn('');
       setNationalId('');
       setEmpNationality('سعودي');
       setEmpPhone('0500000000');
       setEmpEmail('');
+      setEmpPersonalEmail('');
+      setEmpEmailManuallyEdited(false);
+      setReissueExistingPassword(false);
+      setSendCredentialsEmail(true);
       setEmpIban('');
       setEmpBankName('مصرف الراجحي');
       setEmpIqamaExpiry('2027-12-31');
@@ -835,12 +1122,59 @@ export const HRPage: React.FC = () => {
       setEmpOtherAllowances('0');
       setSalary('8000');
       setAssignedRole('Sales Agent');
+      setEmpInitialPassword(generateStrongClientPassword());
       setEmpNotes('');
       setEmpCustomFields([]);
       setCreateSystemUser(true);
     }
     setShowAddEmpModal(true);
   };
+
+  // Refresh auto-generated employee code if modal opened via 'add-employee' route before initial async fetch finished
+  useEffect(() => {
+    if (!showAddEmpModal || editingEmpRecord || employeesList.length === 0) return;
+    const trimmed = empCode.trim();
+    if (!trimmed || /^EMP-[A-Z]+-\d+$/i.test(trimmed)) {
+      const known = [...allKnownEmployeesRef.current, ...employeesList];
+      const taken = known.some(
+        (x) =>
+          String(x.id || '').toUpperCase() === trimmed.toUpperCase() ||
+          String(x.employee_code || '').toUpperCase() === trimmed.toUpperCase()
+      );
+      if (!trimmed || taken) {
+        setEmpCode(generateNextUniqueEmployeeCode(empCompanyCode, known));
+      }
+    }
+  }, [showAddEmpModal, editingEmpRecord, employeesList, empCode, empCompanyCode]);
+
+  // Live auto-create official @kas.sa corporate email as HR types Arabic/English employee name or switches company
+  useEffect(() => {
+    if (!showAddEmpModal || editingEmpRecord || empEmailManuallyEdited) return;
+    if (!name.trim() && !empNameEn.trim()) {
+      setEmpEmail('');
+      return;
+    }
+    const existingEmails = [...allKnownEmployeesRef.current, ...employeesList]
+      .map((x: { email?: string }) => x.email || '')
+      .filter(Boolean);
+    const autoCorpEmail = generateOfficialKasCorporateEmail({
+      nameAr: name.trim(),
+      nameEn: empNameEn.trim(),
+      employeeCode: empCode,
+      companyCode: empCompanyCode,
+      existingEmails,
+    });
+    setEmpEmail(autoCorpEmail);
+  }, [
+    showAddEmpModal,
+    editingEmpRecord,
+    empEmailManuallyEdited,
+    name,
+    empNameEn,
+    empCode,
+    empCompanyCode,
+    employeesList,
+  ]);
 
   // End of Service Calculator State
   const [eosSalary, setEosSalary] = useState<number>(8000);
@@ -901,135 +1235,402 @@ export const HRPage: React.FC = () => {
 
   const handleAddEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !nationalId || !salary) return;
+    if (isSavingEmployee) return;
+    setEmpFormError(null);
 
-    const sal = parseFloat(salary) || 8000;
-    const basicVal = parseFloat(empBasicSalary);
-    const housingVal = parseFloat(empHousingAllowance);
-    const transportVal = parseFloat(empTransportAllowance);
-    const otherVal = parseFloat(empOtherAllowances);
+    const normalizedNatId = classifyNationalOrResidentId(nationalId).cleaned;
+    const normalizedSalaryStr = normalizeAsciiDigits(salary).replace(/[^0-9.]/g, '');
+    const normalizedPhone = normalizeAsciiDigits(empPhone).trim() || '0500000000';
+
+    if (!name.trim() || !normalizedNatId || !normalizedSalaryStr) {
+      const msg = 'يرجى إدخال اسم الموظف ورقم الهوية/الإقامة والراتب الإجمالي قبل الحفظ.';
+      setEmpFormError(msg);
+      addNotification({
+        title: 'بيانات مطلوبة غير مكتملة',
+        message: msg,
+        type: 'warning',
+      });
+      return;
+    }
+
+    if (
+      normalizedNatId.length < 6 ||
+      normalizedNatId.length > 20 ||
+      /^0+$/.test(normalizedNatId) ||
+      !/^[A-Za-z0-9]+$/.test(normalizedNatId)
+    ) {
+      const idMsg =
+        'يرجى إدخال رقم هوية وطنية أو هوية مقيم / رقم حدود صحيح (يدعم الهوية الوطنية 1 وكافة أرقام المقيمين والحدود 2، 3، 4 وغيرها).';
+      setEmpFormError(idMsg);
+      addNotification({
+        title: 'تحقق من رقم الهوية / الإقامة',
+        message: idMsg,
+        type: 'warning',
+      });
+      return;
+    }
+
+    const effectiveTargetComp = (
+      isSessionCompanyLocked && activeCompanyId && activeCompanyId !== 'all'
+        ? activeCompanyId
+        : empCompanyCode
+    ) as CanonicalEntityCode;
+
     const isEditingExisting = Boolean(editingEmpRecord);
-    const trimmedCode = empCode.trim();
-    const employeeCode =
-      trimmedCode ||
-      (editingEmpRecord
-        ? editingEmpRecord.employee_code
-        : `EMP-${empCompanyCode}-${String(employeesList.length + 1).padStart(3, '0')}`);
-
-    const savedProfile = await saveUnifiedEmployeeProfile(
-      {
-        id: editingEmpRecord ? editingEmpRecord.id : employeeCode,
-        employee_code: employeeCode,
-        company_id: empCompanyCode,
-        name,
-        name_en: empNameEn.trim(),
-        national_id: nationalId,
-        nationality: empNationality.trim() || undefined,
-        phone: empPhone,
-        email: empEmail,
-        iban: empIban || `SA03800000000${nationalId}12`,
-        bank_name: empBankName,
-        iqama_expiry: empIqamaExpiry,
-        iqama_expiry_date: empIqamaExpiry,
-        passport_number: empPassportNumber.trim(),
-        passport_expiry: empPassportExpiry,
-        qiwa_contract_no: empQiwaContractNo.trim(),
-        gosi_number: empGosiNumber.trim(),
-        job_title: jobTitle.trim() || 'أخصائي خدمة عملاء',
-        department: department.trim() || 'الإدارة العامة',
-        branch: branch.trim() || 'الفرع الرئيسي - الرياض',
-        grade: grade.trim() || 'الدرجة الثانية (أخصائي)',
-        hire_date: empHireDate || editingEmpRecord?.hire_date || new Date().toISOString().slice(0, 10),
-        basic_salary: Number.isNaN(basicVal) ? Math.round(sal * 0.7) : basicVal,
-        housing_allowance: Number.isNaN(housingVal) ? Math.round(sal * 0.2) : housingVal,
-        transport_allowance: Number.isNaN(transportVal) ? Math.round(sal * 0.1) : transportVal,
-        other_allowances: Number.isNaN(otherVal) ? 0 : otherVal,
-        salary: sal,
-        leave_balance: Number(empLeaveBalance) || 21,
-        system_role:
-          createSystemUser || isEditingExisting ? assignedRole : editingEmpRecord?.system_role,
-        signature_status: 'موقّع ومعتمد',
-        compliance_hash: editingEmpRecord?.compliance_hash || `SA-COMPLIANCE-${employeeCode}`,
-        status: empStatus || editingEmpRecord?.status || 'نشط',
-        notes: empNotes,
-        custom_fields: empCustomFields,
-      },
-      editingEmpRecord || null,
-      'إدارة الموارد البشرية'
-    );
-    refreshOrganizationCatalogs();
-
-    const newRecord = savedProfile as unknown as EmployeeRecord;
-
-    if (isEditingExisting) {
-      try {
-        await updateItem.mutateAsync({ id: newRecord.id, data: newRecord as any });
-      } catch {
-        // synced via realErpDataStore
-      }
-      setEmployeesList((prev) => prev.map((x) => (x.id === newRecord.id ? newRecord : x)));
-    } else {
-      try {
-        await createItem.mutateAsync(newRecord);
-      } catch {
-        // synced via realErpDataStore
-      }
-      setEmployeesList((prev) => [newRecord, ...prev.filter((x) => x.id !== newRecord.id)]);
-    }
-
-    if (!isEditingExisting && createSystemUser) {
-      const username = name.split(' ')[0].toLowerCase() + '_' + cryptoRandomInt(100, 1000);
-      await realErpDataStore.addRecord('system_users', {
-        id: `usr-${Date.now()}`,
-        name,
-        username,
-        role: assignedRole,
-        user_type: department,
-        branch,
-        phone: empPhone || '0500000000',
-        email: empEmail || `${username}@kas.sa`,
-        status: 'نشط',
-        two_factor_enabled: enable2FA,
-        two_factor_method: enable2FA ? 'Google Authenticator' : undefined,
-        biometric_enabled: enable2FA,
-        biometric_type: 'Touch ID (بصمة إصبع)'
+    const cleanNatId = normalizedNatId;
+    const allKnownRows = [...allKnownEmployeesRef.current, ...employeesList];
+    const duplicateNationalIdEmp = !isEditingExisting
+      ? employeesList.find(
+          (emp) =>
+            String(emp.national_id || '').trim() === cleanNatId &&
+            String(emp.company_id || effectiveTargetComp).toUpperCase() === String(effectiveTargetComp).toUpperCase()
+        )
+      : undefined;
+    if (duplicateNationalIdEmp) {
+      const dupMsg = `الموظف (${duplicateNationalIdEmp.name} — ${duplicateNationalIdEmp.employee_code}) مسجل مسبقاً بنفس رقم الهوية (${cleanNatId}) في هذه الشركة.`;
+      setEmpFormError(dupMsg);
+      addNotification({
+        title: 'رقم الهوية / الإقامة مسجل مسبقاً',
+        message: dupMsg,
+        type: 'warning',
       });
+      return;
     }
 
-    if (!isEditingExisting) {
-      void triggerNewEmployeeOnboardingConsequences({
-        companyId: empCompanyCode,
-        companyNameAr: activeCompany.name,
-        employeeId: newRecord.id,
-        employeeCode,
-        employeeName: name,
-        nationalId,
-        jobTitle,
-        department,
-        branch,
-        hireDate: newRecord.hire_date,
-        salary: sal,
-        phone: empPhone,
-        email: empEmail || `${name.split(' ')[0].toLowerCase()}@kas.sa`,
-        systemRole: createSystemUser ? assignedRole : undefined,
-        autoBroadcastToScreens: true,
-        autoSendWelcomeEmail: true,
+    setIsSavingEmployee(true);
+    try {
+      const sal = parseFloat(normalizedSalaryStr) || 8000;
+      const basicVal = parseFloat(normalizeAsciiDigits(empBasicSalary));
+      const housingVal = parseFloat(normalizeAsciiDigits(empHousingAllowance));
+      const transportVal = parseFloat(normalizeAsciiDigits(empTransportAllowance));
+      const otherVal = parseFloat(normalizeAsciiDigits(empOtherAllowances));
+      const trimmedCode = normalizeAsciiDigits(empCode).trim();
+
+      let employeeCode: string;
+      if (isEditingExisting && editingEmpRecord) {
+        employeeCode = trimmedCode || editingEmpRecord.employee_code;
+      } else {
+        const codeTaken =
+          trimmedCode &&
+          allKnownRows.some(
+            (emp) =>
+              String(emp.id || '').toUpperCase() === trimmedCode.toUpperCase() ||
+              String(emp.employee_code || '').toUpperCase() === trimmedCode.toUpperCase()
+          );
+        const hasWrongAutoCompanyPrefix =
+          /^EMP-[A-Z]+-\d+$/i.test(trimmedCode) &&
+          !trimmedCode.toUpperCase().startsWith(`EMP-${String(effectiveTargetComp).toUpperCase()}-`);
+
+        if (!trimmedCode || codeTaken || hasWrongAutoCompanyPrefix) {
+          employeeCode = generateNextUniqueEmployeeCode(effectiveTargetComp, allKnownRows);
+        } else {
+          employeeCode = trimmedCode;
+        }
+      }
+
+      const existingEmailsForGen = allKnownRows
+        .map((x: { email?: string }) => x.email || '')
+        .filter(Boolean);
+      const rawTypedEmpEmail = (empEmail || '').trim().toLowerCase();
+      const rawTypedPersonalEmail = (empPersonalEmail || '').trim().toLowerCase();
+      const isTypedCorporateDomain =
+        rawTypedEmpEmail.endsWith('@kas.sa') || rawTypedEmpEmail.endsWith('@kas-erp.com');
+
+      const effectivePersonalEmail = !isEditingExisting
+        ? rawTypedPersonalEmail ||
+          (rawTypedEmpEmail && rawTypedEmpEmail.includes('@') && !isTypedCorporateDomain
+            ? rawTypedEmpEmail
+            : '')
+        : rawTypedPersonalEmail;
+
+      const resolvedEmpEmail = (
+        isEditingExisting
+          ? rawTypedEmpEmail ||
+            generateOfficialKasCorporateEmail({
+              nameAr: name.trim(),
+              nameEn: empNameEn.trim(),
+              employeeCode,
+              companyCode: effectiveTargetComp,
+              existingEmails: existingEmailsForGen,
+            })
+          : isTypedCorporateDomain && rawTypedEmpEmail
+            ? rawTypedEmpEmail
+            : generateOfficialKasCorporateEmail({
+                nameAr: name.trim(),
+                nameEn: empNameEn.trim(),
+                employeeCode,
+                companyCode: effectiveTargetComp,
+                existingEmails: existingEmailsForGen,
+              })
+      ).toLowerCase();
+      const resolvedUsername = resolvedEmpEmail.split('@')[0];
+
+      const nowTimestamp = new Date().toISOString();
+      const beforeEditSnapshot = editingEmpRecord ? { ...editingEmpRecord } : null;
+      const savedProfile = await saveUnifiedEmployeeProfile(
+        {
+          id: editingEmpRecord ? editingEmpRecord.id : employeeCode,
+          employee_code: employeeCode,
+          company_id: effectiveTargetComp,
+          name: name.trim(),
+          name_en: empNameEn.trim(),
+          national_id: cleanNatId,
+          nationality: empNationality.trim() || undefined,
+          phone: normalizedPhone,
+          email: resolvedEmpEmail,
+          personal_email: effectivePersonalEmail || undefined,
+          iban:
+            empIban.trim() ||
+            `SA03800000000${cleanNatId.replace(/\D/g, '').padEnd(10, '0').slice(0, 10)}12`,
+          bank_name: empBankName,
+          iqama_expiry: empIqamaExpiry,
+          iqama_expiry_date: empIqamaExpiry,
+          passport_number: empPassportNumber.trim(),
+          passport_expiry: empPassportExpiry,
+          qiwa_contract_no: empQiwaContractNo.trim(),
+          gosi_number: empGosiNumber.trim(),
+          job_title: jobTitle.trim() || 'أخصائي خدمة عملاء',
+          department: department.trim() || 'الإدارة العامة',
+          branch: branch.trim() || 'الفرع الرئيسي - الرياض',
+          grade: grade.trim() || 'الدرجة الثانية (أخصائي)',
+          hire_date: empHireDate || editingEmpRecord?.hire_date || nowTimestamp.slice(0, 10),
+          basic_salary: Number.isNaN(basicVal) ? Math.round(sal * 0.7) : basicVal,
+          housing_allowance: Number.isNaN(housingVal) ? Math.round(sal * 0.2) : housingVal,
+          transport_allowance: Number.isNaN(transportVal) ? Math.round(sal * 0.1) : transportVal,
+          other_allowances: Number.isNaN(otherVal) ? 0 : otherVal,
+          salary: sal,
+          leave_balance: Number(normalizeAsciiDigits(empLeaveBalance)) || 21,
+          system_role:
+            createSystemUser || isEditingExisting ? assignedRole : editingEmpRecord?.system_role,
+          signature_status: 'موقّع ومعتمد',
+          compliance_hash: editingEmpRecord?.compliance_hash || `SA-COMPLIANCE-${employeeCode}`,
+          status: empStatus || editingEmpRecord?.status || 'نشط',
+          notes: empNotes,
+          custom_fields: empCustomFields,
+          created_at: editingEmpRecord ? (editingEmpRecord as any).created_at || nowTimestamp : nowTimestamp,
+          updated_at: nowTimestamp,
+        },
+        editingEmpRecord || null,
+        'إدارة الموارد البشرية'
+      );
+      refreshOrganizationCatalogs();
+
+      const newRecord = {
+        ...(savedProfile as unknown as EmployeeRecord),
+        created_at: editingEmpRecord
+          ? (editingEmpRecord as any).created_at || nowTimestamp
+          : nowTimestamp,
+      } as EmployeeRecord;
+
+      hrDeletedEmployeeIdsRef.current.delete(newRecord.id);
+      if (newRecord.employee_code) {
+        hrDeletedEmployeeIdsRef.current.delete(newRecord.employee_code);
+      }
+      hrLocalSavedEmployeesRef.current.set(newRecord.id, newRecord);
+      allKnownEmployeesRef.current = [
+        newRecord,
+        ...allKnownEmployeesRef.current.filter((x) => x.id !== newRecord.id),
+      ];
+
+      const recordedSaveAction = recordHrReversibleAction(
+        isEditingExisting && beforeEditSnapshot
+          ? {
+              kind: 'UPDATE_EMPLOYEE',
+              labelAr: `تعديل ملف الموظف (${newRecord.name})`,
+              summaryAr: `تم تحديث بيانات الموظف (${newRecord.name} — ${newRecord.employee_code})`,
+              actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+              companyId: effectiveTargetComp,
+              beforeEmployee: beforeEditSnapshot,
+              afterEmployee: { ...newRecord },
+            }
+          : {
+              kind: 'CREATE_EMPLOYEE',
+              labelAr: `إضافة الموظف (${newRecord.name})`,
+              summaryAr: `تم إدراج الموظف الجديد (${newRecord.name} — ${newRecord.employee_code})`,
+              actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+              companyId: effectiveTargetComp,
+              createdEmployee: { ...newRecord },
+            }
+      );
+      showActionUndoBanner(recordedSaveAction);
+
+      if (isEditingExisting) {
+        setEmployeesList((prev) =>
+          sortEmployeesNewestFirst(prev.map((x) => (x.id === newRecord.id ? newRecord : x)))
+        );
+        setAllGroupEmployees((prev) =>
+          sortEmployeesNewestFirst(prev.map((x) => (x.id === newRecord.id ? newRecord : x)))
+        );
+      } else {
+        setEmployeesList((prev) =>
+          sortEmployeesNewestFirst([newRecord, ...prev.filter((x) => x.id !== newRecord.id)])
+        );
+        setAllGroupEmployees((prev) =>
+          sortEmployeesNewestFirst([newRecord, ...prev.filter((x) => x.id !== newRecord.id)])
+        );
+        // Ensure newly added employee is immediately visible at row #1
+        setSearchQuery('');
+        setDeptFilter('ALL');
+        setStatusFilter('ALL');
+        setSelectedEmployeeFilterId('ALL');
+        setActiveTab('employees');
+        if (storeActiveTab === 'add-employee') {
+          setStoreActiveTab('employees', 'سجل الموظفين');
+        }
+        if (
+          activeCompanyId !== 'all' &&
+          activeCompanyId !== effectiveTargetComp &&
+          !isSessionCompanyLocked
+        ) {
+          setActiveCompanyId(effectiveTargetComp as any);
+        }
+      }
+
+      const selectedEntityLabel =
+        ALL_ENTITY_OPTIONS.find((opt) => opt.code === effectiveTargetComp)?.labelAr || effectiveTargetComp;
+      const effectiveInitialPassword = empInitialPassword.trim() || generateStrongClientPassword();
+      const shouldProvisionCredentials =
+        (!isEditingExisting && createSystemUser) ||
+        (isEditingExisting &&
+          reissueExistingPassword &&
+          !findAllowedKasEmployee(resolvedEmpEmail));
+      let provResult: Awaited<ReturnType<typeof provisionNewlyAddedHrEmployeeAccount>> | null = null;
+
+      if (shouldProvisionCredentials) {
+        if (!isEditingExisting) {
+          await realErpDataStore.addRecord('system_users', {
+            id: `IAM-${newRecord.id}`,
+            company_id: effectiveTargetComp,
+            name: name.trim(),
+            full_name: name.trim(),
+            username: resolvedUsername,
+            role: assignedRole,
+            user_type: department,
+            branch,
+            phone: normalizedPhone,
+            email: resolvedEmpEmail,
+            personal_email: effectivePersonalEmail || undefined,
+            status: 'نشط',
+            two_factor_enabled: enable2FA,
+            two_factor_method: enable2FA ? 'Google Authenticator' : undefined,
+            biometric_enabled: enable2FA,
+            biometric_type: 'Touch ID (بصمة إصبع)',
+          });
+        }
+
+        // Provision real Supabase Auth user + kas_allowed_emails entry + dispatch credentials email via Resend
+        provResult = await provisionNewlyAddedHrEmployeeAccount({
+          employeeCode,
+          fullNameAr: name.trim(),
+          fullNameEn: empNameEn.trim() || undefined,
+          email: resolvedEmpEmail,
+          personalEmail: effectivePersonalEmail || undefined,
+          initialPassword: effectiveInitialPassword,
+          jobTitleAr: jobTitle.trim() || 'موظف',
+          departmentAr: department.trim(),
+          systemRole: assignedRole,
+          companyId: effectiveTargetComp,
+          companyNameAr: selectedEntityLabel,
+          branch: branch.trim(),
+          sendCredentialsEmail,
+          portalUrl: 'https://kas-erp.com',
+        });
+      }
+
+      let onboardingEmailDispatched = Boolean(provResult?.emailSent);
+      if (!isEditingExisting || shouldProvisionCredentials) {
+        const onboardingRes = await triggerNewEmployeeOnboardingConsequences({
+          companyId: effectiveTargetComp,
+          companyNameAr: selectedEntityLabel,
+          employeeId: newRecord.id,
+          employeeCode,
+          employeeName: name.trim(),
+          nationalId: cleanNatId,
+          jobTitle,
+          department,
+          branch,
+          hireDate: newRecord.hire_date,
+          salary: sal,
+          phone: normalizedPhone,
+          email: resolvedEmpEmail,
+          personalEmail: effectivePersonalEmail || undefined,
+          initialPassword: shouldProvisionCredentials ? effectiveInitialPassword : undefined,
+          systemRole: shouldProvisionCredentials ? assignedRole : undefined,
+          autoBroadcastToScreens: !isEditingExisting,
+          autoSendWelcomeEmail: sendCredentialsEmail,
+          alreadyDispatchedByEdge: Boolean(provResult?.emailSent),
+          emailDeliveredTo: provResult?.emailDeliveredTo,
+          edgeMessageId: provResult?.resendMessageId,
+        });
+        onboardingEmailDispatched =
+          onboardingEmailDispatched || Boolean(onboardingRes?.autoEmailDispatched);
+        if (!isEditingExisting) {
+          setWelcomeTargetEmpId(newRecord.id);
+        }
+      }
+
+      window.dispatchEvent(new Event('erp-data-updated'));
+
+      const deliveredRecipients =
+        provResult?.emailDeliveredTo && provResult.emailDeliveredTo.length > 0
+          ? provResult.emailDeliveredTo
+          : [effectivePersonalEmail, resolvedEmpEmail].filter(Boolean);
+
+      addNotification({
+        title:
+          isEditingExisting && !shouldProvisionCredentials
+            ? 'تم تحديث بيانات الموظف'
+            : isEditingExisting
+              ? 'تم تحديث ملف الموظف وإصدار كلمة مرور جديدة على الدومين'
+              : 'تم إنشاء البريد الوظيفي وتسجيل الموظف وإرسال كلمة المرور',
+        message:
+          isEditingExisting && !shouldProvisionCredentials
+            ? `تم حفظ التعديلات على ملف (${name.trim()}) وتوثيقها في سجل التدقيق.`
+            : `تم تفعيل الحساب الوظيفي (${resolvedEmpEmail}) للموظف (${name.trim()} — #${employeeCode}) للدخول عبر https://kas-erp.com${
+                sendCredentialsEmail
+                  ? ` وإرسال بيانات الدخول وكلمة المرور إلى (${deliveredRecipients.join(' ، ')})`
+                  : ''
+              }.`,
+        type: 'success',
       });
-      setWelcomeTargetEmpId(newRecord.id);
+
+      const savedEmployeeName = name.trim();
+      setShowAddEmpModal(false);
+      setEditingEmpRecord(null);
+      setReissueExistingPassword(false);
+      setName('');
+      setNationalId('');
+      setEmpPersonalEmail('');
+      setEmpEmailManuallyEdited(false);
+
+      if (shouldProvisionCredentials) {
+        setIssuedCredentialsCopied(false);
+        setIssuedCredentialsModal({
+          employeeName: savedEmployeeName,
+          employeeCode,
+          companyNameAr: selectedEntityLabel,
+          corporateEmail: resolvedEmpEmail,
+          personalEmail: effectivePersonalEmail || undefined,
+          initialPassword: effectiveInitialPassword,
+          phone: normalizedPhone,
+          cloudProvisioned: Boolean(provResult?.cloudProvisioned),
+          emailSent: sendCredentialsEmail && onboardingEmailDispatched,
+          deliveredTo: deliveredRecipients,
+          emailError: provResult?.emailError,
+          cloudError: provResult?.error,
+        });
+      }
+    } catch (err: any) {
+      const errText = err?.message || 'حدث خطأ غير متوقع أثناء حفظ ملف الموظف. يرجى المحاولة مرة أخرى.';
+      setEmpFormError(errText);
+      addNotification({
+        title: 'تعذر إتمام حفظ بيانات الموظف',
+        message: errText,
+        type: 'error',
+      });
+    } finally {
+      setIsSavingEmployee(false);
     }
-
-    addNotification({
-      title: isEditingExisting ? 'تم تحديث بيانات الموظف' : 'إدراج موظف وإرسال إيميل الترحيب التلقائي وبث الشاشات',
-      message: isEditingExisting
-        ? `تم حفظ التعديلات على ملف (${name}) وتوثيقها في سجل التدقيق.`
-        : `تم إدراج الموظف (${name}) بكود #${employeeCode} وإرسال بريد الترحيب التلقائي وباركود اليوم وبث الشاشات.`,
-      type: 'success',
-    });
-
-    setShowAddEmpModal(false);
-    setEditingEmpRecord(null);
-    setName('');
-    setNationalId('');
   };
 
   const handleExecutePromotion = async (e: React.FormEvent) => {
@@ -1087,7 +1688,21 @@ export const HRPage: React.FC = () => {
       // Handled gracefully by realErpDataStore local-first persistence below
     }
     setEmployeesList(employeesList.map(e => e.id === updatedEmp.id ? updatedEmp : e));
+    setAllGroupEmployees((prev) => prev.map((e) => (e.id === updatedEmp.id ? updatedEmp : e)));
+    hrLocalSavedEmployeesRef.current.set(updatedEmp.id, updatedEmp);
     await realErpDataStore.updateRecord('hr_employees', updatedEmp.id, updatedEmp);
+
+    const promoUndoAction = recordHrReversibleAction({
+      kind: 'PROMOTE_EMPLOYEE',
+      labelAr: `ترقية الموظف (${targetEmpForPromotion.name})`,
+      summaryAr: `تمت ترقية (${targetEmpForPromotion.name}) إلى (${promoNewTitle}) براتب ${newSal.toLocaleString('en-US')} ⃁`,
+      actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+      companyId: targetEmpForPromotion.company_id || effectiveCompanyCode,
+      beforeEmployee: { ...targetEmpForPromotion },
+      afterEmployee: { ...updatedEmp },
+      promotionRecord: { ...promoRecord },
+    });
+    showActionUndoBanner(promoUndoAction);
 
     // 3. Log audit activity
     await realErpDataStore.addRecord('activity_log', {
@@ -1131,17 +1746,169 @@ export const HRPage: React.FC = () => {
     setShowPromotionModal(false);
   };
 
+  const applyRestoredEmployeesToLocalState = useCallback(
+    (restoredRecords: EmployeeRecord[]) => {
+      if (!restoredRecords || restoredRecords.length === 0) return;
+      for (const rec of restoredRecords) {
+        if (!rec?.id) continue;
+        hrDeletedEmployeeIdsRef.current.delete(String(rec.id));
+        if (rec.employee_code) {
+          hrDeletedEmployeeIdsRef.current.delete(String(rec.employee_code));
+        }
+        hrLocalSavedEmployeesRef.current.set(String(rec.id), rec);
+      }
+      const companyScope =
+        activeCompanyId && activeCompanyId !== 'all' ? activeCompanyId : undefined;
+      setAllGroupEmployees((prev) => {
+        const map = new Map<string, EmployeeRecord>();
+        for (const e of prev) map.set(e.id, e);
+        for (const rec of restoredRecords) {
+          if (rec?.id && (canViewKasEmployees || rec.company_id !== 'KAS')) {
+            map.set(rec.id, rec);
+          }
+        }
+        return sortEmployeesNewestFirst(Array.from(map.values()));
+      });
+      setEmployeesList((prev) => {
+        const map = new Map<string, EmployeeRecord>();
+        for (const e of prev) map.set(e.id, e);
+        for (const rec of restoredRecords) {
+          if (
+            rec?.id &&
+            (canViewKasEmployees || rec.company_id !== 'KAS') &&
+            (!companyScope ||
+              !rec.company_id ||
+              rec.company_id === companyScope ||
+              rec.company_id === 'all')
+          ) {
+            map.set(rec.id, rec);
+          }
+        }
+        return sortEmployeesNewestFirst(Array.from(map.values()));
+      });
+      window.dispatchEvent(new Event('erp-data-updated'));
+      reloadHrData();
+    },
+    [activeCompanyId, canViewKasEmployees, reloadHrData]
+  );
+
   const handleDeleteEmployee = async (emp: EmployeeRecord, reason?: string) => {
-    await softDeleteUnifiedEmployeeProfile(emp as any, reason);
+    const safety = checkEmployeeDeleteSafety(emp as any, currentHrUser?.email);
+    if (!safety.allowed) {
+      addNotification({
+        title: 'حماية الحساب من الحذف غير المقصود',
+        message: safety.blockReasonAr || 'لا يمكن حذف هذا الحساب السيادي.',
+        type: 'warning',
+      });
+      return;
+    }
+
+    const empSnapshot: EmployeeRecord = { ...emp };
+    hrLocalSavedEmployeesRef.current.delete(emp.id);
+    hrDeletedEmployeeIdsRef.current.add(emp.id);
+    if (emp.employee_code) {
+      hrDeletedEmployeeIdsRef.current.add(emp.employee_code);
+    }
+    const recycleEntry = await softDeleteUnifiedEmployeeProfile(
+      empSnapshot as any,
+      reason,
+      currentHrUser?.full_name || 'إدارة الموارد البشرية'
+    );
     try {
       await deleteItem.mutateAsync(emp.id);
     } catch {
       // handled by realErpDataStore
     }
     setEmployeesList((prev) => prev.filter((e) => e.id !== emp.id));
+    setAllGroupEmployees((prev) => prev.filter((e) => e.id !== emp.id));
+    if (selectedEmpFor360?.id === emp.id) {
+      setSelectedEmpFor360(null);
+    }
+
+    const recorded = recordHrReversibleAction({
+      kind: 'DELETE_EMPLOYEE',
+      labelAr: `حذف الموظف (${emp.name})`,
+      summaryAr: `تم نقل ملف الموظف (${emp.name} — ${emp.employee_code}) إلى سلة الاسترجاع`,
+      actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+      companyId: emp.company_id || effectiveCompanyCode,
+      deletedBundle: {
+        employee: empSnapshot,
+        recycleEntry,
+      },
+    });
+    showActionUndoBanner(recorded);
+
     addNotification({
-      title: 'نقل ملف الموظف إلى سلة الاستعادة',
-      message: `تم أرشفة ملف الموظف (${emp.name}) في سلة المحذوفات المؤقتة (قابل للاستعادة لمدة 30 يوماً).`,
+      title: 'نقل ملف الموظف إلى سلة الاسترجاع',
+      message: `تم أرشفة ملف الموظف (${emp.name}) في سلة المحذوفات المؤقتة (قابل للاسترجاع لمدة 30 يوماً أو بالتراجع الفوري Ctrl+Z).`,
+      type: 'info',
+    });
+  };
+
+  const handleBulkDeleteEmployees = async (targets: EmployeeRecord[], reason?: string) => {
+    if (!targets || targets.length === 0) return;
+    const allowedTargets: EmployeeRecord[] = [];
+    const blockedNames: string[] = [];
+
+    for (const emp of targets) {
+      const safety = checkEmployeeDeleteSafety(emp as any, currentHrUser?.email);
+      if (safety.allowed) {
+        allowedTargets.push({ ...emp });
+      } else {
+        blockedNames.push(emp.name);
+      }
+    }
+
+    if (blockedNames.length > 0) {
+      addNotification({
+        title: 'استثناء حسابات محمية من الحذف الجماعي',
+        message: `تم استثناء (${blockedNames.join(' ، ')}) لحماية الحساب النشط أو السيادي.`,
+        type: 'warning',
+      });
+    }
+    if (allowedTargets.length === 0) return;
+
+    const deletedIdsSet = new Set(allowedTargets.map((e) => e.id));
+    const bundles: HrDeletedEmployeeBundle[] = [];
+
+    for (const emp of allowedTargets) {
+      hrLocalSavedEmployeesRef.current.delete(emp.id);
+      hrDeletedEmployeeIdsRef.current.add(emp.id);
+      if (emp.employee_code) {
+        hrDeletedEmployeeIdsRef.current.add(emp.employee_code);
+      }
+      const recycleEntry = await softDeleteUnifiedEmployeeProfile(
+        emp as any,
+        reason,
+        currentHrUser?.full_name || 'إدارة الموارد البشرية'
+      );
+      bundles.push({ employee: emp, recycleEntry });
+      try {
+        await deleteItem.mutateAsync(emp.id);
+      } catch {
+        // handled by realErpDataStore
+      }
+    }
+
+    setEmployeesList((prev) => prev.filter((e) => !deletedIdsSet.has(e.id)));
+    setAllGroupEmployees((prev) => prev.filter((e) => !deletedIdsSet.has(e.id)));
+    if (selectedEmpFor360 && deletedIdsSet.has(selectedEmpFor360.id)) {
+      setSelectedEmpFor360(null);
+    }
+
+    const recorded = recordHrReversibleAction({
+      kind: 'BULK_DELETE_EMPLOYEES',
+      labelAr: `حذف (${bundles.length}) موظفين`,
+      summaryAr: `تم نقل (${bundles.length}) ملفات موظفين دفعة واحدة إلى سلة الاسترجاع`,
+      actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+      companyId: effectiveCompanyCode,
+      deletedBundles: bundles,
+    });
+    showActionUndoBanner(recorded);
+
+    addNotification({
+      title: 'حذف جماعي آمن إلى سلة الاسترجاع',
+      message: `تم نقل (${bundles.length}) موظفين إلى سلة المحذوفات المؤقتة مع إمكانية التراجع الفوري دفعة واحدة.`,
       type: 'info',
     });
   };
@@ -1152,7 +1919,7 @@ export const HRPage: React.FC = () => {
     recordTitle: string,
     reason?: string
   ) => {
-    archiveRecordBeforeSoftDelete({
+    const recycleEntry = archiveRecordBeforeSoftDelete({
       tableName,
       record,
       recordTitle,
@@ -1161,6 +1928,22 @@ export const HRPage: React.FC = () => {
     });
     await realErpDataStore.deleteRecord(tableName, record.id);
     reloadHrData();
+
+    const recorded = recordHrReversibleAction({
+      kind: 'DELETE_SUB_RECORD',
+      labelAr: `حذف (${recordTitle})`,
+      summaryAr: `تم نقل السجل (${recordTitle}) إلى سلة المحذوفات المؤقتة`,
+      actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+      companyId: record.company_id || effectiveCompanyCode,
+      subRecordBundle: {
+        tableName,
+        record: { ...record },
+        recordTitle,
+        recycleEntry,
+      },
+    });
+    showActionUndoBanner(recorded);
+
     addNotification({
       title: 'نقل السجل إلى سلة المحذوفات',
       message: `تم نقل (${recordTitle}) إلى أرشيف الاستعادة المؤقت.`,
@@ -1170,17 +1953,342 @@ export const HRPage: React.FC = () => {
 
   const handleRestoreFromRecycleBin = async (entry: RecycleBinEntry) => {
     if (entry.tableName === 'hr_employees' || entry.tableName === 'employees') {
-      await restoreUnifiedEmployeeFromBin(entry);
+      if (entry.originalId) hrDeletedEmployeeIdsRef.current.delete(String(entry.originalId));
+      if (entry.payload?.id) hrDeletedEmployeeIdsRef.current.delete(String(entry.payload.id));
+      if (entry.payload?.employee_code) {
+        hrDeletedEmployeeIdsRef.current.delete(String(entry.payload.employee_code));
+      }
+      const restored = await restoreUnifiedEmployeeFromBin(entry);
+      if (restored) {
+        const empRec = restored as unknown as EmployeeRecord;
+        applyRestoredEmployeesToLocalState([empRec]);
+        const recorded = recordHrReversibleAction({
+          kind: 'RESTORE_EMPLOYEE',
+          labelAr: `استرجاع الموظف (${empRec.name})`,
+          summaryAr: `تم استرجاع ملف الموظف (${empRec.name} — ${empRec.employee_code}) إلى السجل النشط`,
+          actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+          companyId: empRec.company_id || effectiveCompanyCode,
+          deletedBundle: {
+            employee: { ...empRec },
+            recycleEntry: entry,
+          },
+        });
+        showActionUndoBanner(recorded);
+      } else {
+        reloadHrData();
+      }
     } else if (entry.payload) {
       await realErpDataStore.addRecord(entry.tableName, entry.payload as any);
+      reloadHrData();
     }
-    reloadHrData();
     addNotification({
-      title: 'تمت استعادة السجل بنجاح',
-      message: `تمت إعادة (${entry.recordTitle}) إلى جدول البيانات النشط.`,
+      title: 'تم استرجاع السجل بنجاح',
+      message: `تمت إعادة (${entry.recordTitle}) فوراً إلى جدول البيانات النشط.`,
       type: 'success',
     });
   };
+
+  const handleBatchRestoreFromRecycleBin = async (entries: RecycleBinEntry[]) => {
+    if (!entries || entries.length === 0) return;
+    const restoredEmployees: EmployeeRecord[] = [];
+    const bundles: HrDeletedEmployeeBundle[] = [];
+
+    for (const entry of entries) {
+      if (entry.tableName === 'hr_employees' || entry.tableName === 'employees') {
+        if (entry.originalId) hrDeletedEmployeeIdsRef.current.delete(String(entry.originalId));
+        if (entry.payload?.id) hrDeletedEmployeeIdsRef.current.delete(String(entry.payload.id));
+        if (entry.payload?.employee_code) {
+          hrDeletedEmployeeIdsRef.current.delete(String(entry.payload.employee_code));
+        }
+        const restored = await restoreUnifiedEmployeeFromBin(entry);
+        if (restored) {
+          const empRec = restored as unknown as EmployeeRecord;
+          restoredEmployees.push(empRec);
+          bundles.push({ employee: { ...empRec }, recycleEntry: entry });
+        }
+      } else if (entry.payload) {
+        await realErpDataStore.addRecord(entry.tableName, entry.payload as any);
+      }
+    }
+
+    if (restoredEmployees.length > 0) {
+      applyRestoredEmployeesToLocalState(restoredEmployees);
+      const recorded = recordHrReversibleAction({
+        kind: 'BULK_RESTORE_EMPLOYEES',
+        labelAr: `استرجاع (${restoredEmployees.length}) موظفين`,
+        summaryAr: `تم استرجاع (${restoredEmployees.length}) موظفين دفعة واحدة من سلة المحذوفات`,
+        actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+        companyId: effectiveCompanyCode,
+        deletedBundles: bundles,
+      });
+      showActionUndoBanner(recorded);
+    } else {
+      reloadHrData();
+    }
+
+    addNotification({
+      title: 'تم الاسترجاع الجماعي بنجاح',
+      message: `تمت استعادة (${entries.length}) سجل إلى الجداول النشطة فوراً.`,
+      type: 'success',
+    });
+  };
+
+  const handleUndoLastHrAction = useCallback(async () => {
+    if (isApplyingUndoRedo) return;
+    const action = popHrUndoAction();
+    if (!action) return;
+    setIsApplyingUndoRedo(true);
+    try {
+      if (action.kind === 'DELETE_EMPLOYEE' && action.deletedBundle) {
+        const { recycleEntry, employee } = action.deletedBundle;
+        popRecycleBinEntryForRestore(recycleEntry.binId);
+        if (employee?.id) hrDeletedEmployeeIdsRef.current.delete(String(employee.id));
+        if (employee?.employee_code) {
+          hrDeletedEmployeeIdsRef.current.delete(String(employee.employee_code));
+        }
+        const restored = await restoreUnifiedEmployeeFromBin(recycleEntry);
+        if (restored) {
+          applyRestoredEmployeesToLocalState([restored as unknown as EmployeeRecord]);
+        }
+      } else if (action.kind === 'BULK_DELETE_EMPLOYEES' && action.deletedBundles) {
+        const restoredBatch: EmployeeRecord[] = [];
+        for (const bundle of action.deletedBundles) {
+          popRecycleBinEntryForRestore(bundle.recycleEntry.binId);
+          if (bundle.employee?.id) {
+            hrDeletedEmployeeIdsRef.current.delete(String(bundle.employee.id));
+          }
+          if (bundle.employee?.employee_code) {
+            hrDeletedEmployeeIdsRef.current.delete(String(bundle.employee.employee_code));
+          }
+          const restored = await restoreUnifiedEmployeeFromBin(bundle.recycleEntry);
+          if (restored) {
+            restoredBatch.push(restored as unknown as EmployeeRecord);
+          }
+        }
+        applyRestoredEmployeesToLocalState(restoredBatch);
+      } else if (action.kind === 'CREATE_EMPLOYEE' && action.createdEmployee) {
+        const empId = String(action.createdEmployee.id || '');
+        if (empId) {
+          hrLocalSavedEmployeesRef.current.delete(empId);
+          hrDeletedEmployeeIdsRef.current.add(empId);
+          await realErpDataStore.deleteRecord('hr_employees', empId);
+          await realErpDataStore.deleteRecord('employees', empId);
+          setEmployeesList((prev) => prev.filter((e) => e.id !== empId));
+          setAllGroupEmployees((prev) => prev.filter((e) => e.id !== empId));
+          window.dispatchEvent(new Event('erp-data-updated'));
+        }
+      } else if (action.kind === 'UPDATE_EMPLOYEE' && action.beforeEmployee) {
+        const reverted = await saveUnifiedEmployeeProfile(
+          action.beforeEmployee,
+          action.afterEmployee || action.beforeEmployee,
+          'التراجع عن تعديل ملف الموظف'
+        );
+        const empRec = reverted as unknown as EmployeeRecord;
+        applyRestoredEmployeesToLocalState([empRec]);
+        if (selectedEmpFor360?.id === empRec.id) {
+          setSelectedEmpFor360(empRec);
+        }
+      } else if (action.kind === 'PROMOTE_EMPLOYEE' && action.beforeEmployee) {
+        if (action.promotionRecord?.id) {
+          await realErpDataStore.deleteRecord('hr_promotions', String(action.promotionRecord.id));
+          setPromotions((prev) => prev.filter((p) => p.id !== action.promotionRecord?.id));
+        }
+        const reverted = await saveUnifiedEmployeeProfile(
+          action.beforeEmployee,
+          action.afterEmployee || action.beforeEmployee,
+          'التراجع عن قرار الترقية'
+        );
+        applyRestoredEmployeesToLocalState([reverted as unknown as EmployeeRecord]);
+      } else if (action.kind === 'RESTORE_EMPLOYEE' && action.deletedBundle) {
+        const { employee, recycleEntry } = action.deletedBundle;
+        const empId = String(employee.id || recycleEntry.originalId || '');
+        reinsertRecycleBinEntry(recycleEntry);
+        if (empId) {
+          hrLocalSavedEmployeesRef.current.delete(empId);
+          hrDeletedEmployeeIdsRef.current.add(empId);
+          await realErpDataStore.deleteRecord('hr_employees', empId);
+          await realErpDataStore.deleteRecord('employees', empId);
+          setEmployeesList((prev) => prev.filter((e) => e.id !== empId));
+          setAllGroupEmployees((prev) => prev.filter((e) => e.id !== empId));
+        }
+      } else if (action.kind === 'BULK_RESTORE_EMPLOYEES' && action.deletedBundles) {
+        const idsToRemove = new Set<string>();
+        for (const bundle of action.deletedBundles) {
+          const empId = String(bundle.employee.id || bundle.recycleEntry.originalId || '');
+          reinsertRecycleBinEntry(bundle.recycleEntry);
+          if (empId) {
+            idsToRemove.add(empId);
+            hrLocalSavedEmployeesRef.current.delete(empId);
+            hrDeletedEmployeeIdsRef.current.add(empId);
+            await realErpDataStore.deleteRecord('hr_employees', empId);
+            await realErpDataStore.deleteRecord('employees', empId);
+          }
+        }
+        setEmployeesList((prev) => prev.filter((e) => !idsToRemove.has(e.id)));
+        setAllGroupEmployees((prev) => prev.filter((e) => !idsToRemove.has(e.id)));
+      } else if (action.kind === 'DELETE_SUB_RECORD' && action.subRecordBundle) {
+        popRecycleBinEntryForRestore(action.subRecordBundle.recycleEntry.binId);
+        await realErpDataStore.addRecord(
+          action.subRecordBundle.tableName,
+          action.subRecordBundle.record as any
+        );
+        reloadHrData();
+      }
+
+      pushHrRedoAction(action);
+      setRecentUndoBannerAction(null);
+      addNotification({
+        title: 'تم التراجع عن الإجراء بنجاح',
+        message: `تم عكس الإجراء (${action.labelAr}) وإعادة البيانات لحالتها السابقة فوراً.`,
+        type: 'success',
+      });
+    } finally {
+      setIsApplyingUndoRedo(false);
+    }
+  }, [
+    isApplyingUndoRedo,
+    applyRestoredEmployeesToLocalState,
+    selectedEmpFor360,
+    reloadHrData,
+    addNotification,
+  ]);
+
+  const handleRedoLastHrAction = useCallback(async () => {
+    if (isApplyingUndoRedo) return;
+    const action = popHrRedoAction();
+    if (!action) return;
+    setIsApplyingUndoRedo(true);
+    try {
+      if (action.kind === 'DELETE_EMPLOYEE' && action.deletedBundle) {
+        const { employee, recycleEntry } = action.deletedBundle;
+        const empId = String(employee.id || '');
+        reinsertRecycleBinEntry(recycleEntry);
+        if (empId) {
+          hrLocalSavedEmployeesRef.current.delete(empId);
+          hrDeletedEmployeeIdsRef.current.add(empId);
+          await realErpDataStore.deleteRecord('hr_employees', empId);
+          await realErpDataStore.deleteRecord('employees', empId);
+          setEmployeesList((prev) => prev.filter((e) => e.id !== empId));
+          setAllGroupEmployees((prev) => prev.filter((e) => e.id !== empId));
+        }
+      } else if (action.kind === 'BULK_DELETE_EMPLOYEES' && action.deletedBundles) {
+        const idsToRemove = new Set<string>();
+        for (const bundle of action.deletedBundles) {
+          const empId = String(bundle.employee.id || '');
+          reinsertRecycleBinEntry(bundle.recycleEntry);
+          if (empId) {
+            idsToRemove.add(empId);
+            hrLocalSavedEmployeesRef.current.delete(empId);
+            hrDeletedEmployeeIdsRef.current.add(empId);
+            await realErpDataStore.deleteRecord('hr_employees', empId);
+            await realErpDataStore.deleteRecord('employees', empId);
+          }
+        }
+        setEmployeesList((prev) => prev.filter((e) => !idsToRemove.has(e.id)));
+        setAllGroupEmployees((prev) => prev.filter((e) => !idsToRemove.has(e.id)));
+      } else if (action.kind === 'CREATE_EMPLOYEE' && action.createdEmployee) {
+        const saved = await saveUnifiedEmployeeProfile(
+          action.createdEmployee,
+          null,
+          'إعادة تطبيق إضافة الموظف'
+        );
+        applyRestoredEmployeesToLocalState([saved as unknown as EmployeeRecord]);
+      } else if (action.kind === 'UPDATE_EMPLOYEE' && action.afterEmployee) {
+        const saved = await saveUnifiedEmployeeProfile(
+          action.afterEmployee,
+          action.beforeEmployee || null,
+          'إعادة تطبيق تعديل ملف الموظف'
+        );
+        applyRestoredEmployeesToLocalState([saved as unknown as EmployeeRecord]);
+      } else if (action.kind === 'PROMOTE_EMPLOYEE' && action.afterEmployee) {
+        if (action.promotionRecord?.id) {
+          await realErpDataStore.addRecord('hr_promotions', action.promotionRecord as any);
+          setPromotions((prev) => [
+            action.promotionRecord as PromotionRecord,
+            ...prev.filter((p) => p.id !== action.promotionRecord?.id),
+          ]);
+        }
+        const saved = await saveUnifiedEmployeeProfile(
+          action.afterEmployee,
+          action.beforeEmployee || null,
+          'إعادة تطبيق قرار الترقية'
+        );
+        applyRestoredEmployeesToLocalState([saved as unknown as EmployeeRecord]);
+      } else if (action.kind === 'RESTORE_EMPLOYEE' && action.deletedBundle) {
+        popRecycleBinEntryForRestore(action.deletedBundle.recycleEntry.binId);
+        const restored = await restoreUnifiedEmployeeFromBin(action.deletedBundle.recycleEntry);
+        if (restored) {
+          applyRestoredEmployeesToLocalState([restored as unknown as EmployeeRecord]);
+        }
+      } else if (action.kind === 'BULK_RESTORE_EMPLOYEES' && action.deletedBundles) {
+        const restoredBatch: EmployeeRecord[] = [];
+        for (const bundle of action.deletedBundles) {
+          popRecycleBinEntryForRestore(bundle.recycleEntry.binId);
+          const restored = await restoreUnifiedEmployeeFromBin(bundle.recycleEntry);
+          if (restored) {
+            restoredBatch.push(restored as unknown as EmployeeRecord);
+          }
+        }
+        applyRestoredEmployeesToLocalState(restoredBatch);
+      } else if (action.kind === 'DELETE_SUB_RECORD' && action.subRecordBundle) {
+        reinsertRecycleBinEntry(action.subRecordBundle.recycleEntry);
+        await realErpDataStore.deleteRecord(
+          action.subRecordBundle.tableName,
+          String(action.subRecordBundle.record.id)
+        );
+        reloadHrData();
+      }
+
+      pushHrUndoActionDirect(action);
+      showActionUndoBanner(action);
+      addNotification({
+        title: 'تمت إعادة تطبيق الإجراء',
+        message: `تمت إعادة تنفيذ (${action.labelAr}) بنجاح.`,
+        type: 'info',
+      });
+    } finally {
+      setIsApplyingUndoRedo(false);
+    }
+  }, [
+    isApplyingUndoRedo,
+    applyRestoredEmployeesToLocalState,
+    reloadHrData,
+    showActionUndoBanner,
+    addNotification,
+  ]);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+      const isCtrlOrCmd = ev.ctrlKey || ev.metaKey;
+      if (!isCtrlOrCmd) return;
+      const keyLower = ev.key.toLowerCase();
+      if (keyLower === 'z' && !ev.shiftKey) {
+        if (undoActions.length > 0) {
+          ev.preventDefault();
+          void handleUndoLastHrAction();
+        }
+      } else if (keyLower === 'y' || (keyLower === 'z' && ev.shiftKey)) {
+        if (redoActions.length > 0) {
+          ev.preventDefault();
+          void handleRedoLastHrAction();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undoActions.length, redoActions.length, handleUndoLastHrAction, handleRedoLastHrAction]);
 
   const handleSaveLeavePolicySettings = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1334,12 +2442,12 @@ export const HRPage: React.FC = () => {
   const [gosiPostJuly2024, setGosiPostJuly2024] = useState<boolean>(false);
   const [gosiYear, setGosiYear] = useState<number>(() => new Date().getFullYear());
 
-  // Multi-Tenancy (company_id) Filter Helper with graceful fallback
+  // Multi-Tenancy (company_id) Filter Helper
   const companyScopedEmployees = useMemo(() => {
     if (!activeCompanyId || activeCompanyId === 'all') return employeesList;
-    const hasSpecific = employeesList.some((e) => e.company_id === activeCompanyId);
-    if (!hasSpecific) return employeesList;
-    return employeesList.filter((e) => !e.company_id || e.company_id === activeCompanyId);
+    return employeesList.filter(
+      (e) => !e.company_id || e.company_id === activeCompanyId || e.company_id === 'all'
+    );
   }, [employeesList, activeCompanyId]);
 
   // Keep modal employee selectors synced to real active employees instead of stale placeholder IDs
@@ -2377,7 +3485,10 @@ export const HRPage: React.FC = () => {
       e.job_title.toLowerCase().includes(q) ||
       (e.system_role && e.system_role.toLowerCase().includes(q));
     const matchesDept = deptFilter === 'ALL' || e.department === deptFilter;
-    const matchesStatus = statusFilter === 'ALL' || e.status === statusFilter;
+    const matchesStatus =
+      statusFilter === 'ALL' ||
+      e.status === statusFilter ||
+      (statusFilter === 'نشط' && (e.status === 'على رأس العمل' || e.status === 'فترة تجربة'));
     const matchesEmp = selectedEmployeeFilterId === 'ALL' || e.id === selectedEmployeeFilterId;
     return matchesSearch && matchesDept && matchesStatus && matchesEmp;
   });
@@ -2433,7 +3544,8 @@ export const HRPage: React.FC = () => {
     Boolean(searchQuery.trim()) ||
     deptFilter !== 'ALL' ||
     statusFilter !== 'ALL' ||
-    selectedEmployeeFilterId !== 'ALL';
+    selectedEmployeeFilterId !== 'ALL' ||
+    (!isSessionCompanyLocked && Boolean(activeCompanyId && activeCompanyId !== 'all'));
 
   // 5 Organized HR Tracks (Information Architecture)
   const hrTracks = [
@@ -2518,7 +3630,7 @@ export const HRPage: React.FC = () => {
   const activeTrack =
     hrTracks.find((tr) => tr.tabs.some((t) => t.id === activeTab)) || hrTracks[0];
 
-  const totalMonthlyPayroll = employeesList.reduce((sum, emp) => sum + (emp.salary || 0), 0);
+  const totalMonthlyPayroll = companyScopedEmployees.reduce((sum, emp) => sum + (emp.salary || 0), 0);
   const activeRequestsCount =
     vacations.length + advances.length + permissions.length + rewards.length;
 
@@ -2607,7 +3719,7 @@ export const HRPage: React.FC = () => {
                   ? 'bg-[#141414] border-[#141414] text-[#ffffff]'
                   : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] border-[#e0e0e0] text-[#141414]'
               }`}
-              title="مراسلات وقوالب بريد الموارد البشرية الرسمي — أ. ريم بن حسين (HR@kas.sa • نسخة Khalid@kas.sa)"
+              title="مراسلات وقوالب بريد الموارد البشرية الرسمي (HR@kas.sa • نسخة Khalid@kas.sa)"
             >
               <MailCheck className="w-3.5 h-3.5" />
               <span>بريد الموارد البشرية (HR@kas.sa)</span>
@@ -2621,6 +3733,41 @@ export const HRPage: React.FC = () => {
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>ملف حماية الأجور (.SIF)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleUndoLastHrAction()}
+              disabled={undoActions.length === 0 || isApplyingUndoRedo}
+              data-slot="hr-header-undo-btn"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-bold transition-colors ${
+                undoActions.length > 0 && !isApplyingUndoRedo
+                  ? 'bg-[#f3f3f3] hover:bg-[#e0e0e0] border-[#141414] text-[#141414] cursor-pointer'
+                  : 'bg-[#f3f3f3] border-[#e0e0e0] text-[#707070] opacity-60 cursor-not-allowed'
+              }`}
+              title={
+                undoActions[0]
+                  ? `التراجع عن آخر إجراء (Ctrl+Z): ${undoActions[0].labelAr}`
+                  : 'لا يوجد إجراء سابق للتراجع عنه حالياً (Ctrl+Z)'
+              }
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>تراجع{undoActions.length > 0 ? ` (${undoActions.length})` : ''}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowRecycleBinModal(true)}
+              data-slot="hr-header-recycle-bin-btn"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-bold transition-colors cursor-pointer ${
+                recycleBinTotalCount > 0
+                  ? 'bg-[#f3f3f3] hover:bg-[#e0e0e0] border-[#141414] text-[#141414]'
+                  : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] border-[#e0e0e0] text-[#141414]'
+              }`}
+              title="فتح سلة المحذوفات والاسترجاع الآمن (ملفات الموظفين والسجلات المحذوفة خلال 30 يوماً)"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>سلة الاسترجاع ({recycleBinTotalCount})</span>
             </button>
 
             <button
@@ -2753,6 +3900,64 @@ export const HRPage: React.FC = () => {
         )}
       </div>
 
+      {/* Instant Action Undo / Recovery Banner */}
+      {recentUndoBannerAction && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-slot="hr-instant-undo-banner"
+          className="bg-[#141414] text-[#ffffff] border border-[#141414] rounded-[20px] px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-[#262626] flex items-center justify-center shrink-0">
+              <RotateCcw className="w-4 h-4 text-[#ffffff]" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-[#ffffff] truncate">
+                {recentUndoBannerAction.summaryAr}
+              </div>
+              <div className="text-[11px] text-[#e0e0e0]">
+                يمكنك التراجع فوراً عن هذا الإجراء وإعادة البيانات كما كانت أو الضغط على (Ctrl+Z)
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              disabled={isApplyingUndoRedo}
+              onClick={() => void handleUndoLastHrAction()}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#ffffff] hover:bg-[#f3f3f3] text-[#141414] text-xs font-bold cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>تراجع فوراً عن الإجراء</span>
+            </button>
+
+            {(recentUndoBannerAction.kind === 'DELETE_EMPLOYEE' ||
+              recentUndoBannerAction.kind === 'BULK_DELETE_EMPLOYEES' ||
+              recentUndoBannerAction.kind === 'DELETE_SUB_RECORD') && (
+              <button
+                type="button"
+                onClick={() => setShowRecycleBinModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#262626] hover:bg-[#707070] text-[#ffffff] text-xs font-semibold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>سلة الاسترجاع ({recycleBinTotalCount})</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => showActionUndoBanner(null)}
+              aria-label="إخفاء شريط التراجع"
+              className="w-7 h-7 rounded-full bg-[#262626] hover:bg-[#707070] flex items-center justify-center text-[#ffffff] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 2. Unified 4-Card Monochrome KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-[#ffffff] border border-[#e0e0e0] rounded-[20px] p-4 flex flex-col justify-between">
@@ -2762,10 +3967,10 @@ export const HRPage: React.FC = () => {
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-bold text-[#141414] font-mono tabular-nums">
-              {employeesList.length}
+              {companyScopedEmployees.length}
             </span>
             <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] text-[#141414] text-[10px] font-bold">
-              {employeesList.filter((e) => e.status === 'نشط').length} نشط
+              {companyScopedEmployees.filter((e) => e.status === 'نشط').length} نشط
             </span>
           </div>
         </div>
@@ -2892,6 +4097,33 @@ export const HRPage: React.FC = () => {
               />
             </div>
 
+            {!isSessionCompanyLocked && (
+              <select
+                value={activeCompanyId || 'all'}
+                onChange={(e) => {
+                  const nextComp = e.target.value as any;
+                  setActiveCompanyId(nextComp);
+                  useAppStore.getState().setActiveCompanyId(nextComp);
+                  setSelectedEmployeeFilterId('ALL');
+                  setDeptFilter('ALL');
+                }}
+                aria-label="تصفية حسب الشركة"
+                className="h-8 px-3 rounded-full bg-[#141414] text-[#ffffff] border border-[#141414] text-xs font-semibold focus:outline-none cursor-pointer"
+              >
+                <option value="all" className="bg-[#ffffff] text-[#141414]">
+                  جميع شركات المجموعة ({allGroupEmployees.length || employeesList.length})
+                </option>
+                {visibleCompanyOptions.map((comp) => {
+                  const compCount = allGroupEmployees.filter((emp) => emp.company_id === comp.code).length;
+                  return (
+                    <option key={comp.code} value={comp.code} className="bg-[#ffffff] text-[#141414]">
+                      {comp.name} ({compCount})
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+
             <select
               value={selectedEmployeeFilterId}
               onChange={(e) => setSelectedEmployeeFilterId(e.target.value)}
@@ -2941,6 +4173,10 @@ export const HRPage: React.FC = () => {
                   setDeptFilter('ALL');
                   setStatusFilter('ALL');
                   setSelectedEmployeeFilterId('ALL');
+                  if (!isSessionCompanyLocked) {
+                    setActiveCompanyId('all');
+                    useAppStore.getState().setActiveCompanyId('all' as any);
+                  }
                 }}
                 className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-bold cursor-pointer"
               >
@@ -2956,8 +4192,9 @@ export const HRPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Above-the-Fold HR Live Network Display Screens Summary */}
-      {activeTab === 'employees' && (
+      {/* Above-the-Fold HR Live Network Display Screens Summary (auto-collapsed when 0 screens registered/discovered) */}
+      {activeTab === 'employees' &&
+        (hrSignageScreens.length > 0 || (hrNetworkScan?.summary?.discovered_count ?? 0) > 0) && (
         <div className="bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -3062,229 +4299,55 @@ export const HRPage: React.FC = () => {
         </div>
       )}
 
-      {/* Tab 1: Employees List */}
+      {/* Tab 1: Employees Cards, Grouped-by-Company Cards & Dense Table Workspace */}
       {activeTab === 'employees' && (
-        <div className="bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] overflow-hidden">
-          {/* Unified Smart Search & Filter Strip */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between p-4 border-b border-[#e0e0e0] bg-[#ffffff] gap-3">
-            <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative w-full sm:w-72">
-                <Search className="w-4 h-4 absolute right-3.5 top-2.5 text-[#707070]" />
-                <input
-                  type="text"
-                  aria-label="بحث بالاسم، الكود، الهوية، أو المسمى"
-                  placeholder="بحث بالاسم، الكود، الهوية، أو المسمى..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full h-9 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] pr-9 pl-3 text-xs text-[#141414] placeholder-[#707070] focus:outline-none focus:border-[#141414]"
-                />
-              </div>
-
-              {/* Department Filter Pills */}
-              <div className="flex items-center gap-1 flex-wrap" data-no-dyn-enhancer="true">
-                <button
-                  type="button"
-                  onClick={() => setDeptFilter('ALL')}
-                  className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition-colors cursor-pointer ${
-                    deptFilter === 'ALL'
-                      ? 'bg-[#141414] text-[#ffffff]'
-                      : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#707070]'
-                  }`}
-                >
-                  جميع الأقسام ({employeesList.length})
-                </button>
-                {uniqueDepartments.map((dept) => (
-                  <button
-                    key={dept}
-                    type="button"
-                    onClick={() => setDeptFilter(dept)}
-                    className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
-                      deptFilter === dept
-                        ? 'bg-[#141414] text-[#ffffff]'
-                        : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414]'
-                    }`}
-                  >
-                    {dept}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0" data-no-dyn-enhancer="true">
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                aria-label="تصفية حسب الحالة"
-                className="h-9 px-3 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-xs font-semibold text-[#141414] focus:outline-none"
-              >
-                <option value="ALL">جميع الحالات</option>
-                <option value="نشط">على رأس العمل (نشط)</option>
-                <option value="إجازة">في إجازة</option>
-              </select>
-
-              <span className="px-3 py-1.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[#141414] text-xs font-bold font-mono tabular-nums">
-                النتائج: {filteredEmployees.length}
-              </span>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs text-[#141414]">
-              <thead className="bg-[#f3f3f3] text-[#707070] font-bold border-b border-[#e0e0e0]">
-                <tr>
-                  <th className="p-3.5 sticky right-0 z-10 bg-[#f3f3f3]">كود واسم الموظف</th>
-                  <th className="p-3.5">رقم الهوية</th>
-                  <th className="p-3.5">المسمى والدرجة</th>
-                  <th className="p-3.5">القسم والفرع</th>
-                  <th className="p-3.5">الراتب الإجمالي</th>
-                  <th className="p-3.5">التوقيع القانوني</th>
-                  <th className="p-3.5">الحالة</th>
-                  <th className="p-3.5 text-center sticky left-0 z-10 bg-[#f3f3f3] border-r border-[#e0e0e0]">
-                    الإجراءات والملف الشامل
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#e0e0e0]">
-                {filteredEmployees.map((emp) => (
-                  <tr key={emp.id} className="group hover:bg-[#f3f3f3] transition-colors">
-                    <td className="p-3.5 sticky right-0 z-10 bg-[#ffffff] group-hover:bg-[#f3f3f3] border-l border-[#e0e0e0]">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedEmpFor360(emp)}
-                        className="flex items-center gap-2.5 text-right group cursor-pointer"
-                        title="اضغط لفتح ملف الموظف الشامل 360°"
-                      >
-                        <EmployeePhotoAvatar
-                          name={emp.name}
-                          role={emp.job_title}
-                          departmentId={emp.department}
-                          size="sm"
-                          status={emp.status === 'نشط' ? 'online' : 'none'}
-                        />
-                        <div>
-                          <div className="font-bold text-[#141414] group-hover:underline flex items-center gap-1.5 flex-wrap">
-                            <span>{emp.name}</span>
-                            <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[10px] font-mono text-[#141414]">
-                              {emp.employee_code}
-                            </span>
-                            <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[10px] font-mono text-[#707070]">
-                              {emp.company_id || 'SAF'}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-[#707070] font-mono">تاريخ التعيين: {emp.hire_date}</div>
-                        </div>
-                      </button>
-                    </td>
-                    <td className="p-3.5 font-mono text-[#707070]">{emp.national_id}</td>
-                    <td className="p-3.5">
-                      <div className="font-bold text-[#141414]">{emp.job_title}</div>
-                      <div className="text-[11px] text-[#707070] font-medium">{emp.grade || 'الدرجة الثالثة'}</div>
-                    </td>
-                    <td className="p-3.5">
-                      <div className="font-semibold text-[#141414]">{emp.department}</div>
-                      <div className="text-[11px] text-[#707070]">{emp.branch}</div>
-                    </td>
-                    <td className="p-3.5 font-mono font-bold text-[#141414] tabular-nums">{(emp.salary ?? 0).toLocaleString()} ⃁</td>
-                    <td className="p-3.5">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] text-[11px] font-bold">
-                        <Fingerprint className="w-3 h-3 text-[#141414]" />
-                        <span>موقّع ومعتمد</span>
-                      </span>
-                    </td>
-                    <td className="p-3.5">
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                        emp.status === 'نشط'
-                          ? 'bg-[#141414] text-[#ffffff]'
-                          : 'bg-[#f3f3f3] text-[#707070] border border-[#e0e0e0]'
-                      }`}>
-                        {emp.status}
-                      </span>
-                    </td>
-                    <td className="p-3.5 text-center sticky left-0 z-10 bg-[#ffffff] group-hover:bg-[#f3f3f3] border-r border-[#e0e0e0]">
-                      <div className="flex items-center justify-center gap-1.5 flex-wrap" data-no-dyn-enhancer="true">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedEmpFor360(emp)}
-                          className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-[11px] font-bold cursor-pointer transition-colors"
-                          title="فتح ملف الموظف الشامل 360°"
-                        >
-                          <UserCheck className="w-3 h-3" />
-                          <span>ملف 360°</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWelcomeTargetEmpId(emp.id);
-                            setActiveTab('hr-welcome-signage');
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-semibold cursor-pointer transition-colors"
-                          title="ترحيب بالموظف وإطلاق تبعيات المباشرة وبث شاشات الشركة"
-                        >
-                          <Tv className="w-3 h-3" />
-                          <span>ترحيب وبث TV</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedLetterModal({
-                              employee: emp,
-                              letterType: 'SALARY_CERTIFICATE',
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-semibold cursor-pointer transition-colors"
-                          title="إصدار وطباعة خطاب تعريف بالراتب"
-                        >
-                          <FileText className="w-3 h-3" />
-                          <span>تعريف راتب</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setStudioLetterEmp(emp)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-semibold cursor-pointer transition-colors"
-                          title="استوديو الخطابات الرسمية باسم شركة الموظف"
-                        >
-                          <FileSignature className="w-3 h-3" />
-                          <span>خطاب رسمي</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenPromotionModal(emp)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-[11px] font-semibold cursor-pointer transition-colors"
-                          title="ترقية الموظف"
-                        >
-                          <TrendingUp className="w-3 h-3" />
-                          <span>ترقية</span>
-                        </button>
-                        <RecordQuickActions
-                          sharePayload={{
-                            title: `بيان الموظف الرسمي — ${emp.name}`,
-                            recipientName: emp.name,
-                            recipientPhone: emp.phone,
-                            recipientEmail: emp.email,
-                            referenceNumber: emp.employee_code,
-                            entityOrRecord: emp,
-                            entityCode: emp.company_id || effectiveCompanyCode,
-                            moduleName: 'hr_employees',
-                            department: 'hr',
-                            summaryLines: [
-                              { label: 'المسمى الوظيفي', value: emp.job_title },
-                              { label: 'الإدارة', value: emp.department },
-                              { label: 'الفرع', value: emp.branch },
-                              { label: 'رصيد الإجازات', value: `${emp.leave_balance ?? 21} يوم` },
-                            ],
-                          }}
-                          onEdit={() => handleOpenAddOrEditEmployee(emp)}
-                          onDelete={(reason) => void handleDeleteEmployee(emp, reason)}
-                          deleteConfirmTitle={`نقل ملف الموظف (${emp.name}) إلى سلة المحذوفات المؤقتة`}
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <HrEmployeesCardsAndTableWorkspace
+          filteredEmployees={filteredEmployees}
+          allGroupEmployees={allGroupEmployees}
+          activeCompanyId={activeCompanyId || 'all'}
+          isSessionCompanyLocked={isSessionCompanyLocked}
+          visibleCompanyOptions={visibleCompanyOptions}
+          effectiveCompanyCode={effectiveCompanyCode}
+          revealPii={revealPii}
+          onToggleRevealPii={() => setRevealPii((prev) => !prev)}
+          onSelectCompany={(nextComp) => {
+            setActiveCompanyId(nextComp as any);
+            useAppStore.getState().setActiveCompanyId(nextComp as any);
+            setSelectedEmployeeFilterId('ALL');
+            setDeptFilter('ALL');
+          }}
+          onOpen360={(emp) => setSelectedEmpFor360(emp)}
+          onOpenEdit={(emp) => handleOpenAddOrEditEmployee(emp)}
+          onOpenStudioLetter={(emp) => setStudioLetterEmp(emp)}
+          onOpenSalaryCertificate={(emp) =>
+            setSelectedLetterModal({
+              employee: emp,
+              letterType: 'SALARY_CERTIFICATE',
+            })
+          }
+          onOpenPromotion={(emp) => handleOpenPromotionModal(emp)}
+          onOpenWelcomeTv={(emp) => {
+            setWelcomeTargetEmpId(emp.id);
+            setActiveTab('hr-welcome-signage');
+          }}
+          onOpenDirectEmail={(emp) => {
+            setReemEmailDraft({
+              recipientEmail: emp.email,
+              recipientNameAr: emp.name,
+            });
+            setActiveTab('reem-hr-emails');
+          }}
+          onDeleteEmployee={(emp, reason) => void handleDeleteEmployee(emp, reason)}
+          onBulkDeleteEmployees={(emps, reason) => void handleBulkDeleteEmployees(emps, reason)}
+          onOpenRecycleBin={() => setShowRecycleBinModal(true)}
+          recycleBinCount={recycleBinEmployeesCount}
+          undoCount={undoActions.length}
+          lastUndoLabel={undoActions[0]?.labelAr || null}
+          canRedo={redoActions.length > 0}
+          lastRedoLabel={redoActions[0]?.labelAr || null}
+          onUndoLastAction={() => void handleUndoLastHrAction()}
+          onRedoLastAction={() => void handleRedoLastHrAction()}
+        />
       )}
 
       {/* Tab: Signatures & Legal Agreements Vault */}
@@ -3979,9 +5042,20 @@ export const HRPage: React.FC = () => {
                       <td className="p-3.5 font-semibold text-[#141414]">{sanc.sanction_type}</td>
                       <td className="p-3.5 font-mono font-bold text-[#141414]">{sanc.amount.toLocaleString()} ⃁</td>
                       <td className="p-3.5 font-mono text-[#707070]">{sanc.date}</td>
-                      <td className="p-3.5"><Badge text={sanc.deduct_from_salary ? 'نعم - آلي' : 'إنذار فقط'} type={sanc.deduct_from_salary ? 'danger' : 'shade'} /></td>
+                      <td className="p-3.5"><Badge text={sanc.deduct_from_salary ? 'خصم آلي' : 'إنذار فقط'} type={sanc.deduct_from_salary ? 'warning' : 'shade'} /></td>
                       <td className="p-3.5 text-[#707070] max-w-xs leading-relaxed">{sanc.reason}</td>
-                      <td className="p-3.5"><Badge text={sanc.status} type="danger" /></td>
+                      <td className="p-3.5">
+                        <Badge
+                          text={sanc.status}
+                          type={
+                            String(sanc.status || '').includes('ملغ')
+                              ? 'shade'
+                              : String(sanc.status || '').includes('منفذ') || String(sanc.status || '').includes('معتمد')
+                              ? 'info'
+                              : 'danger'
+                          }
+                        />
+                      </td>
                       <td className="p-3.5 text-center">
                         <RecordQuickActions
                           sharePayload={{
@@ -4947,6 +6021,7 @@ export const HRPage: React.FC = () => {
           initialEmployeeId={welcomeTargetEmpId}
           initialSubTab={activeTab === 'welcome-screens' ? 'SIGNAGE_SCREENS' : 'WELCOME_CONSEQUENCES'}
           onSyncedToPayroll={() => reloadHrData()}
+          onOpenAddNewEmployee={() => handleOpenAddOrEditEmployee()}
         />
       )}
 
@@ -5479,10 +6554,28 @@ export const HRPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-[#141414] mb-1">الشركة / المنشأة *</label>
                   <select
                     value={empCompanyCode}
-                    onChange={(e) => setEmpCompanyCode(e.target.value as CanonicalEntityCode)}
-                    className="w-full bg-[#f3f3f3] border border-[#141414] rounded-2xl py-2 px-3 text-xs font-bold text-[#141414] focus:outline-none"
+                    disabled={Boolean(isSessionCompanyLocked && activeCompanyId && activeCompanyId !== 'all')}
+                    onChange={(e) => {
+                      const nextComp = e.target.value as CanonicalEntityCode;
+                      setEmpCompanyCode(nextComp);
+                      if (!editingEmpRecord && (!empCode.trim() || /^EMP-[A-Z]+-\d+$/i.test(empCode.trim()))) {
+                        setEmpCode(
+                          generateNextUniqueEmployeeCode(nextComp, [
+                            ...allKnownEmployeesRef.current,
+                            ...employeesList,
+                          ])
+                        );
+                      }
+                    }}
+                    className="w-full bg-[#f3f3f3] border border-[#141414] rounded-2xl py-2 px-3 text-xs font-bold text-[#141414] focus:outline-none disabled:opacity-75"
                   >
-                    {ALL_ENTITY_OPTIONS.map((opt) => (
+                    {ALL_ENTITY_OPTIONS.filter(
+                      (opt) =>
+                        !isSessionCompanyLocked ||
+                        !activeCompanyId ||
+                        activeCompanyId === 'all' ||
+                        opt.code === activeCompanyId
+                    ).map((opt) => (
                       <option key={opt.code} value={opt.code}>
                         {opt.labelAr} — س.ت: {opt.crNumber}
                       </option>
@@ -5550,13 +6643,31 @@ export const HRPage: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#141414] mb-1">رقم الهوية الوطنية / الإقامة *</label>
+                  <div className="flex items-center justify-between mb-1 gap-1">
+                    <label className="block text-xs font-semibold text-[#141414]">رقم الهوية الوطنية / الإقامة *</label>
+                    {classifyNationalOrResidentId(nationalId).badgeAr && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#e0e0e0] text-[#141414]">
+                        {classifyNationalOrResidentId(nationalId).badgeAr}
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="text"
                     required
-                    placeholder="10XXXXXXXX"
+                    inputMode="numeric"
+                    placeholder="10XXXXXXXX أو رقم مقيم (2 / 3 / 4...)"
                     value={nationalId}
-                    onChange={(e) => setNationalId(e.target.value)}
+                    onChange={(e) => {
+                      const classified = classifyNationalOrResidentId(e.target.value);
+                      setNationalId(classified.cleaned);
+                      if (classified.cleaned) {
+                        if (!classified.isSaudiNational && empNationality.trim() === 'سعودي') {
+                          setEmpNationality('مقيم');
+                        } else if (classified.isSaudiNational && empNationality.trim() === 'مقيم') {
+                          setEmpNationality('سعودي');
+                        }
+                      }
+                    }}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none"
                   />
                 </div>
@@ -5595,25 +6706,77 @@ export const HRPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#141414] mb-1">رقم الجوال (للواتساب والتنبيهات)</label>
+                  <div className="flex items-center justify-between mb-1 gap-1">
+                    <label className="block text-xs font-semibold text-[#141414]">
+                      البريد الوظيفي الجديد للدخول (@kas.sa) — يُنشأ تلقائياً
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmpEmailManuallyEdited(false);
+                        const existingEmails = [...allKnownEmployeesRef.current, ...employeesList]
+                          .map((x: { email?: string }) => x.email || '')
+                          .filter(Boolean);
+                        setEmpEmail(
+                          generateOfficialKasCorporateEmail({
+                            nameAr: name.trim(),
+                            nameEn: empNameEn.trim(),
+                            employeeCode: empCode,
+                            companyCode: empCompanyCode,
+                            existingEmails,
+                          })
+                        );
+                      }}
+                      className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#e0e0e0] hover:bg-[#d4d4d4] text-[#141414] cursor-pointer"
+                    >
+                      توليد @kas.sa
+                    </button>
+                  </div>
                   <input
-                    type="tel"
-                    placeholder="05XXXXXXXX"
-                    value={empPhone}
-                    onChange={(e) => setEmpPhone(e.target.value)}
+                    type="email"
+                    dir="ltr"
+                    placeholder="ahmed.topaz@kas.sa"
+                    value={empEmail}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setEmpEmail(v);
+                      setEmpEmailManuallyEdited(Boolean(v.trim()));
+                    }}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#141414] mb-1">البريد الإلكتروني الرسمي</label>
+                  <div className="flex items-center justify-between mb-1 gap-1">
+                    <label className="block text-xs font-semibold text-[#141414]">
+                      البريد الشخصي للموظف (لإرسال الإيميل وكلمة المرور إليه فوراً)
+                    </label>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#f0f0f0] text-[#707070]">
+                      اختياري / Gmail أو Outlook
+                    </span>
+                  </div>
                   <input
                     type="email"
-                    placeholder="employee@company.sa"
-                    value={empEmail}
-                    onChange={(e) => setEmpEmail(e.target.value)}
+                    dir="ltr"
+                    placeholder="employee@gmail.com"
+                    value={empPersonalEmail}
+                    onChange={(e) => setEmpPersonalEmail(e.target.value)}
+                    className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#141414] mb-1">رقم الجوال (للواتساب والتنبيهات)</label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    placeholder="05XXXXXXXX"
+                    value={empPhone}
+                    onChange={(e) => setEmpPhone(normalizeAsciiDigits(e.target.value))}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs text-[#141414] font-mono focus:border-[#141414] focus:outline-none"
                   />
                 </div>
@@ -5753,7 +6916,8 @@ export const HRPage: React.FC = () => {
                 <div>
                   <label className="block text-xs font-semibold text-[#141414] mb-1">الراتب الإجمالي المسجل (⃁) *</label>
                   <input
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
                     required
                     data-slot="hr-emp-salary-input"
                     value={salary}
@@ -5883,16 +7047,89 @@ export const HRPage: React.FC = () => {
                         </select>
                       </div>
 
-                      {!editingEmpRecord && (
+                      {editingEmpRecord && !findAllowedKasEmployee(empEmail || editingEmpRecord.email || '') && (
                         <div className="flex items-center">
-                          <label className="flex items-center gap-2 cursor-pointer mt-4">
+                          <label className="flex items-center gap-2 cursor-pointer bg-white border border-[#e0e0e0] rounded-2xl px-3 py-2 w-full">
+                            <input
+                              type="checkbox"
+                              checked={reissueExistingPassword}
+                              onChange={(e) => setReissueExistingPassword(e.target.checked)}
+                              className="rounded text-[#141414] focus:ring-0 w-4 h-4"
+                            />
+                            <span className="text-xs font-bold text-[#141414]">
+                              إصدار كلمة مرور جديدة وتفعيل الدخول على الدومين (kas-erp.com) وإرسالها للموظف
+                            </span>
+                          </label>
+                        </div>
+                      )}
+
+                      {(!editingEmpRecord ||
+                        (reissueExistingPassword &&
+                          !findAllowedKasEmployee(empEmail || editingEmpRecord?.email || ''))) && (
+                        <div className={`space-y-1.5 ${editingEmpRecord ? 'md:col-span-2' : ''}`}>
+                          <div className="flex items-center justify-between">
+                            <label className="block text-xs font-semibold text-[#141414]">
+                              {editingEmpRecord
+                                ? 'كلمة المرور الجديدة المعتمدة لدخول الموظف على الدومين'
+                                : 'كلمة المرور المبدئية لدخول الموظف الجديد'}
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setEmpInitialPassword(generateStrongClientPassword())}
+                                className="px-2 py-0.5 rounded-full bg-white border border-[#e0e0e0] text-[10px] font-bold text-[#141414] cursor-pointer"
+                              >
+                                توليد جديد
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetMail =
+                                    empEmail.trim() ||
+                                    buildSuggestedKasCorporateEmail(
+                                      empNameEn.trim() || name.trim(),
+                                      empCode,
+                                      empCompanyCode
+                                    );
+                                  void navigator.clipboard
+                                    ?.writeText(`البريد: ${targetMail}\nكلمة المرور: ${empInitialPassword}`)
+                                    .then(() => {
+                                      setEmpPasswordCopied(true);
+                                      window.setTimeout(() => setEmpPasswordCopied(false), 2000);
+                                    });
+                                }}
+                                className="px-2 py-0.5 rounded-full bg-[#141414] text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                {empPasswordCopied ? 'تم النسخ' : 'نسخ بيانات الدخول'}
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={empInitialPassword}
+                            onChange={(e) => setEmpInitialPassword(e.target.value)}
+                            className="w-full bg-white border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs font-mono font-bold text-[#141414] focus:outline-none"
+                          />
+                          <label className="flex items-center gap-2 cursor-pointer pt-0.5">
+                            <input
+                              type="checkbox"
+                              checked={sendCredentialsEmail}
+                              onChange={(e) => setSendCredentialsEmail(e.target.checked)}
+                              className="rounded text-[#141414] focus:ring-0 w-4 h-4"
+                            />
+                            <span className="text-[11px] font-semibold text-[#141414]">
+                              إرسال البريد الوظيفي الجديد (@kas.sa) وكلمة المرور تلقائياً إلى إيميل الموظف فور الحفظ
+                            </span>
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer pt-0.5">
                             <input
                               type="checkbox"
                               checked={enable2FA}
                               onChange={(e) => setEnable2FA(e.target.checked)}
                               className="rounded text-[#141414] focus:ring-0 w-4 h-4"
                             />
-                            <span className="text-xs font-semibold text-[#141414]">
+                            <span className="text-[11px] font-semibold text-[#141414]">
                               تفعيل المصادقة الثنائية (2FA) والبصمة البيومترية للحساب
                             </span>
                           </label>
@@ -5978,6 +7215,16 @@ export const HRPage: React.FC = () => {
                 </div>
               </div>
 
+              {empFormError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-2xl bg-[#fdecea] border border-[#f5c2c7] text-[#b42318] text-xs font-bold flex items-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{empFormError}</span>
+                </div>
+              )}
+
               <div className="flex gap-3 justify-end pt-3 border-t border-[#e0e0e0]">
                 <button
                   type="button"
@@ -5989,14 +7236,186 @@ export const HRPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
+                  disabled={isSavingEmployee}
                   data-slot="hr-emp-save-btn"
-                  className="button-primary-pill"
+                  className="button-primary-pill disabled:opacity-60 disabled:cursor-not-allowed"
                   style={{ minHeight: '36px', padding: '6px 20px', fontSize: '13px' }}
                 >
-                  {editingEmpRecord ? 'حفظ كافة التعديلات في ملف الموظف' : 'حفظ وتسجيل الموظف والمسمى الجديد'}
+                  {isSavingEmployee
+                    ? 'جاري الحفظ والتسجيل...'
+                    : editingEmpRecord
+                      ? 'حفظ كافة التعديلات في ملف الموظف'
+                      : 'حفظ وتسجيل الموظف والمسمى الجديد'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Post-Save Issued Corporate Email & Initial Password Summary Modal */}
+      {issuedCredentialsModal && (
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[2060] flex items-center justify-center p-4"
+          dir="rtl"
+          data-erp-modal-overlay="true"
+          data-slot="issued-employee-credentials-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIssuedCredentialsModal(null);
+          }}
+        >
+          <div className="w-full max-w-lg bg-white rounded-[24px] border border-[#e0e0e0] overflow-hidden font-sans">
+            <div className="p-5 bg-[#f3f3f3] border-b border-[#e0e0e0] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <MailCheck className="w-5 h-5 text-[#141414]" />
+                <div>
+                  <h3 className="font-bold text-sm text-[#141414]">
+                    تم إنشاء البريد الوظيفي الجديد واعتماد كلمة المرور
+                  </h3>
+                  <p className="text-[11px] text-[#707070]">
+                    {issuedCredentialsModal.employeeName} ({issuedCredentialsModal.employeeCode}) —{' '}
+                    {issuedCredentialsModal.companyNameAr}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIssuedCredentialsModal(null)}
+                className="p-1.5 rounded-full text-[#707070] hover:text-[#141414] hover:bg-[#e0e0e0] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 bg-white text-[#141414]">
+              <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#707070] font-semibold">البريد الوظيفي للدخول:</span>
+                  <span dir="ltr" className="font-mono font-bold text-[#141414]">
+                    {issuedCredentialsModal.corporateEmail}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#707070] font-semibold">اسم المستخدم:</span>
+                  <span dir="ltr" className="font-mono font-bold text-[#141414]">
+                    {issuedCredentialsModal.corporateEmail.split('@')[0]}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#707070] font-semibold">كلمة المرور المبدئية:</span>
+                  <span
+                    dir="ltr"
+                    className="font-mono font-bold text-[#141414] bg-white px-2.5 py-1 rounded-xl border border-[#e0e0e0]"
+                  >
+                    {issuedCredentialsModal.initialPassword}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#707070] font-semibold">رابط بوابة النظام:</span>
+                  <span dir="ltr" className="font-mono font-semibold text-[#141414]">
+                    https://kas-erp.com
+                  </span>
+                </div>
+              </div>
+
+               <div className="p-3.5 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#e0e0e0]">
+                  <span className="font-bold text-[#141414]">حالة التفعيل السحابي على الدومين (kas-erp.com):</span>
+                  <span className="font-bold text-[#141414]">
+                    {issuedCredentialsModal.cloudProvisioned !== false
+                      ? 'مفعّل وجاهز للدخول عبر الدومين'
+                      : `تنبيه مزامنة: ${issuedCredentialsModal.cloudError || 'تأكد من الاتصال السحابي'}`}
+                  </span>
+                </div>
+                {issuedCredentialsModal.emailSent ? (
+                  <div className="flex items-start gap-2 text-[#141414]">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#141414]" />
+                    <div>
+                      <div className="font-bold">تم إرسال البريد الوظيفي وكلمة المرور تلقائياً عبر البريد الإلكتروني</div>
+                      <div className="text-[11px] text-[#707070] font-mono mt-0.5" dir="ltr">
+                        {issuedCredentialsModal.deliveredTo.join(', ')}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-2 text-[#141414]">
+                    <Mail className="w-4 h-4 shrink-0 mt-0.5 text-[#141414]" />
+                    <div>
+                      <div className="font-bold">
+                        تم تفعيل حساب الدخول وحفظ نسخة الترحيب في صندوق صادر الموارد البشرية
+                      </div>
+                      {issuedCredentialsModal.emailError && (
+                        <div className="text-[11px] text-[#707070] mt-0.5">
+                          ملاحظة الإرسال الخارجي: {issuedCredentialsModal.emailError}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#e0e0e0]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const msg = [
+                      `مرحباً ${issuedCredentialsModal.employeeName}،`,
+                      `تم إنشاء حسابك الرسمي في منظومة مجموعة خالد السليم (${issuedCredentialsModal.companyNameAr}):`,
+                      `البريد الوظيفي: ${issuedCredentialsModal.corporateEmail}`,
+                      `كلمة المرور المبدئية: ${issuedCredentialsModal.initialPassword}`,
+                      `الرقم الوظيفي: ${issuedCredentialsModal.employeeCode}`,
+                      `رابط الدخول: https://kas-erp.com`,
+                    ].join('\n');
+                    void navigator.clipboard?.writeText(msg).then(() => {
+                      setIssuedCredentialsCopied(true);
+                      window.setTimeout(() => setIssuedCredentialsCopied(false), 2500);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-xs font-bold text-[#141414] cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{issuedCredentialsCopied ? 'تم نسخ بيانات الدخول' : 'نسخ بيانات الدخول'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rawDigits = String(issuedCredentialsModal.phone || '').replace(/\D/g, '');
+                    const waPhone = rawDigits.startsWith('966')
+                      ? rawDigits
+                      : rawDigits.startsWith('05') && rawDigits.length === 10
+                        ? `966${rawDigits.slice(1)}`
+                        : rawDigits.startsWith('5') && rawDigits.length === 9
+                          ? `966${rawDigits}`
+                          : '';
+                    const waText = [
+                      `مرحباً ${issuedCredentialsModal.employeeName}،`,
+                      `تم اعتماد حسابك الرسمي في منظومة ${issuedCredentialsModal.companyNameAr}:`,
+                      `- البريد الوظيفي للدخول: ${issuedCredentialsModal.corporateEmail}`,
+                      `- كلمة المرور المبدئية: ${issuedCredentialsModal.initialPassword}`,
+                      `- الرقم الوظيفي: ${issuedCredentialsModal.employeeCode}`,
+                      `- بوابة الدخول: https://kas-erp.com`,
+                    ].join('\n');
+                    const url =
+                      waPhone && waPhone !== '966500000000'
+                        ? `https://wa.me/${waPhone}?text=${encodeURIComponent(waText)}`
+                        : `https://wa.me/?text=${encodeURIComponent(waText)}`;
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-xs font-bold text-[#141414] cursor-pointer"
+                >
+                  <span>إرسال عبر واتساب</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIssuedCredentialsModal(null)}
+                  className="px-5 py-2 rounded-full bg-[#141414] text-white text-xs font-bold cursor-pointer"
+                >
+                  تم
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -6644,7 +8063,7 @@ export const HRPage: React.FC = () => {
                       <div className="text-[11px] font-bold text-[#141414]">
                         اعتماد:{' '}
                         {agreementIncludeReemSig
-                          ? 'مديرة الموارد البشرية — أ. ريم احمد بن حسين (HR@kas.sa)'
+                          ? 'إدارة الموارد البشرية (HR@kas.sa)'
                           : agreementBranding.hrIssuerTitleAr}
                       </div>
                       <div className="font-mono text-[10px] text-[#707070]">
@@ -6733,9 +8152,25 @@ export const HRPage: React.FC = () => {
           employee={selectedEmpFor360 as any}
           onClose={() => setSelectedEmpFor360(null)}
           onEmployeeUpdated={(upd) => {
-            setSelectedEmpFor360(upd as EmployeeRecord);
+            const before360 = { ...selectedEmpFor360 };
+            const after360 = upd as EmployeeRecord;
+            setSelectedEmpFor360(after360);
+            hrLocalSavedEmployeesRef.current.set(after360.id, after360);
+            const act = recordHrReversibleAction({
+              kind: 'UPDATE_EMPLOYEE',
+              labelAr: `تعديل ملف الموظف (${after360.name})`,
+              summaryAr: `تم حفظ تعديلات الملف الرقمي 360° للموظف (${after360.name})`,
+              actorName: currentHrUser?.full_name || 'إدارة الموارد البشرية',
+              companyId: after360.company_id || effectiveCompanyCode,
+              beforeEmployee: before360,
+              afterEmployee: { ...after360 },
+            });
+            showActionUndoBanner(act);
             reloadHrData();
           }}
+          onDeleteEmployee={(empToDel, reason) =>
+            void handleDeleteEmployee(empToDel as EmployeeRecord, reason)
+          }
         />
       )}
 
@@ -7215,6 +8650,7 @@ export const HRPage: React.FC = () => {
         isOpen={showRecycleBinModal}
         onClose={() => setShowRecycleBinModal(false)}
         onRestoreEntry={(entry) => void handleRestoreFromRecycleBin(entry)}
+        onRestoreBatch={(entries) => void handleBatchRestoreFromRecycleBin(entries)}
       />
 
       {/* Modal: Saudi Labor Law Leave Policy Settings */}

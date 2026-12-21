@@ -11,7 +11,12 @@ import {
   AccountType 
 } from '../../types/iam';
 import { useAppStore } from '../../stores/appStore';
-import { useModuleVisibilityStore } from '../../services/moduleVisibility';
+import {
+  useModuleVisibilityStore,
+  normalizeEmployeeVisibilityKey,
+  type VisibilityDepartmentId,
+} from '../../services/moduleVisibility';
+import { authService } from '../../services/authService';
 
 interface UserScopeEditModalProps {
   user: IamUser;
@@ -20,10 +25,11 @@ interface UserScopeEditModalProps {
 }
 
 const ALL_COMPANIES = [
-  { code: 'SAF', name: 'شركة الصفا الماسي للاستقدام (SAF RC01)' },
-  { code: 'YAQ', name: 'شركة الياقوت الشرقية للتشغيل والتأجير (YAQ RC02)' },
-  { code: 'TOP', name: 'شركة توب تالنت الدولية للتوظيف (TOP RC03)' },
-  { code: 'KAS', name: 'مؤسسة كاس وسحابة اعتماد للمنافسات والتشغيل (KAS RC04)' },
+  { code: 'SAF', name: 'شركة السفير الماسي للاستقدام (SAF RC01)' },
+  { code: 'YAQ', name: 'شركة ياقوت نجد للتشغيل والتأجير (YAQ RC02)' },
+  { code: 'TOP', name: 'شركة توباز للاستقدام (TOP RC03)' },
+  { code: 'KAS', name: 'شركة كاس للتجارة والمنافسات (KAS RC04)' },
+  { code: 'DAR', name: 'دار الرواد لمراكز الإيواء والخدمات اللوجستية (DAR RC05)' },
 ];
 
 const ALL_BRANCHES = [
@@ -34,15 +40,60 @@ const ALL_BRANCHES = [
 ];
 
 const ALL_DEPARTMENTS = [
-  { id: 'DEPT-HR', name: 'إدارة الموارد البشرية وشؤون الموظفين (HR)' },
-  { id: 'DEPT-FIN', name: 'الإدارة المالية والمحاسبة والفوترة (Finance)' },
-  { id: 'DEPT-REC', name: 'إدارة الاستقدام والتشغيل والتأشيرات (Recruitment)' },
-  { id: 'DEPT-RENT', name: 'إدارة التأجير والتشغيل السكني والمهني (Rental)' },
-  { id: 'DEPT-CRM', name: 'إدارة علاقات العملاء وخدمة ما بعد البيع (CRM)' },
-  { id: 'DEPT-SHL', name: 'إدارة الإيواء والرعاية الإنسانية (Shelter)' },
-  { id: 'DEPT-TEND', name: 'إدارة المناقصات وعقود سحابة اعتماد (Tenders/BOQ)' },
-  { id: 'DEPT-LEGAL', name: 'الشؤون القانونية والامتثال العمالي (Legal)' },
-  { id: 'DEPT-IT', name: 'تقنية المعلومات وأمن البيانات (IT & Security)' },
+  { id: 'DEPT-HOSP', name: 'إدارة الضيافة وطلبات المكاتب والكوفي (Hospitality)', grantModuleId: 'hospitality' },
+  { id: 'DEPT-HR', name: 'إدارة الموارد البشرية وشؤون الموظفين (HR)', grantModuleId: 'dept-6-hr' },
+  { id: 'DEPT-FIN', name: 'الإدارة المالية والمحاسبة والفوترة (Finance)', grantModuleId: 'dept-2-finance' },
+  { id: 'DEPT-REC', name: 'إدارة الاستقدام والتشغيل والتأشيرات (Recruitment)', grantModuleId: 'dept-3-recruitment' },
+  { id: 'DEPT-RENT', name: 'إدارة التأجير والتشغيل السكني والمهني (Rental)', grantModuleId: 'dept-4-rental' },
+  { id: 'DEPT-ATS', name: 'المتابعة الخارجية والفرز والوكلاء (ATS)', grantModuleId: 'dept-5-ats' },
+  { id: 'DEPT-CRM', name: 'إدارة علاقات العملاء والتسويق (CRM)', grantModuleId: 'dept-7-crm' },
+  { id: 'DEPT-SHL', name: 'إدارة الإيواء والرعاية الإنسانية (Shelter)', grantModuleId: 'dept-8-shelter' },
+  { id: 'DEPT-TEND', name: 'إدارة المناقصات وعقود سحابة اعتماد (Tenders/BOQ)', grantModuleId: 'dept-9-tenders' },
+  { id: 'DEPT-LEGAL', name: 'الشؤون القانونية والامتثال العمالي (Legal)', grantModuleId: 'legal-compliance' },
+  { id: 'DEPT-IT', name: 'تقنية المعلومات وأمن البيانات (IT & Security)', grantModuleId: 'settings' },
+];
+
+const DIRECT_MODULE_GRANTS: { id: string; labelAr: string; descAr: string }[] = [
+  {
+    id: 'hospitality',
+    labelAr: 'إدارة الضيافة وطلبات الكوفي والمطبخ',
+    descAr: 'صلاحية إدارة كاملة لمنيو الضيافة، الأجهزة وQR، الأماكن، المحطات، والتقارير عبر شركات المجموعة.',
+  },
+  {
+    id: 'dept-6-hr',
+    labelAr: 'منظومة الموارد البشرية والرواتب (HR)',
+    descAr: 'سجل الموظفين، الحضور، الإجازات، ومسيرات حماية الأجور WPS.',
+  },
+  {
+    id: 'dept-3-recruitment',
+    labelAr: 'منظومة الاستقدام وعقود مساند',
+    descAr: 'العقود، الطلبات، تفاويض إنجاز، نقل الخدمات، ورحلات الوصول.',
+  },
+  {
+    id: 'dept-4-rental',
+    labelAr: 'منظومة التأجير والتشغيل المرن',
+    descAr: 'عقود التأجير الشهرية وبالساعة والباقات وكشوف التشغيل.',
+  },
+  {
+    id: 'dept-5-ats',
+    labelAr: 'المتابعة الخارجية وبنك السير والوكلاء (ATS)',
+    descAr: 'فرز السير الذاتية ومتابعة معاملات مساند والمكاتب الخارجية.',
+  },
+  {
+    id: 'dept-7-crm',
+    labelAr: 'العملاء والتسويق والشكاوى (CRM)',
+    descAr: 'سجل العملاء، مركز التسويق، الشكاوى، والتواصل الموحد.',
+  },
+  {
+    id: 'dept-8-shelter',
+    labelAr: 'مراكز الإيواء والتسكين والرعاية',
+    descAr: 'تسكين المقيمات، إدارة الغرف، الإعاشة، ومحاضر الخروج والترحيل.',
+  },
+  {
+    id: 'dept-2-finance',
+    labelAr: 'المركز المالي والمحاسبي وZATCA',
+    descAr: 'الأستاذ العام، السندات، الفوترة الضريبية ZATCA، ومراكز التكلفة.',
+  },
 ];
 
 const DATA_SCOPES: { level: DataScopeLevel; name: DataScopeName; ar: string; desc: string }[] = [
@@ -80,14 +131,35 @@ export const UserScopeEditModal: React.FC<UserScopeEditModalProps> = ({
       ? user.selectedBranches
       : ['BR-RUH', 'BR-JED', 'BR-DMM', 'SHL-RUH']
   );
-  const [selectedDepartments, setSelectedDepartments] = useState<string[]>(
-    user.selectedDepartments && user.selectedDepartments.length > 0
-      ? user.selectedDepartments
-      : ['DEPT-HR', 'DEPT-FIN', 'DEPT-REC']
+  const empVisibilityKey = normalizeEmployeeVisibilityKey(user.email || user.employeeNumber);
+  const existingEmpRule = empVisibilityKey
+    ? useModuleVisibilityStore.getState().employeeRules[empVisibilityKey]
+    : undefined;
+
+  const [selectedDepartments, setSelectedDepartments] = useState<string[]>(() => {
+    const initial =
+      user.selectedDepartments && user.selectedDepartments.length > 0
+        ? [...user.selectedDepartments]
+        : [];
+    if (existingEmpRule?.grantedIds?.includes('hospitality') && !initial.includes('DEPT-HOSP')) {
+      initial.push('DEPT-HOSP');
+    }
+    return initial;
+  });
+
+  const [grantedModules, setGrantedModules] = useState<string[]>(
+    () => existingEmpRule?.grantedIds || []
   );
 
   const [overrideReason, setOverrideReason] = useState(user.overrideReason || '');
   const [overrideExpiry, setOverrideExpiry] = useState(user.overrideExpiry || '');
+  const [saving, setSaving] = useState(false);
+
+  const handleToggleGrantedModule = (moduleId: string) => {
+    setGrantedModules((prev) =>
+      prev.includes(moduleId) ? prev.filter((m) => m !== moduleId) : [...prev, moduleId]
+    );
+  };
 
   const handleToggleCompany = (code: string) => {
     setSelectedCompanies(prev => 
@@ -102,12 +174,21 @@ export const UserScopeEditModal: React.FC<UserScopeEditModalProps> = ({
   };
 
   const handleToggleDepartment = (id: string) => {
-    setSelectedDepartments(prev => 
-      prev.includes(id) ? prev.filter(d => d !== id) : [...prev, id]
+    const deptMeta = ALL_DEPARTMENTS.find((d) => d.id === id);
+    const willSelect = !selectedDepartments.includes(id);
+    setSelectedDepartments((prev) =>
+      willSelect ? [...prev, id] : prev.filter((d) => d !== id)
     );
+    if (deptMeta?.grantModuleId === 'hospitality') {
+      setGrantedModules((prev) =>
+        willSelect
+          ? Array.from(new Set([...prev, 'hospitality']))
+          : prev.filter((m) => m !== 'hospitality')
+      );
+    }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (selectedCompanies.length === 0) {
@@ -119,6 +200,7 @@ export const UserScopeEditModal: React.FC<UserScopeEditModalProps> = ({
       return;
     }
 
+    setSaving(true);
     const updatedUser: IamUser = {
       ...user,
       fullName,
@@ -135,17 +217,54 @@ export const UserScopeEditModal: React.FC<UserScopeEditModalProps> = ({
       overrideExpiry,
     };
 
+    const actor = authService.getCurrentUser()?.email || 'a.salif.dev@kas.sa';
+    let syncWarning: string | null = null;
+
     if (email) {
-      void useModuleVisibilityStore
-        .getState()
-        .setEmployeeProfileOverride(email, { titleAr: jobTitle }, 'a.salif.dev@kas.sa');
+      const store = useModuleVisibilityStore.getState();
+      const normKey = normalizeEmployeeVisibilityKey(email);
+      const prevHidden = store.employeeRules[normKey]?.hiddenIds || [];
+      const mergedGranted = Array.from(
+        new Set([
+          ...grantedModules,
+          ...(selectedDepartments.includes('DEPT-HOSP') ? ['hospitality'] : []),
+        ])
+      );
+      const cleanedHidden = prevHidden.filter((h) => !mergedGranted.includes(h));
+
+      const profilePatch: {
+        titleAr?: string;
+        departmentId?: VisibilityDepartmentId;
+        companyId?: string;
+      } = { titleAr: jobTitle };
+      if (accountType === 'Group Super Admin' || accountType === 'Board / Group Executive' || dataScope === 6) {
+        profilePatch.companyId = 'ALL';
+      } else if (selectedCompanies.length >= 5) {
+        profilePatch.companyId = 'ALL';
+      }
+
+      const [profRes, ruleRes] = await Promise.all([
+        store.setEmployeeProfileOverride(email, profilePatch, actor),
+        cleanedHidden.length === 0 && mergedGranted.length === 0
+          ? store.clearEmployeeRule(email)
+          : store.setEmployeeRule(
+              email,
+              { hiddenIds: cleanedHidden, grantedIds: mergedGranted },
+              actor
+            ),
+      ]);
+      if (!ruleRes.synced) syncWarning = ruleRes.error;
+      else if (!profRes.synced) syncWarning = profRes.error;
     }
 
     onSave(updatedUser);
+    setSaving(false);
     addNotification({
-      title: 'حفظ نطاق الصلاحيات',
-      message: `تم تحديث وضبط نطاقات الوصول للمستخدم (${fullName}) بنجاح.`,
-      type: 'success',
+      title: syncWarning ? 'تم الحفظ محلياً مع تنبيه سحابي' : 'حفظ نطاق الصلاحيات والمزامنة السحابية',
+      message: syncWarning
+        ? `تم تحديث صلاحيات (${fullName}) محلياً — ${syncWarning}`
+        : `تم تحديث ومزامنة نطاقات الوصول والوحدات الممنوحة للمستخدم (${fullName}) سحابياً بنجاح.`,
+      type: syncWarning ? 'warning' : 'success',
     });
     onClose();
   };
@@ -359,6 +478,50 @@ export const UserScopeEditModal: React.FC<UserScopeEditModalProps> = ({
             </div>
           </div>
 
+          {/* Section 5B: Direct Granular Module Grants (Synced to Cloud Visibility & Hospitality RLS) */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-[#141414]">
+              منح صلاحيات الوحدات الإضافية للموظف (تُفعّل فوراً في القائمة الجانبية وبوابة التطبيقات وقاعدة البيانات):
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {DIRECT_MODULE_GRANTS.map((mod) => {
+                const checked = grantedModules.includes(mod.id);
+                return (
+                  <button
+                    key={mod.id}
+                    type="button"
+                    onClick={() => handleToggleGrantedModule(mod.id)}
+                    className={`p-3 rounded-[16px] border text-right cursor-pointer flex items-start justify-between gap-2 transition-all ${
+                      checked
+                        ? 'border-[#141414] bg-[#141414] text-[#ffffff]'
+                        : 'border-[#e0e0e0] bg-[#ffffff] text-[#141414] hover:bg-[#f3f3f3]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold">{mod.labelAr}</div>
+                      <div
+                        className={`text-[10.5px] mt-0.5 leading-snug ${
+                          checked ? 'text-[#e0e0e0]' : 'text-[#707070]'
+                        }`}
+                      >
+                        {mod.descAr}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                        checked
+                          ? 'bg-[#ffffff] text-[#141414]'
+                          : 'bg-[#f3f3f3] text-[#707070] border border-[#e0e0e0]'
+                      }`}
+                    >
+                      {checked ? 'ممنوح' : 'منح +'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Section 6: Exceptions & Expiration Override */}
           <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] space-y-3">
             <div className="flex items-center gap-2">
@@ -402,11 +565,12 @@ export const UserScopeEditModal: React.FC<UserScopeEditModalProps> = ({
             </button>
             <button
               type="submit"
-              className="button-black-pill"
+              disabled={saving}
+              className="button-black-pill disabled:opacity-50"
               style={{ padding: '8px 24px', fontSize: '12px' }}
             >
               <Save className="w-4 h-4 ml-1" />
-              <span>حفظ واعتماد النطاقات</span>
+              <span>{saving ? 'جارٍ الحفظ والمزامنة...' : 'حفظ واعتماد النطاقات'}</span>
             </button>
           </div>
         </form>

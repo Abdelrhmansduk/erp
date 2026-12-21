@@ -50,15 +50,15 @@ const REMOVED_WORK_MODELS_PHRASE = [
 ].join(' ');
 
 describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
-  it('exposes exact REEM_HR_SIGNATORY and REEM_HR_PLAIN_SIGNATURE_BLOCK metadata', () => {
-    expect(REEM_HR_SIGNATORY.nameAr).toBe('ريم بن حسين');
-    expect(REEM_HR_SIGNATORY.fullNameAr).toBe('ريم احمد بن حسين');
-    expect(REEM_HR_SIGNATORY.titleAr).toBe('مديرة الموارد البشرية');
-    expect(REEM_HR_SIGNATORY.nameEn).toBe('Reem Bin Hussein');
-    expect(REEM_HR_SIGNATORY.signatureNameEn).toBe('Reem Bin Hussain');
-    expect(REEM_HR_SIGNATORY.titleEn).toBe('HR Manager');
+  it('exposes exact REEM_HR_SIGNATORY and REEM_HR_PLAIN_SIGNATURE_BLOCK metadata without personal name', () => {
+    expect(REEM_HR_SIGNATORY.nameAr).toBe('إدارة الموارد البشرية');
+    expect(REEM_HR_SIGNATORY.fullNameAr).toBe('إدارة الموارد البشرية');
+    expect(REEM_HR_SIGNATORY.titleAr).toBe('قسم الموارد البشرية وشؤون الموظفين');
+    expect(REEM_HR_SIGNATORY.nameEn).toBe('Human Resources Department');
+    expect(REEM_HR_SIGNATORY.signatureNameEn).toBe('Human Resources Department');
+    expect(REEM_HR_SIGNATORY.titleEn).toBe('HR & Personnel Affairs');
     expect(REEM_HR_SIGNATORY.consultantTitleEn).toBe(
-      'International HR & Talent Acquisition Consultant'
+      'Human Resources & Talent Acquisition'
     );
     expect(REEM_HR_SIGNATORY.email).toBe('HR@kas.sa');
     expect(REEM_HR_SIGNATORY.mobile).toBe('+966 553452122');
@@ -67,10 +67,12 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
     expect(REEM_HR_SIGNATORY.groupNameAr).toBe('مجموعة الخالد السليم');
     expect(REEM_HR_SIGNATORY.groupNameEn).toBe('KHALID AL-SULAIM TRADING GROUP');
 
-    expect(REEM_HR_PLAIN_SIGNATURE_BLOCK).toContain('Reem Bin Hussain');
+    expect(REEM_HR_PLAIN_SIGNATURE_BLOCK).toContain('Human Resources Department');
     expect(REEM_HR_PLAIN_SIGNATURE_BLOCK).toContain(
-      'International HR & Talent Acquisition Consultant'
+      'Human Resources & Talent Acquisition'
     );
+    expect(REEM_HR_PLAIN_SIGNATURE_BLOCK).not.toContain('Reem');
+    expect(REEM_HR_PLAIN_SIGNATURE_BLOCK).not.toContain('ريم');
     expect(REEM_HR_PLAIN_SIGNATURE_BLOCK).toContain('Email: HR@kas.sa');
     expect(REEM_HR_PLAIN_SIGNATURE_BLOCK).toContain('Mobile: +966 553452122');
   });
@@ -159,8 +161,9 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
       'شكرا لكم على حسن تعاونكم الدائم مع تمنياتنا للجميع بالتوفيق والنجاح ..'
     );
     expect(composed.htmlBody).toContain('تفضلوا بقبول فائق الاحترام ..');
-    expect(composed.htmlBody).toContain('ريم بن حسين');
-    expect(composed.htmlBody).toContain('مديرة الموارد البشرية');
+    expect(composed.htmlBody).toContain('إدارة الموارد البشرية');
+    expect(composed.htmlBody).toContain('قسم الموارد البشرية وشؤون الموظفين');
+    expect(composed.htmlBody).not.toContain('ريم');
 
     // English Section Frame + Custom Body Verbatim Checks (Stacked after Arabic)
     expect(composed.htmlBody).toContain('Peace, mercy, and blessings of Allah be upon you.');
@@ -175,13 +178,14 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
       'Thank you for your continuous cooperation, wishing everyone success.'
     );
     expect(composed.htmlBody).toContain('Please accept our utmost respect,');
-    expect(composed.htmlBody).toContain('Reem Bin Hussein');
-    expect(composed.htmlBody).toContain('HR Manager');
+    expect(composed.htmlBody).toContain('Human Resources Department');
+    expect(composed.htmlBody).toContain('HR &amp; Personnel Affairs');
+    expect(composed.htmlBody).not.toContain('Reem');
 
     // Verify Arabic block precedes English block, and Signature footer follows English block
     const arPos = composed.htmlBody.indexOf('السلام عليكم ورحمة الله وبركاته');
     const enPos = composed.htmlBody.indexOf('Peace, mercy, and blessings of Allah be upon you.');
-    const sigPos = composed.htmlBody.indexOf('International HR &amp; Talent Acquisition Consultant');
+    const sigPos = composed.htmlBody.indexOf('Human Resources &amp; Talent Acquisition');
     expect(arPos).toBeGreaterThan(-1);
     expect(enPos).toBeGreaterThan(arPos);
     expect(sigPos).toBeGreaterThan(enPos);
@@ -195,8 +199,8 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
     expect(composed.htmlBody).toContain('font-size:14.5px;line-height:1.75;color:#141414;');
     expect(composed.htmlBody).toContain('مجموعة الخالد السليم');
     expect(composed.htmlBody).toContain('KHALID AL-SULAIM TRADING GROUP');
-    expect(composed.htmlBody).toContain('Reem Bin Hussain');
-    expect(composed.htmlBody).toContain('International HR &amp; Talent Acquisition Consultant');
+    expect(composed.htmlBody).toContain('Human Resources Department');
+    expect(composed.htmlBody).toContain('Human Resources &amp; Talent Acquisition');
     expect(composed.htmlBody).toContain('Email: HR@kas.sa');
     expect(composed.htmlBody).toContain('Mobile: +966 553452122');
 
@@ -213,7 +217,8 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
     expect(groupBroadcast.plainTextBody).toContain(
       '\u200EPeace, mercy, and blessings of Allah be upon you.\u200E'
     );
-    expect(groupBroadcast.plainTextBody).toContain('\u200EReem Bin Hussain\u200E');
+    expect(groupBroadcast.plainTextBody).toContain('\u200EHuman Resources Department\u200E');
+    expect(groupBroadcast.plainTextBody).not.toContain('Reem');
     expect(groupBroadcast.plainTextBody).not.toContain(
       'مجموعة الخالد السليم — KHALID AL-SULAIM TRADING GROUP'
     );
@@ -271,8 +276,9 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
     expect(htmlPartMatch).not.toBeNull();
     const decodedHtml = decodeUtf8QuotedPrintable(htmlPartMatch![1]);
     expect(decodedHtml).toContain('src="cid:kas-group-logo@kas.sa"');
-    expect(decodedHtml).toContain('Reem Bin Hussain');
-    expect(decodedHtml).toContain('International HR &amp; Talent Acquisition Consultant');
+    expect(decodedHtml).toContain('Human Resources Department');
+    expect(decodedHtml).toContain('Human Resources &amp; Talent Acquisition');
+    expect(decodedHtml).not.toContain('Reem');
     expect(decodedHtml).toContain('Email: HR@kas.sa');
     expect(decodedHtml).toContain('Mobile: +966 553452122');
 
@@ -306,8 +312,8 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
     expect(stdWebBody).toContain('شكرا لكم على حسن تعاونكم الدائم مع تمنياتنا للجميع بالتوفيق والنجاح ..');
     expect(stdWebBody).toContain('Peace, mercy, and blessings of Allah be upon you.');
     expect(stdWebBody).toContain('Please accept our utmost respect,');
-    expect(stdWebBody).toContain('Reem Bin Hussain');
-    expect(stdWebBody).toContain('International HR & Talent Acquisition Consultant');
+    expect(stdWebBody).toContain('Human Resources Department');
+    expect(stdWebBody).toContain('Human Resources & Talent Acquisition');
 
     const longAr = Array.from({ length: 40 }, (_, i) => `• البند الإداري رقم (${i + 1}): اعتماد تنظيمي وفق لوائح العمل بقيمة \u20C1 1,500.`).join('\n');
     const longEn = Array.from({ length: 40 }, (_, i) => `• Operational Clause #${i + 1}: Approved organizational regulation valued at \u20C1 1,500.`).join('\n');
@@ -321,16 +327,16 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
 
     const webUrlObj = new URL(composed.outlookWebUrl);
     const webBodyDecoded = webUrlObj.searchParams.get('body') || '';
-    expect(webBodyDecoded).toContain('Reem Bin Hussain');
-    expect(webBodyDecoded).toContain('International HR & Talent Acquisition Consultant');
+    expect(webBodyDecoded).toContain('Human Resources Department');
+    expect(webBodyDecoded).toContain('Human Resources & Talent Acquisition');
     expect(webBodyDecoded).toContain('Email: HR@kas.sa');
     expect(webBodyDecoded).toContain('Mobile: +966 553452122');
 
     const mailtoQuery = composed.mailtoUrl.split('?')[1] || '';
     const mailtoParams = new URLSearchParams(mailtoQuery);
     const mailtoBodyDecoded = mailtoParams.get('body') || '';
-    expect(mailtoBodyDecoded).toContain('Reem Bin Hussain');
-    expect(mailtoBodyDecoded).toContain('International HR & Talent Acquisition Consultant');
+    expect(mailtoBodyDecoded).toContain('Human Resources Department');
+    expect(mailtoBodyDecoded).toContain('Human Resources & Talent Acquisition');
     expect(mailtoBodyDecoded).toContain('Email: HR@kas.sa');
     expect(mailtoBodyDecoded).toContain('Mobile: +966 553452122');
     expect(composed.outlookWebUrl.length).toBeLessThanOrEqual(16000);
@@ -451,7 +457,7 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
     });
 
     expect(composed.emlContent).toContain('X-Unsent: 1\r\n');
-    expect(composed.emlContent).toContain('From: "Reem Bin Hussain - HR" <HR@kas.sa>\r\n');
+    expect(composed.emlContent).toContain('From: "Human Resources Department" <HR@kas.sa>\r\n');
     expect(composed.emlContent).toContain('To: a.alkinani.acc@kas.sa\r\n');
     expect(composed.emlContent).not.toContain('Cc: Khalid@kas.sa\r\n');
     expect(composed.emlContent).toContain('MIME-Version: 1.0\r\n');
@@ -530,10 +536,12 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
       referenceNumber: 'HR-DOC-2026-01',
       issueDate: '2026-11-15',
     });
-    expect(sigHtml).toContain('ريم احمد بن حسين');
-    expect(sigHtml).toContain('مديرة الموارد البشرية');
-    expect(sigHtml).toContain('Reem Bin Hussain');
-    expect(sigHtml).toContain('International HR &amp; Talent Acquisition Consultant');
+    expect(sigHtml).toContain('إدارة الموارد البشرية');
+    expect(sigHtml).toContain('قسم الموارد البشرية وشؤون الموظفين');
+    expect(sigHtml).toContain('Human Resources Department');
+    expect(sigHtml).toContain('Human Resources &amp; Talent Acquisition');
+    expect(sigHtml).not.toContain('ريم');
+    expect(sigHtml).not.toContain('Reem');
     expect(sigHtml).toContain('Email: HR@kas.sa');
     expect(sigHtml).toContain('Mobile: +966 553452122');
 
@@ -543,38 +551,43 @@ describe('Reem HR Official Bilingual Email Engine (HR@kas.sa)', () => {
       department: 'hr',
       includeReemSignature: true,
     });
-    expect(pdfWithSig).toContain('Reem Bin Hussain');
-    expect(pdfWithSig).toContain('ريم احمد بن حسين');
+    expect(pdfWithSig).toContain('Human Resources Department');
+    expect(pdfWithSig).toContain('إدارة الموارد البشرية');
+    expect(pdfWithSig).not.toContain('ريم');
+    expect(pdfWithSig).not.toContain('Reem');
 
     const pdfWithoutSig = buildOfficialQuickSharePdfHtml({
       title: 'شهادة تعريف بالراتب — أحمد السليم',
       department: 'hr',
       includeReemSignature: false,
     });
-    expect(pdfWithoutSig).not.toContain('International HR &amp; Talent Acquisition Consultant');
+    expect(pdfWithoutSig).not.toContain('Human Resources &amp; Talent Acquisition');
 
     const textWithSig = buildEntityShareText({
       title: 'قسيمة راتب شهرية',
       department: 'hr',
       includeReemSignature: true,
     });
-    expect(textWithSig.body).toContain('Reem Bin Hussain');
+    expect(textWithSig.body).toContain('Human Resources Department');
+    expect(textWithSig.body).not.toContain('Reem');
 
     const textWithoutSig = buildEntityShareText({
       title: 'قسيمة راتب شهرية',
       department: 'hr',
       includeReemSignature: false,
     });
-    expect(textWithoutSig.body).not.toContain('Reem Bin Hussain');
+    expect(textWithoutSig.body).not.toContain('Human Resources & Talent Acquisition');
 
     // Executive Report HTML (used by ExportPreviewModal, PDF, Print, HTML)
     const hrReportDefault = generateExecutiveReportHtml('employees', [], 'سجل الموظفين', false);
-    expect(hrReportDefault).toContain('Reem Bin Hussain');
-    expect(hrReportDefault).toContain('ريم احمد بن حسين');
+    expect(hrReportDefault).toContain('Human Resources Department');
+    expect(hrReportDefault).toContain('إدارة الموارد البشرية');
+    expect(hrReportDefault).not.toContain('ريم');
+    expect(hrReportDefault).not.toContain('Reem');
 
     const hrReportToggledOff = generateExecutiveReportHtml('employees', [], 'سجل الموظفين', false, {
       includeReemHrSignature: false,
     });
-    expect(hrReportToggledOff).not.toContain('International HR &amp; Talent Acquisition Consultant');
+    expect(hrReportToggledOff).not.toContain('Human Resources &amp; Talent Acquisition');
   });
 });

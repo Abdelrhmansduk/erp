@@ -1,4 +1,16 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { saveUnifiedEmployeeProfile } from './employeeProfileSync';
+import {
+  authService,
+  generateOfficialKasCorporateEmail,
+  generateStrongClientPassword,
+  getFullStaffDirectory,
+  provisionNewlyAddedHrEmployeeAccount,
+  transliterateArabicNameToLatin,
+  validateAllowedCorporateEmail,
+} from './authService';
+// @ts-expect-error pure ESM Node/Edge session bridge module
+import { kasSessionBridge } from '../../scripts/lib/kasSessionBridge.mjs';
 import {
   DEFAULT_COMPANY_DISPLAY_SCREENS,
   buildMailtoWelcomeHref,
@@ -16,6 +28,13 @@ import {
   evaluateLeaveQuotaAndReplacement,
   evaluatePayrollCutoffWindow,
 } from './hrAdvancedComplianceEngine';
+import {
+  auditAllEmployeesDedicatedTotpIsolation,
+  getDefaultGlobalTwoFactorPolicy,
+  getLoginChallengeForUser,
+  getUserTwoFactorStatus,
+  verifyLoginSecondFactor,
+} from './googleTwoFactorService';
 import { realErpDataStore } from './realErpDataStore';
 
 describe('New Employee Welcome, 7-Step Onboarding Consequences & Smart Signage Engine', () => {
@@ -433,6 +452,453 @@ describe('signageNetworkScannerServer & Live LAN Display Discovery', () => {
       expect(webRelay?.reachable).toBe(true);
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('reuses existing system_users record idempotently without generating duplicate IAM ids on repeated broadcasts', async () => {
+    await realErpDataStore.addRecord('system_users', {
+      id: 'USR-EXISTING-501',
+      company_id: 'SAF',
+      name: 'نواف الدوسري',
+      full_name: 'نواف الدوسري',
+      username: 'nawaf.d',
+      email: 'nawaf.d@kas.sa',
+      role: 'أخصائي موارد بشرية',
+      branch: 'الرياض',
+      status: 'نشط',
+    });
+
+    await triggerNewEmployeeOnboardingConsequences({
+      companyId: 'SAF',
+      companyNameAr: 'مجموعة خالد السليم القابضة',
+      employeeId: 'EMP-501',
+      employeeCode: 'EMP-SAF-501',
+      employeeName: 'نواف سعد الدوسري',
+      nationalId: '1055512345',
+      jobTitle: 'أخصائي موارد بشرية',
+      department: 'الموارد البشرية',
+      branch: 'الرياض',
+      hireDate: '2026-12-01',
+      salary: 9500,
+      email: 'Nawaf.D@kas.sa',
+      autoBroadcastToScreens: false,
+      autoSendWelcomeEmail: false,
+    });
+
+    const users = await realErpDataStore.getRecords<{ id: string | number } & Record<string, any>>('system_users', []);
+    const matches = users.filter((u) => String(u.email).toLowerCase() === 'nawaf.d@kas.sa');
+    expect(matches).toHaveLength(1);
+    expect(matches[0].id).toBe('USR-EXISTING-501');
+    expect(matches[0].full_name).toBe('نواف سعد الدوسري');
+  });
+
+  it('saves unified new HR employee profile and provisions login account (local + kasSessionBridge)', async () => {
+    const initialPassword = generateStrongClientPassword();
+    const saved = await saveUnifiedEmployeeProfile(
+      {
+        id: 'EMP-TOP-777',
+        employee_code: 'EMP-TOP-777',
+        company_id: 'TOP',
+        name: 'سلطان فهد السبيعي',
+        name_en: 'Sultan Fahad Alsubaie',
+        national_id: '1088776655',
+        job_title: 'أخصائي موارد بشرية',
+        department: 'الموارد البشرية',
+        branch: 'الفرع الرئيسي - الرياض',
+        salary: 9000,
+        email: 's.alsubaie.topaz@kas.sa',
+      },
+      null,
+      'إدارة الموارد البشرية'
+    );
+
+    expect(saved.status).toBe('نشط');
+    expect(saved.company_id).toBe('TOP');
+
+    const provLocal = await provisionNewlyAddedHrEmployeeAccount({
+      employeeCode: 'EMP-TOP-777',
+      fullNameAr: 'سلطان فهد السبيعي',
+      fullNameEn: 'Sultan Fahad Alsubaie',
+      email: 's.alsubaie.topaz@kas.sa',
+      initialPassword,
+      jobTitleAr: 'أخصائي موارد بشرية',
+      departmentAr: 'الموارد البشرية',
+      systemRole: 'HR Specialist',
+      companyId: 'TOP',
+      branch: 'الفرع الرئيسي - الرياض',
+    });
+    expect(provLocal.ok).toBe(true);
+    expect(validateAllowedCorporateEmail('s.alsubaie.topaz@kas.sa').allowed).toBe(true);
+    expect(
+      getFullStaffDirectory().some((d) => d.email === 's.alsubaie.topaz@kas.sa' && d.company_id === 'TOP')
+    ).toBe(true);
+
+    const loginRes = await authService.signInWithEmail(
+      's.alsubaie.topaz@kas.sa',
+      'سلطان فهد السبيعي',
+      'TOP',
+      initialPassword
+    );
+    expect(loginRes.error).toBeNull();
+    expect(loginRes.data?.email).toBe('s.alsubaie.topaz@kas.sa');
+
+    // Verify server-side kasSessionBridge provision_hr_employee + subsequent dynamic GoTrue sign-in
+    const origFetch = globalThis.fetch;
+    const allowedRows: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.endsWith('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({
+            id: 'hr-admin-uid',
+            email: 'hr@kas.sa',
+            app_metadata: { company_id: 'all', department_id: 'hr', role: 'مديرة الموارد البشرية' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/kas_allowed_emails')) {
+        if (method === 'POST') {
+          const parsed = JSON.parse(String(init?.body || '[]'));
+          if (Array.isArray(parsed) && parsed[0]) allowedRows.push(parsed[0]);
+          return new Response(null, { status: 201 });
+        }
+        return new Response(JSON.stringify(allowedRows), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/auth/v1/admin/users?')) {
+        return new Response(JSON.stringify({ users: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/auth/v1/admin/users') && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'new-auth-uid', email: 's.alsubaie.topaz@kas.sa' }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/auth/v1/token?grant_type=password')) {
+        const parsed = JSON.parse(String(init?.body || '{}'));
+        const ok = parsed.email === 's.alsubaie.topaz@kas.sa' && parsed.password === initialPassword;
+        return new Response(JSON.stringify(ok ? { access_token: 'jwt' } : { error: 'invalid' }), {
+          status: ok ? 200 : 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const unauth = await kasSessionBridge({
+        supabaseUrl: 'https://mock.supabase.co',
+        serviceKey: 'svc',
+        hashes: {},
+        action: 'provision_hr_employee',
+      });
+      expect(unauth.status).toBe(401);
+
+      const provisioned = await kasSessionBridge({
+        supabaseUrl: 'https://mock.supabase.co',
+        serviceKey: 'svc',
+        anonKey: 'anon',
+        hashes: {},
+        action: 'provision_hr_employee',
+        authHeader: 'Bearer valid-hr-jwt',
+        provision: {
+          email: 's.alsubaie.topaz@kas.sa',
+          password: initialPassword,
+          fullNameAr: 'سلطان فهد السبيعي',
+          jobTitleAr: 'أخصائي موارد بشرية',
+          companyId: 'TOP',
+          departmentId: 'hr',
+          employeeCode: 'EMP-TOP-777',
+        },
+      });
+      expect(provisioned.status).toBe(200);
+      expect(allowedRows).toHaveLength(1);
+
+      const signInDynamic = await kasSessionBridge({
+        supabaseUrl: 'https://mock.supabase.co',
+        serviceKey: 'svc',
+        anonKey: 'anon',
+        hashes: {},
+        email: 's.alsubaie.topaz@kas.sa',
+        password: initialPassword,
+      });
+      expect(signInDynamic.status).toBe(200);
+      expect(signInDynamic.body.company_id).toBe('TOP');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('auto-creates @kas.sa corporate email from Arabic names, dispatches email + password via Resend, and masks stored audit logs', async () => {
+    expect(transliterateArabicNameToLatin('أحمد السليم')).toBe('ahmed alsulaim');
+    expect(transliterateArabicNameToLatin('عبدالرحمن بن خالد العتيبي')).toBe(
+      'abdulrahman khalid alotaibi'
+    );
+
+    const singleArabicEmail = generateOfficialKasCorporateEmail({
+      nameAr: 'احمد',
+      employeeCode: 'EMP-TOP-001',
+      companyCode: 'TOP',
+    });
+    expect(singleArabicEmail).toBe('ahmed.topaz@kas.sa');
+
+    const collisionResolvedEmail = generateOfficialKasCorporateEmail({
+      nameAr: 'احمد',
+      employeeCode: 'EMP-TOP-002',
+      companyCode: 'TOP',
+      existingEmails: ['ahmed.topaz@kas.sa'],
+    });
+    expect(collisionResolvedEmail).not.toBe('ahmed.topaz@kas.sa');
+    expect(collisionResolvedEmail.endsWith('.topaz@kas.sa')).toBe(true);
+
+    const fullArabicEmail = generateOfficialKasCorporateEmail({
+      nameAr: 'أحمد السليم',
+      employeeCode: 'EMP-SAF-099',
+      companyCode: 'SAF',
+    });
+    expect(fullArabicEmail.endsWith('.safir@kas.sa')).toBe(true);
+
+    const initialPassword = generateStrongClientPassword();
+    const resendPayloads: Array<Record<string, any>> = [];
+    let createdAdminUserBody: any = null;
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.endsWith('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({
+            id: 'hr-admin-uid',
+            email: 'hr@kas.sa',
+            app_metadata: { company_id: 'all', department_id: 'hr', role: 'مديرة الموارد البشرية' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/kas_allowed_emails')) {
+        return new Response(method === 'POST' ? null : JSON.stringify([]), {
+          status: method === 'POST' ? 201 : 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/auth/v1/admin/users?')) {
+        return new Response(JSON.stringify({ users: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/auth/v1/admin/users') && method === 'POST') {
+        createdAdminUserBody = JSON.parse(String(init?.body || '{}'));
+        return new Response(JSON.stringify({ id: 'ahmed-uid', email: singleArabicEmail }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === 'https://api.resend.com/emails' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        resendPayloads.push(body);
+        return new Response(JSON.stringify({ id: `re_msg_${resendPayloads.length}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const bridgeRes = await kasSessionBridge({
+        supabaseUrl: 'https://mock.supabase.co',
+        serviceKey: 'svc',
+        anonKey: 'anon',
+        resendApiKey: 're_test_key_123',
+        resendFromEmail: 'KAS Holding HR <HR@kas-erp.com>',
+        hashes: {},
+        action: 'provision_hr_employee',
+        authHeader: 'Bearer valid-hr-jwt',
+        provision: {
+          email: singleArabicEmail,
+          personalEmail: 'ahmedtopaz57@gmail.com',
+          password: initialPassword,
+          fullNameAr: 'احمد',
+          jobTitleAr: 'أخصائي خدمة عملاء',
+          departmentAr: 'خدمة العملاء (CRM)',
+          companyId: 'TOP',
+          companyNameAr: 'شركة توباز للاستقدام',
+          departmentId: 'crm',
+          employeeCode: 'EMP-TOP-001',
+          sendCredentialsEmail: true,
+          portalUrl: 'https://kas-erp.com',
+        },
+      });
+
+      expect(bridgeRes.status).toBe(200);
+      expect(bridgeRes.body.email).toBe('ahmed.topaz@kas.sa');
+      expect(bridgeRes.body.email_sent).toBe(true);
+      expect(bridgeRes.body.email_delivered_to).toEqual([
+        'ahmedtopaz57@gmail.com',
+        'ahmed.topaz@kas.sa',
+      ]);
+      expect(createdAdminUserBody?.app_metadata?.linked_google_email).toBe(
+        'ahmedtopaz57@gmail.com'
+      );
+
+      expect(resendPayloads).toHaveLength(2);
+      expect(resendPayloads[0].to).toEqual(['ahmedtopaz57@gmail.com']);
+      expect(resendPayloads[1].to).toEqual(['ahmed.topaz@kas.sa']);
+      expect(resendPayloads[0].html).toContain('ahmed.topaz@kas.sa');
+      const htmlEscapedPassword = initialPassword
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+      expect(resendPayloads[0].html).toContain(htmlEscapedPassword);
+      expect(resendPayloads[0].text).toContain(initialPassword);
+      expect(resendPayloads[0].html).toContain('https://kas-erp.com');
+
+      const onboarding = await triggerNewEmployeeOnboardingConsequences({
+        companyId: 'TOP',
+        companyNameAr: 'شركة توباز للاستقدام',
+        employeeId: 'EMP-TOP-001',
+        employeeCode: 'EMP-TOP-001',
+        employeeName: 'احمد',
+        nationalId: '1058888855',
+        jobTitle: 'أخصائي خدمة عملاء',
+        department: 'خدمة العملاء (CRM)',
+        branch: 'الفرع الرئيسي - الرياض',
+        hireDate: '2026-12-19',
+        salary: 8000,
+        email: singleArabicEmail,
+        personalEmail: 'ahmedtopaz57@gmail.com',
+        initialPassword,
+        alreadyDispatchedByEdge: true,
+        emailDeliveredTo: bridgeRes.body.email_delivered_to,
+        edgeMessageId: bridgeRes.body.resend_message_id,
+      });
+
+      expect(onboarding.autoEmailDispatched).toBe(true);
+      const storedEmails = await realErpDataStore.getRecords<{
+        id: string;
+        to_emails_text?: string;
+        html_body?: string;
+        plain_text_body?: string;
+      }>('hr_official_emails', []);
+      const matchingLog = storedEmails.find((e) =>
+        e.to_emails_text?.includes('ahmedtopaz57@gmail.com')
+      );
+      expect(matchingLog).toBeDefined();
+      // Zero-secret rule: stored DB audit logs must mask the password, never store plaintext
+      expect(matchingLog?.html_body).not.toContain(initialPassword);
+      expect(matchingLog?.plain_text_body).not.toContain(initialPassword);
+      expect(matchingLog?.plain_text_body).toContain('********');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('activates mandatory 2FA by default for all corporate employees with isolated TOTP, backup codes, and Email OTP verification', async () => {
+    const policy = getDefaultGlobalTwoFactorPolicy();
+    expect(policy.require2FAAdmin).toBe(true);
+    expect(policy.require2FAAllEmployees).toBe(true);
+
+    const audit = await auditAllEmployeesDedicatedTotpIsolation();
+    expect(audit.totalEmployees).toBeGreaterThanOrEqual(68);
+    expect(audit.zeroSecretCollisions).toBe(true);
+    expect(audit.allSelfCodesVerified).toBe(true);
+    expect(audit.crossEmployeeIsolationVerified).toBe(true);
+    expect(audit.enabledTotpCount).toBe(audit.totalEmployees);
+
+    // Every employee including newly provisioned ahmed.topaz@kas.sa has 2FA required by default
+    const khalidChallenge = getLoginChallengeForUser('khalid@kas.sa');
+    expect(khalidChallenge.required).toBe(true);
+    expect(khalidChallenge.totpEnabled).toBe(true);
+    expect(khalidChallenge.backupCodesRemaining).toBe(8);
+
+    const ahmedChallenge = getLoginChallengeForUser('ahmed.topaz@kas.sa');
+    expect(ahmedChallenge.required).toBe(true);
+    expect(ahmedChallenge.totpEnabled).toBe(true);
+    expect(ahmedChallenge.backupCodesRemaining).toBe(8);
+
+    // Excluded accounts do NOT get active 2FA profiles
+    expect(getUserTwoFactorStatus('o.saeed.hospitality@kas.sa').enabled).toBe(false);
+    expect(getUserTwoFactorStatus('mustafa.marketing@kas.sa').enabled).toBe(false);
+
+    // Verify backup code consumption & Email OTP second factor
+    const ahmedStatus = getUserTwoFactorStatus('ahmed.topaz@kas.sa');
+    const firstBackupCode = ahmedStatus.backupCodes[0].code;
+    const backupRes = await verifyLoginSecondFactor('ahmed.topaz@kas.sa', {
+      method: 'backup_code',
+      code: firstBackupCode,
+    });
+    expect(backupRes.success).toBe(true);
+    expect(getLoginChallengeForUser('ahmed.topaz@kas.sa').backupCodesRemaining).toBe(7);
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, verified: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ) as typeof fetch;
+    try {
+      const emailOtpRes = await verifyLoginSecondFactor('ahmed.topaz@kas.sa', {
+        method: 'email_otp',
+        code: '482910',
+      });
+      expect(emailOtpRes.success).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // Verify server-side kasSessionBridge resume_edge_cookie mints OTP hash only for verified Edge cookies
+    const origFetch2 = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/auth/v1/admin/users?')) {
+        return new Response(
+          JSON.stringify({ users: [{ id: 'dev-uid', email: 'a.salif.dev@kas.sa' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/auth/v1/admin/generate_link')) {
+        return new Response(JSON.stringify({ hashed_token: 'otp_hash_minted_123' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const unauthCookie = await kasSessionBridge({
+        supabaseUrl: 'https://mock.supabase.co',
+        serviceKey: 'svc',
+        hashes: { 'a.salif.dev@kas.sa': 'a'.repeat(64) },
+        action: 'resume_edge_cookie',
+        verifiedEdgeEmail: null,
+      });
+      expect(unauthCookie.status).toBe(401);
+
+      const resumed = await kasSessionBridge({
+        supabaseUrl: 'https://mock.supabase.co',
+        serviceKey: 'svc',
+        hashes: { 'a.salif.dev@kas.sa': 'a'.repeat(64) },
+        action: 'resume_edge_cookie',
+        verifiedEdgeEmail: 'a.salif.dev@kas.sa',
+      });
+      expect(resumed.status).toBe(200);
+      expect(resumed.body.supabaseOtpHash).toBe('otp_hash_minted_123');
+      expect(resumed.body.email).toBe('a.salif.dev@kas.sa');
+    } finally {
+      globalThis.fetch = origFetch2;
     }
   });
 });

@@ -10,8 +10,9 @@ import {
   SlidersHorizontal, GitPullRequest, Radio, FolderSync,
   Cloud, UploadCloud, Clock, UserCog, Settings,
   MessageSquare, Send, Globe, PackageCheck, LucideIcon, Scale, Briefcase,
-  LogOut, Lock, Fingerprint, FileSpreadsheet
+  LogOut, Lock, Fingerprint, FileSpreadsheet, Coffee
 } from 'lucide-react';
+import { SIDEBAR_MENU } from '../data/sidebarMenu';
 import {
   authService,
   resolveDepartmentAndCompany,
@@ -837,6 +838,20 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     metricBadge: '5 كيانات'
   },
   {
+    id: 'hospitality',
+    titleKey: 'hospitality',
+    defaultTitle: 'إدارة الضيافة وطلبات المكاتب والكوفي',
+    subKey: 'hospitalitySub',
+    defaultSubtitle: 'إدارة منيو الضيافة، تابلتات الزوار والبار والمطبخ والتوصيل، رموز QR، الأماكن، والتقارير الشهرية.',
+    icon: Coffee,
+    emoji: '',
+    href: 'hospitality',
+    category: 'governance',
+    categoryLabel: 'الخدمات المؤسسية • إدارة الضيافة',
+    smaccCode: 'HOSP-01',
+    metricBadge: 'منظومة الضيافة'
+  },
+  {
     id: 'reports',
     titleKey: 'reports',
     defaultTitle: '٦. مركز التقارير الإدارية والمالية الشامل',
@@ -1339,11 +1354,50 @@ export const AppLauncherPage: React.FC<AppLauncherPageProps> = ({ onSelectApp })
       'shelter',
       'create-shelter',
     ]);
-    return ALL_SYSTEM_APPS.filter((app) => {
+    const baseAllowed = ALL_SYSTEM_APPS.filter((app) => {
       if (activeCompanyUpper !== 'KAS' && kasOnlyHrefs.has(app.href)) return false;
       if (activeCompanyUpper === 'KAS' && recOnlyHrefs.has(app.href)) return false;
       return authService.isTabAuthorizedForUser(currentUser, app.href) && !isHrefBlocked(app.href);
     });
+
+    const coveredHrefs = new Set(baseAllowed.map((a) => a.href));
+    const dynamicGrantedTiles: AppTile[] = [];
+    const mapSectionCategory = (sectionId: string): AppTile['category'] => {
+      if (sectionId.includes('finance')) return 'finance';
+      if (sectionId.includes('hr')) return 'hr';
+      if (sectionId.includes('crm')) return 'crm';
+      if (sectionId.includes('executive') || sectionId.includes('tenders')) return 'governance';
+      return 'operations';
+    };
+
+    for (const section of SIDEBAR_MENU) {
+      for (const leaf of section.children || []) {
+        if (!leaf.href || coveredHrefs.has(leaf.href)) continue;
+        if (!grantedHrefs.has(leaf.href)) continue;
+        if (activeCompanyUpper !== 'KAS' && kasOnlyHrefs.has(leaf.href)) continue;
+        if (activeCompanyUpper === 'KAS' && recOnlyHrefs.has(leaf.href)) continue;
+        if (!authService.isTabAuthorizedForUser(currentUser, leaf.href) || isHrefBlocked(leaf.href)) {
+          continue;
+        }
+        coveredHrefs.add(leaf.href);
+        dynamicGrantedTiles.push({
+          id: `granted-${leaf.id}`,
+          titleKey: leaf.href,
+          defaultTitle: leaf.title,
+          subKey: `${leaf.href}Sub`,
+          defaultSubtitle: `وحدة مصرح بها لحسابك ضمن (${section.title}).`,
+          icon: leaf.href === 'hospitality' ? Coffee : Layers,
+          emoji: '',
+          href: leaf.href,
+          category: mapSectionCategory(section.id),
+          categoryLabel: `${section.title} • صلاحية ممنوحة`,
+          smaccCode: `GRT-${dynamicGrantedTiles.length + 1}`,
+          metricBadge: leaf.badge !== undefined ? String(leaf.badge) : 'صلاحية مخصصة',
+        });
+      }
+    }
+
+    return [...baseAllowed, ...dynamicGrantedTiles];
   }, [currentUser, isHrefBlocked, grantedHrefs, activeCompanyUpper]);
 
   const filteredApps = useMemo(() => {

@@ -583,7 +583,10 @@ export async function distributeMusanedRpaSnapshot(
   for (const c of prosContracts.values()) {
     const contractNo = str(c.id);
     if (!contractNo) continue;
-    const companyId = defaultCompanyId;
+    const companyId = resolveCompanyIdFromBranchName(
+      pickDeep(c, ['pro_name', 'pro.name', 'proNameAr', 'organization.name']),
+      defaultCompanyId
+    );
     branchesTouched.add(companyId);
     const req = (c.offer && c.offer.contract_request) || c.contract_request || {};
     const amount = num(pickDeep(c, ['bill.amount', 'amount', 'total_amount']));
@@ -594,6 +597,10 @@ export async function distributeMusanedRpaSnapshot(
     const visaRef = str(pickDeep(c, ['offer.contract_request.followup_number', 'visa.visa_number', 'visa_number', 'visa_id']));
     const clientName = str(pickDeep(c, ['user.name', 'employer.name', 'offer.contract_request.user.name', 'client_name']), 'عميل مساند');
     const clientNationalId = str(c.id_number || req.id_number);
+    const clientPhone = str(pickDeep(c, ['client_phone', 'user.mobile', 'employer.mobile', 'offer.contract_request.mobile']));
+    const nationality = str(pickDeep(c, ['nationality', 'offer.service.nationality.name_ar', 'worker.nationality.name_ar'])) || undefined;
+    const job = str(pickDeep(c, ['occupation', 'job', 'offer.service.occupation.name_ar']), 'عاملة منزلية');
+    const externalOffice = str(pickDeep(c, ['external_office', 'agency.name', 'externalOffice'])) || undefined;
     const id = `MSN-PRO-${companyId}-${contractNo}`;
 
     contracts.set(id, {
@@ -604,12 +611,16 @@ export async function distributeMusanedRpaSnapshot(
       contract_number: `${companyId}-MSN-${contractNo.slice(-6)}`,
       client_name: clientName,
       client_national_id: clientNationalId,
+      client_phone: clientPhone || undefined,
       client_email: str(req.email) || undefined,
       visa_number: visaRef,
       border_number: str(req.border_number) || undefined,
       maid_name: workerName,
       worker_name: workerName,
       passport_number: passport,
+      nationality,
+      job,
+      external_office: externalOffice,
       salary: salary || undefined,
       amount: amount || undefined,
       total_amount: amount || undefined,
@@ -617,7 +628,7 @@ export async function distributeMusanedRpaSnapshot(
       payment_method: str(pickDeep(c, ['bill.payment_method'])) || undefined,
       paid_date: str(pickDeep(c, ['bill.paid_date'])) || undefined,
       musaned_status: rawStatus || undefined,
-      status: PROS_STATUS_AR[rawStatus] || rawStatus || 'قيد المتابعة',
+      status: PROS_STATUS_AR[rawStatus] || str(c.status) || 'قيد المتابعة',
       contract_date: str(c.started_at || c.created_at) || undefined,
       arrival_date: str(c.worker_eta) || undefined,
       fulfilment_date: str(c.fulfilment_at) || undefined,
@@ -627,15 +638,38 @@ export async function distributeMusanedRpaSnapshot(
       created_at: str(c.created_at, nowIso),
     });
 
+    if (clientNationalId || (clientName && clientName !== 'عميل مساند')) {
+      const cliKey = clientNationalId || clientPhone || contractNo;
+      const cliId = `MSN-CLI-${companyId}-${cliKey}`;
+      if (!clients.has(cliId)) {
+        clients.set(cliId, {
+          id: cliId,
+          company_id: companyId,
+          name: clientName,
+          national_id: clientNationalId,
+          phone: clientPhone,
+          email: str(req.email) || undefined,
+          city: 'الرياض',
+          type: 'شخص',
+          source: 'MUSANED_PROS_RPA',
+          created_at: str(c.created_at, nowIso),
+        });
+      }
+    }
+
     followupInputs.set(`${companyId}:${contractNo}`, {
       musanedContractNo: contractNo,
       internalContractNo: `${companyId}-MSN-${contractNo.slice(-6)}`,
       companyId,
       clientName,
       clientNationalId,
+      clientPhone: clientPhone || undefined,
       visaNumber: visaRef,
       maidName: workerName,
       passportNumber: passport,
+      nationality,
+      profession: job,
+      externalOfficeName: externalOffice,
       monthlySalary: salary || undefined,
       paidAmountSar: amount,
     });

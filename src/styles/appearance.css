@@ -166,6 +166,46 @@
     color: #141414 !important;
   }
 
+  /* Dark Mode Executive Badges — Crisp Contrast & Luminous Status Dots */
+  html[data-theme="dark"] .erp-badge {
+    background-color: #1f2430 !important;
+    color: #f3f4f6 !important;
+    border-color: #334155 !important;
+  }
+  html[data-theme="dark"] .erp-badge.badge-success .erp-badge-dot,
+  html[data-theme="dark"] .erp-badge.badge-mint .erp-badge-dot {
+    background-color: #10b981 !important;
+  }
+  html[data-theme="dark"] .erp-badge.badge-warning {
+    background-color: rgba(245, 158, 11, 0.14) !important;
+    color: #fde68a !important;
+    border-color: rgba(245, 158, 11, 0.38) !important;
+  }
+  html[data-theme="dark"] .erp-badge.badge-warning .erp-badge-dot,
+  html[data-theme="dark"] .erp-badge.badge-gold .erp-badge-dot,
+  html[data-theme="dark"] .erp-badge.badge-champagne .erp-badge-dot {
+    background-color: #f59e0b !important;
+  }
+  html[data-theme="dark"] .erp-badge.badge-danger {
+    background-color: rgba(239, 68, 68, 0.16) !important;
+    color: #fecaca !important;
+    border-color: rgba(239, 68, 68, 0.42) !important;
+  }
+  html[data-theme="dark"] .erp-badge.badge-danger .erp-badge-dot {
+    background-color: #ef4444 !important;
+  }
+  html[data-theme="dark"] .erp-badge.badge-info .erp-badge-dot {
+    background-color: #38bdf8 !important;
+  }
+  html[data-theme="dark"] .erp-badge.badge-purple .erp-badge-dot {
+    background-color: #a78bfa !important;
+  }
+  html[data-theme="dark"] .erp-badge.badge-primary {
+    background-color: var(--erp-brand-primary, #2563eb) !important;
+    color: #ffffff !important;
+    border-color: var(--erp-brand-primary, #2563eb) !important;
+  }
+
   /* ─── 4. Small Icon Color Mode Toggle (`colored` vs `monochrome`) ─── */
   html[data-erp-icon-mode="monochrome"] svg.lucide:not([data-force-colored="true"]),
   html[data-erp-icon-mode="monochrome"] i[class*="fa-"]:not([data-force-colored="true"]) {

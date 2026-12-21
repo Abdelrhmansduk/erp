@@ -385,7 +385,7 @@ export async function executeExecutiveToHrOrderedHandoff(
           toEmails: ['HR@kas.sa', 'hr@kas-erp.com'],
           ccEmails: params.ccExecutiveOptional ? ['Khalid@kas.sa'] : [],
           plainTextBody: [
-            'إلى / إدارة الموارد البشرية المحترمين (أ. ريم احمد بن حسين)،',
+            'إلى / إدارة الموارد البشرية المحترمين،',
             'السلام عليكم ورحمة الله وبركاته،،،',
             '',
             `مرفق لكم كشف نتائج المقابلات المعتمدة من قسم القيادة التنفيذية (${params.senderName}) مرتباً بنفس التسلسل والأولوية المعتمدة (${orderedCandidates.length} مرشح):`,

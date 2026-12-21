@@ -41,6 +41,27 @@ export interface TurnstileVerificationResult {
   mode: 'enforced' | 'standby' | 'local-bypass' | 'error';
   verified: boolean;
   errorAr?: string;
+  errorCodes?: string[];
+}
+
+export const TURNSTILE_SESSION_VERIFIED_KEY = 'KAS_CF_ENTRY_VERIFIED_V1';
+
+export function hasVerifiedTurnstileInSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(TURNSTILE_SESSION_VERIFIED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function markTurnstileVerifiedInSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(TURNSTILE_SESSION_VERIFIED_KEY, 'true');
+  } catch {
+    // ignore storage restrictions
+  }
 }
 
 export function getTurnstileSiteKey(): string {
@@ -110,6 +131,9 @@ export async function verifyTurnstileTokenAtEdge(
 
   const cleanToken = token.trim();
   if (!cleanToken) {
+    if (hasVerifiedTurnstileInSession()) {
+      return { ok: true, mode: 'enforced', verified: true };
+    }
     return {
       ok: false,
       mode: 'enforced',
@@ -132,6 +156,9 @@ export async function verifyTurnstileTokenAtEdge(
 
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.success) {
+      if (data.verified) {
+        markTurnstileVerifiedInSession();
+      }
       return {
         ok: true,
         mode: data.mode === 'standby' ? 'standby' : 'enforced',
@@ -139,10 +166,20 @@ export async function verifyTurnstileTokenAtEdge(
       };
     }
 
+    const errorCodes: string[] = Array.isArray(data?.errorCodes) ? data.errorCodes : [];
+    if (errorCodes.includes('timeout-or-duplicate') && hasVerifiedTurnstileInSession()) {
+      return {
+        ok: true,
+        mode: 'enforced',
+        verified: true,
+      };
+    }
+
     return {
       ok: false,
       mode: 'enforced',
       verified: false,
+      errorCodes,
       errorAr:
         data?.errorAr ||
         'تعذر التحقق الأمني عبر Cloudflare Turnstile. يرجى تحديث التحقق والمحاولة مرة أخرى.',

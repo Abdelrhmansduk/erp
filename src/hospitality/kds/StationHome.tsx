@@ -40,6 +40,7 @@ import {
   Volume2,
   WifiOff,
   X,
+  getHospCompanyShortLabel,
 } from '../shared/HospIcons';
 import { formatHospitalityTimestamp } from '../shared/hospitalityDateTime';
 import {
@@ -114,6 +115,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
 
   const [tab, setTab] = useState<'active' | 'scheduled' | 'stock' | 'delivery'>('active');
   const [filter, setFilter] = useState<KdsFilter>('all');
+  const [companyFilter, setCompanyFilter] = useState<string>('ALL');
   const [queue, setQueue] = useState<HospStationQueue>({
     unstaffed_station_ids: [],
     active_orders: [],
@@ -281,15 +283,27 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
     [nowMs, warnMinutes, lateMinutes]
   );
 
+  const activeCompanies = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of queue.active_orders) {
+      if (c.company_id) counts.set(c.company_id, (counts.get(c.company_id) ?? 0) + 1);
+    }
+    for (const s of queue.service_requests ?? []) {
+      if (s.company_id) counts.set(s.company_id, (counts.get(s.company_id) ?? 0) + 1);
+    }
+    return [...counts.entries()];
+  }, [queue.active_orders, queue.service_requests]);
+
   const filteredCards = useMemo(() => {
     return queue.active_orders.filter(c => {
+      if (companyFilter !== 'ALL' && c.company_id !== companyFilter) return false;
       if (filter === 'unstarted') return c.items.some(i => i.status === 'new');
       if (filter === 'preparing') return c.items.some(i => i.status === 'preparing');
       if (filter === 'late') return formatTimer(c.oldest_item_at).tone === 'late';
       if (filter === 'hold') return Boolean(c.is_on_hold);
       return true;
     });
-  }, [queue.active_orders, filter, formatTimer]);
+  }, [queue.active_orders, companyFilter, filter, formatTimer]);
 
   const acknowledgeAndStartAllRinging = async () => {
     void unlockHospitalityAudio();
@@ -490,7 +504,14 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
     hospSounds.kitchenOrderAlarm();
   };
 
-  const serviceRequests: HospKdsServiceRequest[] = queue.service_requests ?? [];
+  const allServiceRequests: HospKdsServiceRequest[] = queue.service_requests ?? [];
+  const serviceRequests = useMemo(
+    () =>
+      companyFilter === 'ALL'
+        ? allServiceRequests
+        : allServiceRequests.filter(s => s.company_id === companyFilter),
+    [allServiceRequests, companyFilter]
+  );
 
   return (
     <div className="flex h-full flex-col gap-4 p-5 landscape:gap-2.5 landscape:p-3.5">
@@ -535,28 +556,36 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
                 رنين تنبيه متواصل: يوجد {totalRingingCount} طلب جديد بانتظار الانتباه وبدء التحضير
               </div>
               <div className="mt-1 flex flex-wrap gap-1.5">
-                {ringingCards.map(rc => (
-                  <span
-                    key={rc.order_id}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-semibold text-white"
-                  >
-                    <span>#{rc.daily_number}</span>
-                    <span>{rc.location_name}</span>
-                    {rc.floor && <span>(ط {rc.floor})</span>}
-                    {rc.device_name && <span>| الجهاز: {rc.device_name}</span>}
-                  </span>
-                ))}
-                {ringingServices.map(rs => (
-                  <span
-                    key={rs.order_id}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-semibold text-white"
-                  >
-                    <span>خدمة #{rs.daily_number}</span>
-                    <span>{rs.location_name}</span>
-                    {rs.floor && <span>(ط {rs.floor})</span>}
-                    {rs.device_name && <span>| الجهاز: {rs.device_name}</span>}
-                  </span>
-                ))}
+                {ringingCards.map(rc => {
+                  const compLabel = getHospCompanyShortLabel(rc.company_id);
+                  return (
+                    <span
+                      key={rc.order_id}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-semibold text-white"
+                    >
+                      <span>#{rc.daily_number}</span>
+                      {compLabel && <span>[{compLabel}]</span>}
+                      <span>{rc.location_name}</span>
+                      {rc.floor && <span>(ط {rc.floor})</span>}
+                      {rc.device_name && <span>| الجهاز: {rc.device_name}</span>}
+                    </span>
+                  );
+                })}
+                {ringingServices.map(rs => {
+                  const compLabel = getHospCompanyShortLabel(rs.company_id);
+                  return (
+                    <span
+                      key={rs.order_id}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-semibold text-white"
+                    >
+                      <span>خدمة #{rs.daily_number}</span>
+                      {compLabel && <span>[{compLabel}]</span>}
+                      <span>{rs.location_name}</span>
+                      {rs.floor && <span>(ط {rs.floor})</span>}
+                      {rs.device_name && <span>| الجهاز: {rs.device_name}</span>}
+                    </span>
+                  );
+                })}
               </div>
               <div className="mt-1 text-xs text-white/80">
                 يستمر الرنين تلقائيا حتى يتم الضغط على "بدء التحضير" أو "تم الانتباه".
@@ -582,7 +611,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
             onClick={() => setTab('active')}
             className={`rounded-full px-5 py-2.5 text-sm font-semibold landscape:px-4 landscape:py-1.5 landscape:text-xs ${tab === 'active' ? 'bg-[#141414] text-white' : ''}`}
           >
-            شاشة المطبخ / البار ({queue.active_orders.length + serviceRequests.length})
+            المطبخ الرئيسي الموحّد ({queue.active_orders.length + allServiceRequests.length})
           </button>
           <button
             type="button"
@@ -710,6 +739,32 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
                 </button>
               ))}
             </div>
+
+            {activeCompanies.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCompanyFilter('ALL')}
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+                    companyFilter === 'ALL' ? 'bg-[#141414] text-white' : 'bg-[#f3f3f3] text-[#141414]'
+                  }`}
+                >
+                  كل الشركات
+                </button>
+                {activeCompanies.map(([compCode, cnt]) => (
+                  <button
+                    key={compCode}
+                    type="button"
+                    onClick={() => setCompanyFilter(compCode)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+                      companyFilter === compCode ? 'bg-[#141414] text-white' : 'bg-[#f3f3f3] text-[#141414]'
+                    }`}
+                  >
+                    {getHospCompanyShortLabel(compCode) ?? compCode} ({cnt})
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {queue.batch_summary.length > 0 && (
@@ -743,6 +798,11 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[#707070]">
                       <span>طلب خدمة سريع #{svc.daily_number}</span>
+                      {svc.company_id && (
+                        <span className="rounded-full bg-[#141414] px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                          {getHospCompanyShortLabel(svc.company_id)}
+                        </span>
+                      )}
                       {svc.location_kind && (
                         <span className="rounded-full bg-[#f3f3f3] px-2 py-0.5 text-[11px] text-[#141414]">
                           {LOCATION_KIND_LABELS_AR[svc.location_kind] ?? svc.location_kind}
@@ -826,6 +886,11 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
                           <span className="rounded-full bg-[#141414] px-3 py-0.5 text-sm font-semibold text-white">
                             #{card.daily_number}
                           </span>
+                          {card.company_id && (
+                            <span className="rounded-full border border-[#141414] bg-white px-2.5 py-0.5 text-xs font-semibold text-[#141414]">
+                              {getHospCompanyShortLabel(card.company_id)}
+                            </span>
+                          )}
                           {isRinging && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-[#fdecea] px-2.5 py-0.5 text-xs font-semibold text-[#b42318]">
                               <BellRing className="h-3 w-3" />
@@ -1112,7 +1177,14 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
             queue.scheduled_orders.map(card => (
               <div key={card.order_id} className="hosp-card p-5">
                 <div className="flex items-center justify-between">
-                  <span className="rounded-full bg-[#f3f3f3] px-3 py-1 text-xs font-semibold">#{card.daily_number}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-[#f3f3f3] px-3 py-1 text-xs font-semibold">#{card.daily_number}</span>
+                    {card.company_id && (
+                      <span className="rounded-full border border-[#141414] bg-white px-2.5 py-0.5 text-xs font-semibold text-[#141414]">
+                        {getHospCompanyShortLabel(card.company_id)}
+                      </span>
+                    )}
+                  </div>
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-[#141414] px-3.5 py-1 text-xs font-semibold text-white">
                     <CalendarClock className="h-3.5 w-3.5" />
                     {new Date(card.scheduled_for).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' })}
@@ -1165,9 +1237,9 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
         <div className="hosp-card p-5 landscape:p-4">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 landscape:mb-3">
             <div>
-              <h3 className="text-lg font-semibold landscape:text-base">إيقاف وإتاحة أصناف وخيارات التخصيص لهذا القسم فورا</h3>
+              <h3 className="text-lg font-semibold landscape:text-base">إيقاف وإتاحة أصناف وخيارات المطبخ الرئيسي الموحّد فورا</h3>
               <p className="text-xs text-[#707070]">
-                ينعكس التحديث فورا على جميع تابلتات المكاتب وقاعات الاجتماعات. يمكنك إيقاف صنف كامل أو خيار تخصيص محدد (مثل حليب شوفان).
+                ينعكس التحديث فورا على جميع شركات المجموعة وتابلتات المكاتب وقاعات الاجتماعات. يمكنك إيقاف صنف كامل أو خيار تخصيص محدد (مثل حليب شوفان).
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1290,6 +1362,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
             <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[#707070]">
               <span>
                 {[
+                  printSlipCard.company_id ? getHospCompanyShortLabel(printSlipCard.company_id) : null,
                   LOCATION_KIND_LABELS_AR[printSlipCard.location_kind] ?? null,
                   printSlipCard.floor ? `الطابق ${printSlipCard.floor}` : null,
                   printSlipCard.zone,

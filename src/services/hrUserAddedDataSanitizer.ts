@@ -44,16 +44,16 @@ const KNOWN_DEMO_EMPLOYEE_IDS = new Set<string>([
   '4',
 ]);
 
-const KNOWN_DEMO_EMPLOYEE_NATIONAL_IDS = new Set<string>([
-  '1029384756', // محمد مصطفي (seed)
-  '1039485761', // سهام الشاذلي (seed)
-  '1077283940', // إبراهيم الشمري (seed)
-  '1066283910', // سارة خالد (seed)
-  '1098231456', // أحمد محمود السعيد (legacy mock)
-  '1087654321', // فهد عبد الله العتيبي (legacy mock)
-  '1023456789', // سارة خالد الدوسري (legacy mock)
-  '1034567890', // مريم العنزي (legacy mock)
-]);
+const KNOWN_DEMO_EMPLOYEE_NATIONAL_ID_NAMES: Record<string, string[]> = {
+  '1029384756': ['محمد مصطفي', 'محمد مصطفى'],
+  '1039485761': ['سهام الشاذلي'],
+  '1077283940': ['إبراهيم الشمري', 'ابراهيم الشمري'],
+  '1066283910': ['سارة خالد'],
+  '1098231456': ['أحمد محمود السعيد', 'احمد محمود السعيد'],
+  '1087654321': ['فهد عبد الله العتيبي', 'فهد عبدالله العتيبي'],
+  '1023456789': ['سارة خالد الدوسري'],
+  '1034567890': ['مريم العنزي'],
+};
 
 /** Map of table keys -> exact built-in demo/mock record IDs to strip */
 const KNOWN_DEMO_RECORD_IDS_BY_TABLE: Record<string, Set<string>> = {
@@ -127,8 +127,12 @@ export function isDemoOrSimulatedEmployeeRecord(rec: Record<string, any>): boole
   if (KNOWN_DEMO_EMPLOYEE_IDS.has(id) || KNOWN_DEMO_EMPLOYEE_IDS.has(code)) {
     return true;
   }
-  if (natId && KNOWN_DEMO_EMPLOYEE_NATIONAL_IDS.has(natId)) {
-    return true;
+  const demoNamesForNatId = natId ? KNOWN_DEMO_EMPLOYEE_NATIONAL_ID_NAMES[natId] : undefined;
+  if (demoNamesForNatId) {
+    const recName = String(rec.name || '').trim();
+    if (!recName || demoNamesForNatId.some((n) => recName.includes(n))) {
+      return true;
+    }
   }
 
   // Check if this is an unmodified synthetic `DEFAULT_MOCK_EMPLOYEES` entry (`KAS-EMP-xxx`)

@@ -1,6 +1,6 @@
 import i18n from '../i18n/config';
 import React, { useState, useEffect, useCallback } from 'react';
-import { Badge } from '../components/ui/Badge';
+import { Badge, type BadgeVariant } from '../components/ui/Badge';
 import { exportData } from '../services/exportService';
 import { realErpDataStore } from '../services/realErpDataStore';
 import { useAppStore } from '../stores/appStore';
@@ -88,6 +88,109 @@ const MOCK_TEMPLATES: MessageTemplate[] = [
 ];
 
 const KAS_MOCK_MESSAGES: MessageLog[] = tagKasRecords([]);
+
+export function resolveMessageStatusPresentation(rawStatus?: string): {
+  label: string;
+  fullText: string;
+  type: BadgeVariant;
+} {
+  const fullText = String(rawStatus || '').trim() || 'تم الإرسال';
+  const lower = fullText.toLowerCase();
+
+  if (/(فشل|خطأ|تعذر|مرفوض|ملغى|failed|error|bounce|rejected)/i.test(lower)) {
+    return {
+      label: fullText.length <= 18 ? fullText : 'فشل الإرسال',
+      fullText,
+      type: 'danger',
+    };
+  }
+
+  if (/(تصعيد|escalat)/i.test(lower)) {
+    return {
+      label: 'تم التصعيد',
+      fullText,
+      type: 'warning',
+    };
+  }
+
+  if (/(قيد|جاري|انتظار|توجيه|معلق|pending|queued|sending)/i.test(lower)) {
+    return {
+      label: fullText.includes('توجيه') ? 'تم التوجيه' : 'قيد الإرسال',
+      fullText,
+      type: 'warning',
+    };
+  }
+
+  if (fullText.includes('تبليغ')) {
+    return { label: 'تم التبليغ', fullText, type: 'success' };
+  }
+
+  if (fullText.includes('تلقائي')) {
+    return { label: 'إرسال تلقائي', fullText, type: 'success' };
+  }
+
+  if (fullText.includes('تسليم') || lower.includes('delivered')) {
+    return { label: 'تم التسليم', fullText, type: 'success' };
+  }
+
+  if (/(تم|مرسل|ناجح|مكتمل|موثق|sent|ok|success)/i.test(lower)) {
+    return { label: 'تم الإرسال', fullText, type: 'success' };
+  }
+
+  return {
+    label: fullText.length <= 20 ? fullText : `${fullText.slice(0, 20)}…`,
+    fullText,
+    type: 'shade',
+  };
+}
+
+export function resolveMessageChannelPresentation(rawChannel?: string): {
+  label: string;
+  fullText: string;
+  category: 'WhatsApp' | 'SMS' | 'Email (HR@kas.sa)' | 'other';
+} {
+  const fullText = String(rawChannel || '').trim() || 'رسالة رسمية';
+  const lower = fullText.toLowerCase();
+
+  if (
+    lower.includes('hr@kas') ||
+    lower.includes('email') ||
+    lower.includes('resend') ||
+    fullText.includes('بريد') ||
+    fullText.includes('إيميل')
+  ) {
+    return {
+      label: 'بريد HR@kas.sa',
+      fullText,
+      category: 'Email (HR@kas.sa)',
+    };
+  }
+
+  if (lower.includes('whatsapp') || fullText.includes('واتساب')) {
+    return {
+      label:
+        lower.includes('cloud') || fullText.includes('الرسمي')
+          ? 'واتساب الرسمي'
+          : 'واتساب المؤسسي',
+      fullText,
+      category: 'WhatsApp',
+    };
+  }
+
+  if (lower.includes('sms') || fullText.includes('نصية')) {
+    return {
+      label: 'رسالة SMS',
+      fullText,
+      category: 'SMS',
+    };
+  }
+
+  return {
+    label: fullText.length <= 20 ? fullText : `${fullText.slice(0, 20)}…`,
+    fullText,
+    category: 'other',
+  };
+}
 
 const KAS_MOCK_TEMPLATES: MessageTemplate[] = [
   {
@@ -403,12 +506,8 @@ export const SentMessagesPage: React.FC = () => {
 
   const filteredMessages = messages.filter(m => {
     if (channelFilter !== 'all') {
-      if (channelFilter === 'Email (HR@kas.sa)') {
-        const ch = String(m.channel || '');
-        if (!ch.includes('HR@kas.sa') && !ch.includes('Email')) return false;
-      } else if (m.channel !== channelFilter) {
-        return false;
-      }
+      const chPres = resolveMessageChannelPresentation(m.channel);
+      if (chPres.category !== channelFilter) return false;
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -489,7 +588,7 @@ export const SentMessagesPage: React.FC = () => {
           <span style={{ fontSize: '13px', color: '#141414', fontWeight: 550 }}>واتساب للأعمال (WhatsApp API)</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
             {messages.length > 0
-              ? `${Math.round((messages.filter((m: any) => m.status !== 'فشل').length / messages.length) * 100)}% تسليم`
+              ? `${Math.round((messages.filter((m) => resolveMessageStatusPresentation(m.status).type !== 'danger').length / messages.length) * 100)}% تسليم`
               : 'متصل'}
           </div>
           <span className="pill-tag-mint" style={{ fontSize: '11px', marginTop: '10px' }}>Meta Verified</span>
@@ -644,7 +743,9 @@ export const SentMessagesPage: React.FC = () => {
                   const displayRecipient = row.recipient_name || row.recipient || 'مستلم معتمد';
                   const displayContact = row.phone || '';
                   const displayTemplate = row.template || row.subject || 'رسالة رسمية';
-                  const isOfficialEmail = String(row.channel || '').includes('HR@kas.sa') || String(row.channel || '').includes('Email');
+                  const channelPres = resolveMessageChannelPresentation(row.channel);
+                  const statusPres = resolveMessageStatusPresentation(row.status);
+                  const isOfficialEmail = channelPres.category === 'Email (HR@kas.sa)';
                   return (
                     <tr key={row.id} className="hover:bg-[#f3f3f3] transition-colors">
                       <td className="p-3.5 font-mono font-bold text-[#141414]">{row.id}</td>
@@ -659,24 +760,27 @@ export const SentMessagesPage: React.FC = () => {
                       </td>
                       <td className="p-3.5">
                         <Badge
-                          text={row.channel}
-                          type={row.channel === 'WhatsApp' ? 'success' : 'info'}
+                          text={channelPres.label}
+                          title={channelPres.fullText}
+                          type="shade"
+                          showDot={false}
                         />
                       </td>
                       <td className="p-3.5 font-semibold text-[#141414]">{displayTemplate}</td>
                       <td className="p-3.5 max-w-xs truncate text-[#707070]" title={row.content}>{row.content}</td>
-                      <td className="p-3.5 font-mono font-bold text-[#141414]">{(row.cost_sar ?? 0).toFixed(2)} ⃁</td>
-                      <td className="p-3.5 font-mono text-[#707070] text-[11px]">{row.sent_at}</td>
+                      <td className="p-3.5 font-mono font-bold text-[#141414] whitespace-nowrap">{(row.cost_sar ?? 0).toFixed(2)} ⃁</td>
+                      <td className="p-3.5 font-mono text-[#707070] text-[11px] whitespace-nowrap">{row.sent_at}</td>
                       <td className="p-3.5">
                         <Badge
-                          text={row.status}
-                          type={row.status === 'تم التسليم' || row.status === 'تم التبليغ والأرشفة' ? 'success' : row.status === 'قيد الإرسال' ? 'warning' : 'danger'}
+                          text={statusPres.label}
+                          title={statusPres.fullText}
+                          type={statusPres.type}
                         />
                       </td>
-                      <td className="p-3.5 text-center">
+                      <td className="p-3.5 text-center whitespace-nowrap">
                         <button
-                          className="button-outline-on-light"
-                          style={{ padding: '3px 10px', fontSize: '11px', minHeight: '26px' }}
+                          className="button-outline-on-light whitespace-nowrap"
+                          style={{ padding: '4px 12px', fontSize: '11px', minHeight: '28px' }}
                           onClick={() => {
                             if (isOfficialEmail) {
                               setActiveTab('hr-emails');

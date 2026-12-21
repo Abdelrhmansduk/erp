@@ -1,7 +1,6 @@
 /**
  * Official Bilingual HR Email & Outlook Correspondence Engine
- * Modeled verbatim on Ms. Reem Ahmed Bin Hussein's (ريم احمد بن حسين — HR@kas.sa)
- * official Khalid Al-Sulaim Trading Group corporate correspondence (@kas.sa).
+ * Official Khalid Al-Sulaim Trading Group HR Department correspondence (HR@kas.sa).
  *
  * Strict invariants:
  * - Monochrome Mobbin palette (#141414, #ffffff, #f3f3f3, #e0e0e0)
@@ -45,14 +44,14 @@ export interface ReemHrSignatory {
 }
 
 export const REEM_HR_SIGNATORY: ReemHrSignatory = {
-  nameAr: 'ريم بن حسين',
-  fullNameAr: 'ريم احمد بن حسين',
-  titleAr: 'مديرة الموارد البشرية',
+  nameAr: 'إدارة الموارد البشرية',
+  fullNameAr: 'إدارة الموارد البشرية',
+  titleAr: 'قسم الموارد البشرية وشؤون الموظفين',
   departmentAr: 'إدارة الموارد البشرية وشؤون الموظفين',
-  nameEn: 'Reem Bin Hussein',
-  signatureNameEn: 'Reem Bin Hussain',
-  titleEn: 'HR Manager',
-  consultantTitleEn: 'International HR & Talent Acquisition Consultant',
+  nameEn: 'Human Resources Department',
+  signatureNameEn: 'Human Resources Department',
+  titleEn: 'HR & Personnel Affairs',
+  consultantTitleEn: 'Human Resources & Talent Acquisition',
   email: 'HR@kas.sa',
   mobile: '+966 553452122',
   defaultCc: [],
@@ -1063,8 +1062,8 @@ ${input.cidHtmlBody}
     emlLines.push('X-Unsent: 1');
   }
   emlLines.push(
-    `From: "${REEM_HR_SIGNATORY.signatureNameEn} - HR" <${REEM_HR_SIGNATORY.email}>`,
-    `Reply-To: "${REEM_HR_SIGNATORY.signatureNameEn} - HR" <${REEM_HR_SIGNATORY.email}>`,
+    `From: "${REEM_HR_SIGNATORY.signatureNameEn}" <${REEM_HR_SIGNATORY.email}>`,
+    `Reply-To: "${REEM_HR_SIGNATORY.signatureNameEn}" <${REEM_HR_SIGNATORY.email}>`,
     `To: ${input.toEmails.join(', ')}`
   );
   if (input.ccEmails.length > 0) {

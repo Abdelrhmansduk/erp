@@ -33,6 +33,7 @@ import {
   type LoginTwoFactorChallenge,
 } from '../services/googleTwoFactorService';
 import { DEMO_AUTH_ENABLED } from '../config/authMode';
+import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import {
   checkWebAuthnSupport,
   hasActiveBiometricForUser,
@@ -46,6 +47,7 @@ import {
 import { EmployeePhotoAvatar } from '../components/auth/EmployeePhotoAvatar';
 import { CloudflareTurnstileWidget } from '../components/auth/CloudflareTurnstileWidget';
 import {
+  hasVerifiedTurnstileInSession,
   isTurnstileEnabled,
   verifyTurnstileTokenAtEdge,
 } from '../services/cloudflareEdgeService';
@@ -441,14 +443,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const autoForwardedRef = useRef(false);
 
-  // Password-recovery return (Supabase appends `type=recovery` to the redirect URL hash)
+  // Password-recovery return (supports both ?token_hash=...&type=recovery on kas-erp.com and #type=recovery)
   const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(() => {
     try {
-      return window.location.hash.includes('type=recovery');
+      const params = new URLSearchParams(window.location.search);
+      return (
+        window.location.hash.includes('type=recovery') ||
+        params.get('type') === 'recovery'
+      );
     } catch {
       return false;
     }
   });
+  const [showRecoveryPassword, setShowRecoveryPassword] = useState<boolean>(false);
+  const recoveryTokenVerifiedRef = useRef<boolean>(false);
   const [newPassword, setNewPassword] = useState('');
   const [newPasswordConfirm, setNewPasswordConfirm] = useState('');
   const [pendingTwoFactor, setPendingTwoFactor] = useState<{
@@ -457,8 +465,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     kasEmail: string;
     challenge: LoginTwoFactorChallenge;
   } | null>(null);
-  const [twoFactorMethod, setTwoFactorMethod] = useState<'google_online' | 'totp' | 'backup_code'>('google_online');
+  const [twoFactorMethod, setTwoFactorMethod] = useState<'google_online' | 'totp' | 'email_otp' | 'backup_code'>('totp');
   const [twoFactorCode, setTwoFactorCode] = useState<string>('');
+  const [twoFactorEmailOtpSending, setTwoFactorEmailOtpSending] = useState<boolean>(false);
+  const [twoFactorEmailOtpSentMasked, setTwoFactorEmailOtpSentMasked] = useState<string | null>(null);
   const [twoFactorGoogleEmail, setTwoFactorGoogleEmail] = useState<string>('');
   const [showEmployeeTotpQrOnLogin, setShowEmployeeTotpQrOnLogin] = useState<boolean>(false);
   const [googleOnlineState, setGoogleOnlineState] = useState<{
@@ -644,18 +654,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     const routeInfo = resolveDepartmentAndCompany(resolvedCorporateEmail);
     const landingTab =
       kasEmp?.defaultTab ||
+      result.user?.default_tab ||
       detectedRouting.account?.default_tab ||
       routeInfo.departmentDef.defaultTab;
     const landingTitle =
       kasEmp?.defaultTabTitle ||
+      result.user?.default_tab_title ||
       detectedRouting.account?.default_tab_title ||
       routeInfo.departmentDef.defaultTabTitle;
+    const effectiveComp = kasEmp?.company_id || result.user?.company_id || routeInfo.companyId;
 
-    if (routeInfo.companyId === 'all') {
-      setActiveCompanyId('SAF');
+    if (effectiveComp === 'all') {
+      setActiveCompanyId('all');
       useAppStore.getState().setActiveCompanyId('all' as any);
     } else {
-      const compUpper = routeInfo.companyId.toUpperCase();
+      const compUpper = effectiveComp.toUpperCase();
       setActiveCompanyId(compUpper as any);
       useAppStore.getState().setActiveCompanyId(compUpper as any);
     }
@@ -696,8 +709,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     setLoading(true);
 
     try {
-      if (isTurnstileEnabled()) {
-        const tsCheck = await verifyTurnstileTokenAtEdge(turnstileToken);
+      if (isTurnstileEnabled() && !hasVerifiedTurnstileInSession()) {
+        const tokenToVerify = turnstileToken;
+        setTurnstileToken('');
+        const tsCheck = await verifyTurnstileTokenAtEdge(tokenToVerify);
         if (!tsCheck.ok) {
           setErrorMsg(tsCheck.errorAr || 'يرجى إكمال التحقق الأمني (Cloudflare Turnstile) أولاً.');
           setTurnstileResetTick((t) => t + 1);
@@ -715,7 +730,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         twoFactorChallenge.required &&
         verifyKasEmployeePassword(candidateEmail, finalPass)
       ) {
-        const initialMethod: 'google_online' | 'totp' | 'backup_code' =
+        const initialMethod: 'google_online' | 'totp' | 'email_otp' | 'backup_code' =
           twoFactorChallenge.preferredMethod === 'google_online' &&
           twoFactorChallenge.googleOnlineEnabled
             ? 'google_online'
@@ -733,6 +748,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         });
         setTwoFactorMethod(initialMethod);
         setTwoFactorCode('');
+        setTwoFactorEmailOtpSentMasked(null);
         setTwoFactorGoogleEmail(twoFactorChallenge.googleEmail || '');
         setSuccessMsg('تم التحقق من كلمة المرور — يرجى إتمام المصادقة الثنائية عبر Google للمتابعة.');
         setLoading(false);
@@ -821,7 +837,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       routeInfo.departmentDef.defaultTabTitle;
 
     if (routeInfo.companyId === 'all') {
-      setActiveCompanyId('SAF');
+      setActiveCompanyId('all');
       useAppStore.getState().setActiveCompanyId('all' as any);
     } else {
       const compUpper = routeInfo.companyId.toUpperCase();
@@ -936,8 +952,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
     setLoading(true);
     try {
-      if (isTurnstileEnabled()) {
-        const tsCheck = await verifyTurnstileTokenAtEdge(turnstileToken);
+      if (isTurnstileEnabled() && !hasVerifiedTurnstileInSession()) {
+        const tokenToVerify = turnstileToken;
+        setTurnstileToken('');
+        const tsCheck = await verifyTurnstileTokenAtEdge(tokenToVerify);
         if (!tsCheck.ok) {
           setErrorMsg(tsCheck.errorAr || 'يرجى إكمال التحقق الأمني (Cloudflare Turnstile) أولاً.');
           setTurnstileResetTick((t) => t + 1);
@@ -978,7 +996,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       // If 2FA is strictly required on login for this employee, verify second factor before entering workspace
       const twoFactorChallenge = getLoginChallengeForUser(resolvedEmail);
       if (twoFactorChallenge.required) {
-        const initialMethod: 'google_online' | 'totp' | 'backup_code' =
+        const initialMethod: 'google_online' | 'totp' | 'email_otp' | 'backup_code' =
           twoFactorChallenge.preferredMethod === 'google_online' &&
           twoFactorChallenge.googleOnlineEnabled
             ? 'google_online'
@@ -995,6 +1013,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         });
         setTwoFactorMethod(initialMethod);
         setTwoFactorCode('');
+        setTwoFactorEmailOtpSentMasked(null);
         setTwoFactorGoogleEmail(twoFactorChallenge.googleEmail || '');
         setSuccessMsg(
           'تم ربط بصمتك الحقيقية بنجاح — يرجى إتمام المصادقة الثنائية المفعلة على حسابك للمتابعة.'
@@ -1048,7 +1067,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       const landingTitle = kasEmp?.defaultTabTitle || routeInfo.departmentDef.defaultTabTitle;
 
       if (routeInfo.companyId === 'all') {
-        setActiveCompanyId('SAF');
+        setActiveCompanyId('all');
         useAppStore.getState().setActiveCompanyId('all' as any);
       } else {
         const compUpper = routeInfo.companyId.toUpperCase();
@@ -1124,7 +1143,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       );
       return;
     }
-    if (DEMO_AUTH_ENABLED) {
+    if (DEMO_AUTH_ENABLED && !isSupabaseConfigured) {
       setSuccessMsg(
         'للمرة الأولى، يرجى استخدام كلمة المرور القوية المسلمة لك من إدارة تقنية المعلومات / الموارد البشرية، ثم اعتماد حساب Google الخاص بك من داخل اللوحة.'
       );
@@ -1136,9 +1155,98 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     if (error) {
       setErrorMsg(error);
     } else {
-      setSuccessMsg('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني المؤسسي.');
+      setSuccessMsg('تم إرسال رابط استعادة كلمة المرور الرسمي (https://kas-erp.com) إلى بريدك الإلكتروني.');
     }
   };
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsRecoveryMode(true);
+      }
+    });
+
+    if (!recoveryTokenVerifiedRef.current) {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const tokenHash = (params.get('token_hash') || '').trim();
+        const linkType = (params.get('type') || '').trim().toLowerCase();
+        const emailParam = (params.get('email') || '').trim().toLowerCase();
+        if (emailParam) {
+          setIdentifier(emailParam);
+        }
+        if (tokenHash && (linkType === 'recovery' || linkType === 'magiclink')) {
+          recoveryTokenVerifiedRef.current = true;
+          setLoading(true);
+          void supabase.auth
+            .verifyOtp({
+              token_hash: tokenHash,
+              type: linkType === 'recovery' ? 'recovery' : 'magiclink',
+            })
+            .then(async (verifyRes) => {
+              if (verifyRes.error || !verifyRes.data?.session) {
+                setErrorMsg(
+                  'انتهت صلاحية الرابط المؤقت أو تم استخدامه مسبقاً. يرجى طلب رابط جديد.'
+                );
+                if (linkType === 'recovery') {
+                  setIsRecoveryMode(false);
+                }
+                return;
+              }
+              const verifiedEmail = (
+                verifyRes.data.user?.email ||
+                emailParam ||
+                ''
+              ).toLowerCase();
+              if (verifiedEmail) {
+                setIdentifier(verifiedEmail);
+              }
+              if (linkType === 'recovery') {
+                setIsRecoveryMode(true);
+                setErrorMsg(null);
+                setSuccessMsg(
+                  `تم التحقق من هويتك (${verifiedEmail}) — يرجى إدخال كلمة المرور القوية الجديدة أدناه.`
+                );
+              } else {
+                try {
+                  window.history.replaceState(null, '', '/login');
+                } catch {
+                  // ignore
+                }
+                const sess = await authService.getSession();
+                const prof = sess?.session?.user?.profile;
+                if (prof) {
+                  const effectiveComp = prof.company_id || 'SAF';
+                  if (effectiveComp === 'all') {
+                    setActiveCompanyId('all');
+                    useAppStore.getState().setActiveCompanyId('all' as any);
+                  } else {
+                    setActiveCompanyId(effectiveComp.toUpperCase() as any);
+                    useAppStore.getState().setActiveCompanyId(effectiveComp.toUpperCase() as any);
+                  }
+                  if (onLoginSuccess) {
+                    onLoginSuccess(prof.default_tab, prof.default_tab_title);
+                  } else {
+                    setFlowState('workspace');
+                  }
+                }
+              }
+            })
+            .finally(() => {
+              setLoading(false);
+            });
+        }
+      } catch {
+        // ignore URL parse errors
+      }
+    }
+
+    return () => {
+      sub?.subscription?.unsubscribe();
+    };
+  }, [onLoginSuccess, setActiveCompanyId, setFlowState]);
 
   const handleSetNewPassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1148,12 +1256,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       return;
     }
     setLoading(true);
-    const { error } = await authService.updatePassword(newPassword);
+    const { error } = await authService.updatePassword(newPassword, identifier);
     setLoading(false);
     if (error) {
       setErrorMsg(error);
       return;
     }
+    const savedPassForLogin = newPassword;
     setIsRecoveryMode(false);
     setNewPassword('');
     setNewPasswordConfirm('');
@@ -1162,7 +1271,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     } catch {
       // ignore
     }
-    setSuccessMsg('تم تحديث كلمة المرور بنجاح.');
+    setPassword(savedPassForLogin);
+    setSuccessMsg('تم تحديث كلمة المرور بنجاح — يمكنك تسجيل الدخول بها الآن.');
+    if (identifier.trim()) {
+      await finalizeVerifiedSignIn(identifier.trim(), savedPassForLogin);
+    }
   };
 
   // Production: after returning from Google OAuth / magic link, forward the verified session.
@@ -1178,7 +1291,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       authUser.department_id
     );
     const compUpper = routeInfo.companyId === 'all' ? 'all' : routeInfo.companyId.toUpperCase();
-    setActiveCompanyId((compUpper === 'all' ? 'SAF' : compUpper) as any);
+    setActiveCompanyId(compUpper as any);
     useAppStore.getState().setActiveCompanyId(compUpper as any);
     if (onLoginSuccess) {
       onLoginSuccess(
@@ -1225,7 +1338,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         kasEmp?.defaultTabTitle || result.user.default_tab_title || routeInfo.departmentDef.defaultTabTitle;
 
       if (routeInfo.companyId === 'all') {
-        setActiveCompanyId('SAF');
+        setActiveCompanyId('all');
         useAppStore.getState().setActiveCompanyId('all' as any);
       } else {
         const compUpper = routeInfo.companyId.toUpperCase();
@@ -1842,6 +1955,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                                 type="button"
                                 onClick={() => {
                                   setTwoFactorMethod('google_online');
+                                  setTwoFactorCode('');
                                   setErrorMsg(null);
                                 }}
                                 className={`py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
@@ -1859,6 +1973,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                                 type="button"
                                 onClick={() => {
                                   setTwoFactorMethod('totp');
+                                  setTwoFactorCode('');
                                   setErrorMsg(null);
                                 }}
                                 className={`py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
@@ -1868,13 +1983,31 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                                 }`}
                               >
                                 <QrCode className="w-3.5 h-3.5" />
-                                <span>Google Authenticator</span>
+                                <span>Authenticator</span>
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => {
+                                setTwoFactorMethod('email_otp');
+                                setTwoFactorCode('');
+                                setErrorMsg(null);
+                              }}
+                              className={`py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                                twoFactorMethod === 'email_otp'
+                                  ? 'bg-[#141414] text-[#ffffff]'
+                                  : 'text-[#707070] hover:text-[#141414]'
+                              }`}
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              <span>رمز البريد</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-slot="switch-2fa-backup-btn"
+                              onClick={() => {
                                 setTwoFactorMethod('backup_code');
+                                setTwoFactorCode('');
                                 setErrorMsg(null);
                               }}
                               className={`py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
@@ -1884,7 +2017,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                               }`}
                             >
                               <KeyRound className="w-3.5 h-3.5" />
-                              <span>رمز استرداد ({pendingTwoFactor.challenge.backupCodesRemaining})</span>
+                              <span>استرداد ({pendingTwoFactor.challenge.backupCodesRemaining})</span>
                             </button>
                           </div>
                         </div>
@@ -2005,6 +2138,89 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                           </div>
                         )}
 
+                        {twoFactorMethod === 'email_otp' && (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <label
+                                htmlFor="login-email-otp-input"
+                                className="block text-xs font-bold text-[#141414]"
+                              >
+                                رمز التحقق المرسل للبريد الإلكتروني (6 أرقام)
+                              </label>
+                              <button
+                                type="button"
+                                disabled={twoFactorEmailOtpSending}
+                                onClick={async () => {
+                                  setErrorMsg(null);
+                                  setTwoFactorEmailOtpSending(true);
+                                  try {
+                                    const r = await fetch('/api/auth/activation-otp', {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({
+                                        action: 'send',
+                                        email: pendingTwoFactor.kasEmail,
+                                        fullName: empTotpProfile.fullNameAr,
+                                      }),
+                                    });
+                                    const j = await r.json().catch(() => ({}));
+                                    if (!r.ok || !j?.ok) {
+                                      setErrorMsg(
+                                        j?.errorAr || 'تعذر إرسال رمز التحقق إلى بريدك الإلكتروني.'
+                                      );
+                                      return;
+                                    }
+                                    setTwoFactorEmailOtpSentMasked(
+                                      j.maskedEmail || pendingTwoFactor.kasEmail
+                                    );
+                                    setSuccessMsg(
+                                      `تم إرسال رمز تحقق مكون من 6 أرقام إلى بريدك (${j.maskedEmail || pendingTwoFactor.kasEmail}).`
+                                    );
+                                  } catch {
+                                    setErrorMsg('تعذر الاتصال بخدمة إرسال رمز التحقق عبر البريد.');
+                                  } finally {
+                                    setTwoFactorEmailOtpSending(false);
+                                  }
+                                }}
+                                className="px-3 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {twoFactorEmailOtpSending
+                                  ? 'جاري الإرسال...'
+                                  : twoFactorEmailOtpSentMasked
+                                    ? 'إعادة إرسال الرمز'
+                                    : 'إرسال رمز 6 أرقام للبريد'}
+                              </button>
+                            </div>
+                            <input
+                              id="login-email-otp-input"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              dir="ltr"
+                              autoComplete="one-time-code"
+                              value={twoFactorCode}
+                              onChange={(e) =>
+                                setTwoFactorCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                              }
+                              placeholder="000000"
+                              className="w-full h-12 px-4 rounded-2xl bg-[#f3f3f3] focus:bg-[#ffffff] border border-transparent focus:border-[#141414] text-[#141414] text-center tracking-[0.45em] font-mono text-lg font-extrabold transition-all focus:outline-none"
+                              required
+                            />
+                            <button
+                              type="submit"
+                              disabled={loading || twoFactorCode.length < 6}
+                              className="w-full h-12 rounded-2xl bg-[#141414] hover:bg-[#262626] disabled:opacity-50 text-[#ffffff] font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                            >
+                              {loading ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Mail className="w-4 h-4 text-[#ffffff]" />
+                              )}
+                              <span>تأكيد رمز البريد الإلكتروني والدخول</span>
+                            </button>
+                          </div>
+                        )}
+
                         {twoFactorMethod === 'backup_code' && (
                           <div className="space-y-3">
                             <div>
@@ -2062,38 +2278,78 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               ) : isRecoveryMode ? (
                 <form onSubmit={handleSetNewPassword} className="space-y-4">
                   <p className="text-xs font-bold text-[#141414] text-right m-0">
-                    تعيين كلمة مرور جديدة لحسابك
+                    تعيين كلمة مرور جديدة لحسابك المؤسسي
                   </p>
-                  <input
-                    id="recovery-new-password"
-                    type="password"
-                    dir="ltr"
-                    autoComplete="new-password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="كلمة المرور الجديدة (10 أحرف على الأقل)"
-                    aria-label="كلمة المرور الجديدة"
-                    className="w-full h-12 px-4 rounded-2xl bg-[#f3f3f3] focus:bg-[#ffffff] border border-transparent focus:border-[#141414] text-[#141414] placeholder:text-[#707070] text-sm font-medium transition-all focus:outline-none"
-                    required
-                  />
-                  <input
-                    id="recovery-new-password-confirm"
-                    type="password"
-                    dir="ltr"
-                    autoComplete="new-password"
-                    value={newPasswordConfirm}
-                    onChange={(e) => setNewPasswordConfirm(e.target.value)}
-                    placeholder="تأكيد كلمة المرور الجديدة"
-                    aria-label="تأكيد كلمة المرور الجديدة"
-                    className="w-full h-12 px-4 rounded-2xl bg-[#f3f3f3] focus:bg-[#ffffff] border border-transparent focus:border-[#141414] text-[#141414] placeholder:text-[#707070] text-sm font-medium transition-all focus:outline-none"
-                    required
-                  />
+                  <div className="relative">
+                    <input
+                      id="recovery-new-password"
+                      type={showRecoveryPassword ? 'text' : 'password'}
+                      dir="ltr"
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="كلمة المرور الجديدة (10 أحرف على الأقل شاملة حرف كبير وصغير ورقم ورمز)"
+                      aria-label="كلمة المرور الجديدة"
+                      className="w-full h-12 pl-12 pr-10 rounded-2xl bg-[#f3f3f3] focus:bg-[#ffffff] border border-transparent focus:border-[#141414] text-[#141414] placeholder:text-[#707070] text-sm font-medium text-left transition-all focus:outline-none"
+                      required
+                    />
+                    <Lock className="w-4 h-4 text-[#707070] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setShowRecoveryPassword((prev) => !prev)}
+                      aria-pressed={showRecoveryPassword}
+                      aria-label="إظهار أو إخفاء كلمة المرور الجديدة"
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full flex items-center justify-center text-[#707070] hover:text-[#141414] transition-colors cursor-pointer"
+                    >
+                      {showRecoveryPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="recovery-new-password-confirm"
+                      type={showRecoveryPassword ? 'text' : 'password'}
+                      dir="ltr"
+                      autoComplete="new-password"
+                      value={newPasswordConfirm}
+                      onChange={(e) => setNewPasswordConfirm(e.target.value)}
+                      placeholder="تأكيد كلمة المرور الجديدة"
+                      aria-label="تأكيد كلمة المرور الجديدة"
+                      className="w-full h-12 pl-12 pr-10 rounded-2xl bg-[#f3f3f3] focus:bg-[#ffffff] border border-transparent focus:border-[#141414] text-[#141414] placeholder:text-[#707070] text-sm font-medium text-left transition-all focus:outline-none"
+                      required
+                    />
+                    <Lock className="w-4 h-4 text-[#707070] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setShowRecoveryPassword((prev) => !prev)}
+                      aria-pressed={showRecoveryPassword}
+                      aria-label="إظهار أو إخفاء تأكيد كلمة المرور الجديدة"
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full flex items-center justify-center text-[#707070] hover:text-[#141414] transition-colors cursor-pointer"
+                    >
+                      {showRecoveryPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                   <button
                     type="submit"
                     disabled={loading}
                     className="w-full h-12 rounded-2xl bg-[#141414] hover:bg-[#262626] text-[#ffffff] font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
                   >
-                    {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>حفظ كلمة المرور الجديدة</span>}
+                    {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>حفظ كلمة المرور الجديدة والدخول</span>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRecoveryMode(false);
+                      try {
+                        window.history.replaceState(null, '', '/login');
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="w-full h-10 rounded-2xl border border-[#e0e0e0] bg-[#ffffff] hover:bg-[#f3f3f3] text-[#707070] hover:text-[#141414] text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    العودة لتسجيل الدخول
                   </button>
                 </form>
               ) : loginMethodTab === 'magic_link' ? (
@@ -2289,9 +2545,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                           <Lock className="w-4 h-4 text-[#707070] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <button
                             type="button"
-                            onClick={() => setShowBioEnrollPassword(!showBioEnrollPassword)}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowBioEnrollPassword((prev) => !prev)}
                             aria-label="إظهار أو إخفاء كلمة مرور توثيق البصمة"
-                            className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[#707070] hover:text-[#141414] transition-colors cursor-pointer"
+                            className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full flex items-center justify-center text-[#707070] hover:text-[#141414] transition-colors cursor-pointer"
                           >
                             {showBioEnrollPassword ? (
                               <EyeOff className="w-4 h-4" />
@@ -2405,9 +2662,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                       <Lock className="w-4 h-4 text-[#707070] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <button
                         type="button"
-                        onClick={() => setShowPassword(!showPassword)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setShowPassword((prev) => !prev)}
                         aria-pressed={showPassword}
-                        className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[#707070] hover:text-[#141414] transition-colors cursor-pointer"
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full flex items-center justify-center text-[#707070] hover:text-[#141414] transition-colors cursor-pointer"
                         aria-label="إظهار أو إخفاء كلمة المرور"
                       >
                         {showPassword ? (
@@ -2728,7 +2986,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   dept: 'executive',
                 },
                 {
-                  name: 'ريم احمد بن حسين',
+                  name: 'إدارة الموارد البشرية',
                   email: 'hr@kas.sa',
                   role: 'مديرة الموارد البشرية (HR & WPS)',
                   dept: 'hr',

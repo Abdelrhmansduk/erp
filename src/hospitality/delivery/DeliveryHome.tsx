@@ -37,6 +37,7 @@ import {
   Undo2,
   Utensils,
   X,
+  getHospCompanyShortLabel,
 } from '../shared/HospIcons';
 import { HospitalityLottie } from '../shared/HospitalityLottie';
 import { hospErrorMessage } from '../shared/hospitalityLogic';
@@ -66,6 +67,7 @@ type DeliveryTab = 'all' | 'ready' | 'en_route' | 'services' | 'history';
 
 interface TrayGroup {
   locationId: string;
+  companyId: string | null;
   locationName: string;
   locationKind: HospOrderSerialized['location_kind'];
   floorRaw: string | null;
@@ -257,6 +259,8 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
       if (!q) return true;
       return (
         o.location_name.toLowerCase().includes(q) ||
+        (getHospCompanyShortLabel(o.company_id, 'ar') ?? '').toLowerCase().includes(q) ||
+        o.company_id.toLowerCase().includes(q) ||
         (o.device_name ?? '').toLowerCase().includes(q) ||
         (o.guest_name ?? '').toLowerCase().includes(q) ||
         (o.host_employee_name ?? '').toLowerCase().includes(q) ||
@@ -289,6 +293,7 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
 
         return {
           locationId: first.location_id,
+          companyId: first.company_id ?? null,
           locationName: first.location_name,
           locationKind: first.location_kind,
           floorRaw: first.floor,
@@ -321,6 +326,8 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
       if (!q) return true;
       return (
         s.location_name.toLowerCase().includes(q) ||
+        (getHospCompanyShortLabel(s.company_id, 'ar') ?? '').toLowerCase().includes(q) ||
+        (s.company_id ?? '').toLowerCase().includes(q) ||
         (s.device_name ?? '').toLowerCase().includes(q) ||
         (s.guest_name ?? '').toLowerCase().includes(q) ||
         String(s.daily_number).includes(q)
@@ -463,35 +470,43 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
                 {t.ringAlertTitle(readyOrders.length + unpickedServices.length || urgentAlertCount)}
               </div>
               <div className="mt-1 flex flex-wrap gap-1.5">
-                {readyOrders.map(ro => (
-                  <span
-                    key={ro.id}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-semibold text-white"
-                  >
-                    <span>#{ro.daily_number}</span>
-                    <span>{ro.location_name}</span>
-                    <span>({formatFloorLabel(ro.floor)})</span>
-                    {ro.device_name && (
-                      <span>
-                        | {t.deviceLabel}: {ro.device_name}
-                      </span>
-                    )}
-                  </span>
-                ))}
-                {unpickedServices.map(us => (
-                  <span
-                    key={us.order_id}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-semibold text-white"
-                  >
-                    <span>#{us.daily_number}</span>
-                    <span>{us.location_name}</span>
-                    {us.device_name && (
-                      <span>
-                        | {t.deviceLabel}: {us.device_name}
-                      </span>
-                    )}
-                  </span>
-                ))}
+                {readyOrders.map(ro => {
+                  const compLabel = getHospCompanyShortLabel(ro.company_id, lang);
+                  return (
+                    <span
+                      key={ro.id}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-semibold text-white"
+                    >
+                      <span>#{ro.daily_number}</span>
+                      {compLabel && <span>[{compLabel}]</span>}
+                      <span>{ro.location_name}</span>
+                      <span>({formatFloorLabel(ro.floor)})</span>
+                      {ro.device_name && (
+                        <span>
+                          | {t.deviceLabel}: {ro.device_name}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
+                {unpickedServices.map(us => {
+                  const compLabel = getHospCompanyShortLabel(us.company_id, lang);
+                  return (
+                    <span
+                      key={us.order_id}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-0.5 text-xs font-semibold text-white"
+                    >
+                      <span>#{us.daily_number}</span>
+                      {compLabel && <span>[{compLabel}]</span>}
+                      <span>{us.location_name}</span>
+                      {us.device_name && (
+                        <span>
+                          | {t.deviceLabel}: {us.device_name}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
               </div>
               <div className="mt-1 text-xs text-white/80">{t.ringAlertSub}</div>
             </div>
@@ -640,6 +655,11 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
                         <span className="rounded-full bg-[#141414] px-2.5 py-0.5 text-xs font-semibold text-white">
                           #{svc.daily_number}
                         </span>
+                        {svc.company_id && (
+                          <span className="rounded-full border border-[#141414] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#141414]">
+                            {getHospCompanyShortLabel(svc.company_id, lang)}
+                          </span>
+                        )}
                         <span className="rounded-full bg-[#f3f3f3] px-2.5 py-0.5 text-[11px] font-semibold">
                           {t.locationKinds[svc.location_kind] ?? svc.location_kind}
                         </span>
@@ -735,6 +755,11 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
                         <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold">
                           #{po.daily_number}
                         </span>
+                        {po.company_id && (
+                          <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-[#141414]">
+                            {getHospCompanyShortLabel(po.company_id, lang)}
+                          </span>
+                        )}
                         <span className="text-xs text-[#707070]">{formatFloorLabel(po.floor)}</span>
                       </div>
                       <div className="mt-1 font-semibold">{po.location_name}</div>
@@ -787,6 +812,11 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
                           <span className="rounded-full bg-[#f3f3f3] px-2.5 py-0.5 text-xs font-semibold">
                             #{ord.daily_number}
                           </span>
+                          {ord.company_id && (
+                            <span className="rounded-full border border-[#e0e0e0] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#141414]">
+                              {getHospCompanyShortLabel(ord.company_id, lang)}
+                            </span>
+                          )}
                           <span className="font-semibold">{ord.location_name}</span>
                           <span className="text-xs text-[#707070]">{formatFloorLabel(ord.floor)}</span>
                           {ord.device_name && (
@@ -940,6 +970,11 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <div className="flex flex-wrap items-center gap-1.5">
+                                {tray.companyId && (
+                                  <span className="rounded-full border border-[#141414] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#141414]">
+                                    {getHospCompanyShortLabel(tray.companyId, lang)}
+                                  </span>
+                                )}
                                 <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#141414]">
                                   {t.locationKinds[tray.locationKind] ?? tray.locationKind}
                                 </span>
@@ -1259,6 +1294,11 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
                 <div className="text-xs font-semibold text-[#707070]">{t.slipModalTitle}</div>
                 <h3 className="mt-0.5 text-2xl font-semibold">{slipTray.locationName}</h3>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#707070]">
+                  {slipTray.companyId && (
+                    <span className="font-semibold text-[#141414]">
+                      {getHospCompanyShortLabel(slipTray.companyId, lang)} |
+                    </span>
+                  )}
                   <span>{slipTray.floorLabel}</span>
                   {slipTray.zone && <span>| {slipTray.zone}</span>}
                   {slipTray.deviceNames.length > 0 && (

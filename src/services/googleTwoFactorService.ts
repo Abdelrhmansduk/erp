@@ -15,8 +15,10 @@ import {
 import {
   authService,
   CORPORATE_DEPARTMENTS,
+  EXCLUDED_KAS_EMAILS,
   KAS_ALLOWED_EMPLOYEES,
   findAllowedKasEmployee,
+  getFullStaffDirectory,
   getLinkedGoogleAccountForKasEmail,
   type KasAllowedEmployee,
 } from './authService';
@@ -90,6 +92,7 @@ export interface EmployeeTotpIsolationAuditSummary {
 
 export interface GlobalTwoFactorPolicy {
   require2FAAdmin: boolean;
+  require2FAAllEmployees?: boolean;
   allowOptional2FA: boolean;
   allowBiometrics: boolean;
   allowFaceId: boolean;
@@ -405,11 +408,12 @@ export function generateBackupCodesList(count = 8): TwoFactorBackupCodeEntry[] {
 export function getDefaultGlobalTwoFactorPolicy(): GlobalTwoFactorPolicy {
   return {
     require2FAAdmin: true,
-    allowOptional2FA: true,
+    require2FAAllEmployees: true,
+    allowOptional2FA: false,
     allowBiometrics: true,
     allowFaceId: true,
     otpExpiryMinutes: 5,
-    defaultOtpChannel: 'Google Online & Authenticator',
+    defaultOtpChannel: 'Google Authenticator & Email OTP',
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -462,6 +466,47 @@ export function getUserTwoFactorStatus(
     return reg[norm];
   }
   const linked = getLinkedGoogleAccountForKasEmail(norm);
+  const isExcluded = Boolean(norm && Object.prototype.hasOwnProperty.call(EXCLUDED_KAS_EMAILS, norm));
+  const staticEmp = norm ? findAllowedKasEmployee(norm) : undefined;
+  let customEmpId: string | undefined;
+  if (!staticEmp && norm && norm.endsWith('@kas.sa') && !isExcluded) {
+    try {
+      const dirMatch = getFullStaffDirectory().find(
+        (s) => s.email && s.email.trim().toLowerCase() === norm
+      );
+      if (dirMatch) customEmpId = dirMatch.id;
+    } catch {
+      // ignore storage access issues
+    }
+  }
+
+  const isAuthorizedCorporateEmployee = Boolean(
+    !isExcluded && (staticEmp || customEmpId || norm.endsWith('@kas.sa'))
+  );
+
+  if (isAuthorizedCorporateEmployee && norm) {
+    const resolvedEmpId =
+      staticEmp?.id ||
+      customEmpId ||
+      `KAS-CUSTOM-${(norm.split('@')[0] || 'EMP').toUpperCase().slice(0, 8)}`;
+    const dedicatedSecret = deriveEmployeeDedicatedTotpSecret(norm, resolvedEmpId, 1);
+    const dedicatedBackupCodes = deriveEmployeeDedicatedBackupCodes(norm, resolvedEmpId, 1, 8);
+    return {
+      kasEmail: norm,
+      employeeId: resolvedEmpId,
+      secretVersion: 1,
+      enabled: true,
+      googleOnlineEnabled: false,
+      googleEmail: linked?.googleEmail,
+      googleDisplayName: linked?.employeeNameAr || staticEmp?.nameAr,
+      totpEnabled: true,
+      totpSecret: dedicatedSecret,
+      preferredMethod: 'google_authenticator',
+      backupCodes: dedicatedBackupCodes,
+      enrolledAt: '2026-12-19T00:00:00.000Z',
+    };
+  }
+
   return {
     kasEmail: norm,
     enabled: false,
@@ -867,7 +912,7 @@ export function getLoginChallengeForUser(kasEmail: string): LoginTwoFactorChalle
 export async function verifyLoginSecondFactor(
   kasEmail: string,
   payload: {
-    method: 'google_online' | 'totp' | 'backup_code';
+    method: 'google_online' | 'totp' | 'email_otp' | 'backup_code';
     code?: string;
     googleEmailConfirmation?: string;
   }
@@ -877,6 +922,45 @@ export async function verifyLoginSecondFactor(
 
   if (!record.enabled) {
     return { success: true };
+  }
+
+  if (payload.method === 'email_otp') {
+    const cleanOtp = (payload.code || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return {
+        success: false,
+        error: 'يرجى إدخال رمز التحقق المكون من 6 أرقام المرسل إلى بريدك الإلكتروني.',
+      };
+    }
+    try {
+      const resp = await fetch('/api/auth/activation-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'verify',
+          email: norm,
+          code: cleanOtp,
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok || !body?.ok || !body?.verified) {
+        return {
+          success: false,
+          error: body?.errorAr || 'رمز التحقق عبر البريد غير صحيح أو منتهي الصلاحية.',
+        };
+      }
+      saveUserTwoFactorRecord({
+        ...record,
+        lastVerifiedAt: new Date().toISOString(),
+        lastVerifiedMethod: 'google_authenticator',
+      });
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: 'تعذر الاتصال بخادم التحقق من رمز البريد الإلكتروني. يمكنك استخدام Google Authenticator أو رمز الاسترداد.',
+      };
+    }
   }
 
   if (payload.method === 'google_online') {
@@ -1242,9 +1326,43 @@ export function getAllEmployeesAuthenticatorDirectory(
   companyFilter = 'all'
 ): EmployeeDedicatedAuthenticatorProfile[] {
   const normFilter = (companyFilter || 'all').trim().toUpperCase();
-  const allProfiles = KAS_ALLOWED_EMPLOYEES.map((emp) =>
-    getEmployeeDedicatedAuthenticatorProfile(emp.email)
-  );
+  const seenEmails = new Set<string>();
+  const allProfiles: EmployeeDedicatedAuthenticatorProfile[] = [];
+
+  for (const emp of KAS_ALLOWED_EMPLOYEES) {
+    const low = emp.email.toLowerCase();
+    seenEmails.add(low);
+    allProfiles.push(getEmployeeDedicatedAuthenticatorProfile(emp.email));
+  }
+
+  try {
+    for (const custom of getFullStaffDirectory()) {
+      const low = (custom?.email || '').trim().toLowerCase();
+      if (
+        low &&
+        low.endsWith('@kas.sa') &&
+        !seenEmails.has(low) &&
+        !Object.prototype.hasOwnProperty.call(EXCLUDED_KAS_EMAILS, low)
+      ) {
+        seenEmails.add(low);
+        allProfiles.push(
+          getEmployeeDedicatedAuthenticatorProfile({
+            id: custom.id,
+            email: low,
+            name: custom.full_name,
+            name_en: custom.nameEn,
+            job_title: custom.role,
+            department_id: custom.department_id,
+            company_id: custom.company_id,
+            branch: custom.branch,
+          })
+        );
+      }
+    }
+  } catch {
+    // ignore storage fallback errors
+  }
+
   if (normFilter === 'ALL' || normFilter === 'ALL_COMPANIES') {
     return allProfiles;
   }

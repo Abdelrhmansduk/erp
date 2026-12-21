@@ -18,7 +18,7 @@ import type {
   HospServiceRequestType,
   HospStationQueue,
 } from '../../types/hospitality';
-import { classifyHospError, normalizePairingCode } from './hospitalityLogic';
+import { classifyHospError, normalizeClaimCode, normalizePairingCode } from './hospitalityLogic';
 import { enqueueHospitalityAction, flushHospitalityOfflineQueue } from './hospOfflineQueue';
 
 export const HOSP_APP_VERSION = '0.2.0';
@@ -131,6 +131,48 @@ export async function flushDeviceOfflineQueue(): Promise<{ sent: number; remaini
 }
 
 /* ---------- Device lifecycle ---------- */
+
+export interface HospDeviceClaimSession {
+  code: string;
+  claimSecret: string;
+  expires_at: string;
+}
+
+export interface HospDeviceClaimPollResult {
+  status: 'waiting' | 'approved' | 'expired';
+  pairing_code?: string;
+  expires_at?: string;
+}
+
+function generateClaimSecretHex(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function startDeviceClaim(): Promise<HospDeviceClaimSession> {
+  const claimSecret = generateClaimSecretHex();
+  const res = await callDeviceGateway<{ code: string; expires_at: string }>({
+    action: 'start_claim',
+    claimSecret,
+    appVersion: HOSP_APP_VERSION,
+  });
+  return {
+    code: normalizeClaimCode(res.code),
+    claimSecret,
+    expires_at: res.expires_at,
+  };
+}
+
+export async function pollDeviceClaim(code: string, claimSecret: string): Promise<HospDeviceClaimPollResult> {
+  return callDeviceGateway<HospDeviceClaimPollResult>({
+    action: 'poll_claim',
+    code: normalizeClaimCode(code),
+    claimSecret,
+  });
+}
 
 export async function pairDevice(code: string): Promise<HospBootstrap> {
   const result = await callDeviceGateway<HospPairResult>({

@@ -47,3 +47,27 @@ declare module '*recruitmentVoiceGateway.mjs' {
     jsonBody?: any;
   }>;
 }
+
+declare module '*webrtcSoftphoneGateway.mjs' {
+  export function webrtcNormalizeSaudiPhone(raw: string | null | undefined): string | null;
+  export function webrtcMaskSaudiPhone(raw: string | null | undefined): string;
+  export function resetWebrtcMemoryForTests(): void;
+  export function handleWebrtcSoftphoneGateway(ctx: Record<string, unknown>): Promise<{
+    status: number;
+    headers?: Record<string, string>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    jsonBody?: any;
+  }>;
+}
+
+declare module '*gsmAndroidGateway.mjs' {
+  export function gsmNormalizeSaudiPhone(raw: string | null | undefined): string | null;
+  export function gsmMaskPhone(raw: string | null | undefined): string;
+  export function resetGsmGatewayMemoryForTests(): void;
+  export function handleGsmAndroidGateway(ctx: Record<string, unknown>): Promise<{
+    status: number;
+    headers?: Record<string, string>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    jsonBody?: any;
+  }>;
+}

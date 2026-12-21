@@ -3,12 +3,12 @@ import { ShieldCheck, Loader2, Lock, RefreshCw, AlertCircle } from 'lucide-react
 import { CloudflareTurnstileWidget } from './CloudflareTurnstileWidget';
 import {
   fetchCloudflareEdgeContext,
+  hasVerifiedTurnstileInSession,
   isLocalDevHostname,
   isTurnstileEnabled,
+  markTurnstileVerifiedInSession,
   verifyTurnstileTokenAtEdge,
 } from '../../services/cloudflareEdgeService';
-
-const ENTRY_GATE_SESSION_KEY = 'KAS_CF_ENTRY_VERIFIED_V1';
 
 interface CloudflareEntryGateProps {
   children: React.ReactNode;
@@ -27,11 +27,7 @@ export const CloudflareEntryGate: React.FC<CloudflareEntryGateProps> = ({ childr
     if (isLocalDevHostname() && import.meta.env.VITE_CLOUDFLARE_TURNSTILE_LOCAL !== 'true') {
       return false;
     }
-    try {
-      return sessionStorage.getItem(ENTRY_GATE_SESSION_KEY) !== 'true';
-    } catch {
-      return false;
-    }
+    return !hasVerifiedTurnstileInSession();
   })();
 
   const [verified, setVerified] = useState<boolean>(!shouldGate);
@@ -42,11 +38,7 @@ export const CloudflareEntryGate: React.FC<CloudflareEntryGateProps> = ({ childr
   const turnstileActive = isTurnstileEnabled();
 
   const markPassed = useCallback(() => {
-    try {
-      sessionStorage.setItem(ENTRY_GATE_SESSION_KEY, 'true');
-    } catch {
-      // ignore storage restrictions
-    }
+    markTurnstileVerifiedInSession();
     setVerified(true);
   }, []);
 
@@ -91,7 +83,10 @@ export const CloudflareEntryGate: React.FC<CloudflareEntryGateProps> = ({ childr
       const res = await verifyTurnstileTokenAtEdge(token);
       setChecking(false);
       if (res.ok) {
-        markPassed();
+        // Defer unmount slightly so Turnstile api.js finishes its postMessage handshake cleanly
+        window.setTimeout(() => {
+          markPassed();
+        }, 90);
       } else {
         setErrorMsg(
           res.errorAr || 'تعذر إتمام التحقق الأمني عبر Cloudflare Turnstile. يرجى إعادة المحاولة.'

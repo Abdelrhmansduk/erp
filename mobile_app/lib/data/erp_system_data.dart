@@ -528,7 +528,7 @@ class ErpSystemData {
       id: 'KAS-EMP-004',
       username: 'hr',
       email: 'hr@kas.sa',
-      fullName: 'ريم احمد بن حسين',
+      fullName: 'إدارة الموارد البشرية',
       role: 'مديرة الموارد البشرية',
       companyId: 'all',
       departmentId: 'hr',
@@ -2398,7 +2398,7 @@ class ErpSystemData {
     ErpAppTile(
       id: 'reem-hr-emails',
       title: '٤. مراسلات وقوالب بريد الموارد البشرية (HR@kas.sa)',
-      subtitle: 'تعميمات ومراسلات أ. ريم بن حسين الثنائية (عربي/إنجليزي) بنسخة Khalid@kas.sa ودليل إيميلات المجموعة.',
+      subtitle: 'تعميمات ومراسلات إدارة الموارد البشرية الثنائية (عربي/إنجليزي) بنسخة Khalid@kas.sa ودليل إيميلات المجموعة.',
       icon: Icons.mark_email_read_rounded,
       emoji: '✉️',
       smaccCode: 'HRM-04',

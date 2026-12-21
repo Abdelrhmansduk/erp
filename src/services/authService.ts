@@ -45,11 +45,14 @@ import { decryptStoragePayload, encryptStoragePayload } from '../utils/securityS
 import {
   ensureSupabaseSession,
   ensureSupabaseSessionFromGoogleToken,
+  fetchCloudHrEmployeeCredentials,
+  provisionHrEmployeeAuthAccount,
   syncServerGoogleBinding,
 } from './supabaseSessionBridge';
 import {
   resolveUserVisibilityAccess,
   isVisibilityControllerUser,
+  getEmployeeProfileOverride,
   useModuleVisibilityStore,
 } from './moduleVisibility';
 import {
@@ -714,6 +717,7 @@ export interface StaffDirectoryEntry {
   branch: string;
   badgeEmoji: string;
   avatar_url?: string;
+  provisioned_by_hr?: boolean;
 }
 
 /**
@@ -971,7 +975,6 @@ export function getFullStaffDirectory(): StaffDirectoryEntry[] {
       const cleanEmail = c.email.trim().toLowerCase();
       const cleanUsername = (c.username || '').trim().toLowerCase();
       if (
-        !cleanEmail.endsWith('@kas.sa') ||
         excludedUsernames.has(cleanUsername) ||
         getExcludedEmailReason(cleanEmail) ||
         (cleanUsername && getExcludedEmailReason(`${cleanUsername}@kas.sa`))
@@ -979,25 +982,35 @@ export function getFullStaffDirectory(): StaffDirectoryEntry[] {
         return null;
       }
       const official = findAllowedKasEmployee(cleanEmail);
-      if (!official) return null;
-      // Enforce authoritative RBAC scope & updated official job title for @kas.sa accounts even if localStorage was modified
-      return {
-        ...c,
-        id: official.id,
-        username: official.username,
-        email: official.email,
-        full_name: official.nameAr,
-        nameEn: official.nameEn,
-        role: official.titleAr,
-        company_id: official.company_id,
-        department_id: official.department_id,
-        default_tab: official.defaultTab,
-        default_tab_title: official.defaultTabTitle,
-        allowed_tabs_override: official.allowedTabsOverride,
-        extra_allowed_departments: official.extraAllowedDepartments,
-        suffixCode: official.suffixCode,
-        branch: official.branch,
-      };
+      if (official) {
+        // Enforce authoritative RBAC scope & updated official job title for static @kas.sa accounts
+        return {
+          ...c,
+          id: official.id,
+          username: official.username,
+          email: official.email,
+          full_name: official.nameAr,
+          nameEn: official.nameEn,
+          role: official.titleAr,
+          company_id: official.company_id,
+          department_id: official.department_id,
+          default_tab: official.defaultTab,
+          default_tab_title: official.defaultTabTitle,
+          allowed_tabs_override: official.allowedTabsOverride,
+          extra_allowed_departments: official.extraAllowedDepartments,
+          suffixCode: official.suffixCode,
+          branch: official.branch,
+        };
+      }
+      if (c.provisioned_by_hr === true && cleanEmail.includes('@')) {
+        return {
+          ...c,
+          email: cleanEmail,
+          username: cleanUsername || cleanEmail.split('@')[0],
+          provisioned_by_hr: true,
+        };
+      }
+      return null;
     })
     .filter((c): c is StaffDirectoryEntry => Boolean(c));
   const seenEmails = new Set(custom.map((c) => c.email.toLowerCase()));
@@ -1012,6 +1025,518 @@ export function getFullStaffDirectory(): StaffDirectoryEntry[] {
         !seenEmails.has(d.email.toLowerCase())
     ),
   ];
+}
+
+export function mapDepartmentNameArToDepartmentId(deptAr?: string, systemRole?: string): DepartmentId {
+  const combined = `${deptAr || ''} ${systemRole || ''}`.toLowerCase();
+  if (combined.includes('مالي') || combined.includes('محاسب') || combined.includes('financial')) return 'finance';
+  if (combined.includes('موارد بشرية') || combined.includes('hr')) return 'hr';
+  if (combined.includes('إيواء') || combined.includes('سكن') || combined.includes('shelter')) return 'shelter';
+  if (combined.includes('تأجير') || combined.includes('rental')) return 'rental';
+  if (combined.includes('منافسات') || combined.includes('مستودع') || combined.includes('تجارة') || combined.includes('tender')) return 'tenders';
+  if (combined.includes('استقطاب') || combined.includes('توظيف') || combined.includes('ats')) return 'ats';
+  if (combined.includes('استقدام') || combined.includes('تشغيل') || combined.includes('operations')) return 'recruitment';
+  if (combined.includes('تنفيذي') || combined.includes('administrator') || combined.includes('مدير نظام')) return 'executive';
+  return 'crm';
+}
+
+const ARABIC_NAME_ROMANIZATION_DICT: Record<string, string> = {
+  احمد: 'ahmed',
+  محمد: 'mohammed',
+  محمود: 'mahmoud',
+  خالد: 'khalid',
+  عبدالله: 'abdullah',
+  عبدالرحمن: 'abdulrahman',
+  عبدالعزيز: 'abdulaziz',
+  عبدالمجيد: 'abdulmajeed',
+  عبدالملك: 'abdulmalik',
+  عبدالاله: 'abdulelah',
+  عبدالكريم: 'abdulkarim',
+  عبداللطيف: 'abdullatif',
+  عبدالسلام: 'abdulsalam',
+  ابراهيم: 'ibrahim',
+  اسماعيل: 'ismail',
+  فهد: 'fahad',
+  سعد: 'saad',
+  سعود: 'saud',
+  سلمان: 'salman',
+  سلطان: 'sultan',
+  فيصل: 'faisal',
+  تركي: 'turki',
+  بندر: 'bandar',
+  بدر: 'badr',
+  عمر: 'omar',
+  علي: 'ali',
+  عثمان: 'othman',
+  حسن: 'hassan',
+  حسين: 'hussein',
+  صالح: 'saleh',
+  صلاح: 'salah',
+  طارق: 'tariq',
+  طلال: 'talal',
+  يوسف: 'yousef',
+  ياسر: 'yasser',
+  يزيد: 'yazeed',
+  وليد: 'waleed',
+  ماجد: 'majed',
+  مازن: 'mazen',
+  مشعل: 'mishal',
+  مشاري: 'mishari',
+  منصور: 'mansour',
+  مهند: 'mohanad',
+  نايف: 'naif',
+  نواف: 'nawaf',
+  ناصر: 'nasser',
+  انس: 'anas',
+  ايمن: 'ayman',
+  امجد: 'amjad',
+  سامي: 'sami',
+  سالم: 'salem',
+  زياد: 'ziyad',
+  عادل: 'adel',
+  عامر: 'amer',
+  عماد: 'emad',
+  عصام: 'essam',
+  هشام: 'hisham',
+  هاني: 'hani',
+  راشد: 'rashed',
+  رائد: 'raed',
+  رامي: 'rami',
+  ريان: 'rayan',
+  سارة: 'sarah',
+  ساره: 'sarah',
+  نورة: 'noura',
+  نوره: 'noura',
+  ريم: 'reem',
+  فاطمة: 'fatimah',
+  فاطمه: 'fatimah',
+  عائشة: 'aisha',
+  عائشه: 'aisha',
+  مريم: 'maryam',
+  امل: 'amal',
+  اميرة: 'amirah',
+  اميره: 'amirah',
+  منيرة: 'munirah',
+  منيره: 'munirah',
+  لطيفة: 'latifah',
+  لطيفه: 'latifah',
+  هند: 'hind',
+  هدى: 'huda',
+  مها: 'maha',
+  منى: 'mona',
+  لمى: 'lama',
+  لينا: 'lina',
+  دلال: 'dalal',
+  دانة: 'danah',
+  دانه: 'danah',
+  جواهر: 'jawaher',
+  عبير: 'abeer',
+  اسماء: 'asma',
+  شهد: 'shahad',
+  رغد: 'raghad',
+  رهف: 'rahaf',
+  غادة: 'ghadah',
+  غاده: 'ghadah',
+  خلود: 'khulood',
+  السليم: 'alsulaim',
+  سليم: 'sulaim',
+  العتيبي: 'alotaibi',
+  القحطاني: 'alqahtani',
+  الدوسري: 'aldossari',
+  الحربي: 'alharbi',
+  المطيري: 'almutairi',
+  الشمري: 'alshammari',
+  العنزي: 'alanazi',
+  الغامدي: 'alghamdi',
+  الزهراني: 'alzahrani',
+  الشهري: 'alshehri',
+  السبيعي: 'alsubaie',
+  الرشيدي: 'alrashidi',
+  المالكي: 'almalki',
+  البقمي: 'albuqami',
+  التميمي: 'altamimi',
+};
+
+const ARABIC_CHAR_TO_LATIN_MAP: Record<string, string> = {
+  ا: 'a',
+  ب: 'b',
+  ت: 't',
+  ث: 'th',
+  ج: 'j',
+  ح: 'h',
+  خ: 'kh',
+  د: 'd',
+  ذ: 'dh',
+  ر: 'r',
+  ز: 'z',
+  س: 's',
+  ش: 'sh',
+  ص: 's',
+  ض: 'd',
+  ط: 't',
+  ظ: 'z',
+  ع: 'a',
+  غ: 'gh',
+  ف: 'f',
+  ق: 'q',
+  ك: 'k',
+  ل: 'l',
+  م: 'm',
+  ن: 'n',
+  ه: 'h',
+  ة: 'a',
+  و: 'w',
+  ؤ: 'o',
+  ي: 'y',
+  ى: 'a',
+  ئ: 'e',
+  ء: '',
+};
+
+function transliterateSingleArabicWord(word: string): string {
+  const normalized = word
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .trim();
+  if (!normalized) return '';
+  if (/^[a-z0-9]+$/i.test(normalized)) return normalized.toLowerCase();
+  if (ARABIC_NAME_ROMANIZATION_DICT[normalized]) {
+    return ARABIC_NAME_ROMANIZATION_DICT[normalized];
+  }
+  if (normalized.startsWith('عبدال') && normalized.length > 5) {
+    const rest = normalized.slice(5);
+    return `abdul${ARABIC_NAME_ROMANIZATION_DICT[rest] || transliterateSingleArabicWord(rest)}`;
+  }
+  if (normalized.startsWith('ال') && normalized.length > 3) {
+    const rest = normalized.slice(2);
+    return `al${ARABIC_NAME_ROMANIZATION_DICT[rest] || transliterateSingleArabicWord(rest)}`;
+  }
+  let out = '';
+  for (const ch of normalized) {
+    if (/[a-z0-9]/i.test(ch)) {
+      out += ch.toLowerCase();
+    } else if (Object.prototype.hasOwnProperty.call(ARABIC_CHAR_TO_LATIN_MAP, ch)) {
+      out += ARABIC_CHAR_TO_LATIN_MAP[ch];
+    }
+  }
+  return out.replace(/a{2,}/g, 'a').replace(/[^a-z0-9]/g, '');
+}
+
+export function transliterateArabicNameToLatin(rawName: string): string {
+  const tokens = String(rawName || '')
+    .replace(/[._-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const mergedTokens: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const currentNorm = tokens[i].replace(/[\u064B-\u065F\u0670\u0640]/g, '').replace(/[أإآٱ]/g, 'ا');
+    if ((currentNorm === 'عبد' || currentNorm === 'ابو' || currentNorm === 'أبو') && i + 1 < tokens.length) {
+      mergedTokens.push(`${currentNorm}${tokens[i + 1]}`);
+      i += 1;
+    } else if (currentNorm === 'بن' || currentNorm === 'بنت') {
+      continue;
+    } else {
+      mergedTokens.push(tokens[i]);
+    }
+  }
+  return mergedTokens
+    .map(transliterateSingleArabicWord)
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function generateOfficialKasCorporateEmail(params: {
+  nameAr?: string;
+  nameEn?: string;
+  employeeCode?: string;
+  companyCode?: string;
+  existingEmails?: Iterable<string>;
+}): string {
+  const suffixMap: Record<string, string> = {
+    SAF: 'safir',
+    YAQ: 'yaqoot',
+    TOP: 'topaz',
+    KAS: 'trade',
+    DAR: 'daralrowad',
+    HQ: 'hq',
+    HOLDING: 'hq',
+    ALL: 'hq',
+  };
+  const compKey = String(params.companyCode || 'SAF').trim().toUpperCase();
+  const suffix = suffixMap[compKey] || 'safir';
+
+  const enTokens = String(params.nameEn || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+
+  const latinSource =
+    enTokens.length > 0
+      ? enTokens
+      : transliterateArabicNameToLatin(params.nameAr || '')
+          .split(/\s+/)
+          .filter((w) => w.length >= 2);
+
+  const taken = new Set<string>();
+  for (const emp of KAS_ALLOWED_EMPLOYEES) {
+    taken.add(emp.email.trim().toLowerCase());
+  }
+  for (const ex of Object.keys(EXCLUDED_KAS_EMAILS)) {
+    taken.add(ex.trim().toLowerCase());
+  }
+  try {
+    for (const staff of getFullStaffDirectory()) {
+      if (staff?.email) taken.add(staff.email.trim().toLowerCase());
+    }
+  } catch {
+    // ignore storage fallback errors
+  }
+  if (params.existingEmails) {
+    for (const em of params.existingEmails) {
+      if (em) taken.add(String(em).trim().toLowerCase());
+    }
+  }
+
+  const cleanCode =
+    String(params.employeeCode || 'emp')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(-8) || 'emp';
+
+  const candidates: string[] = [];
+  if (latinSource.length >= 2) {
+    const first = latinSource[0];
+    const last = latinSource[latinSource.length - 1];
+    candidates.push(`${first[0]}.${last}.${suffix}@kas.sa`);
+    candidates.push(`${first}.${last}.${suffix}@kas.sa`);
+    if (latinSource.length >= 3) {
+      const middle = latinSource[1];
+      candidates.push(`${first[0]}.${middle[0]}.${last}.${suffix}@kas.sa`);
+    }
+    for (let n = 2; n <= 99; n += 1) {
+      candidates.push(`${first}.${last}${n}.${suffix}@kas.sa`);
+    }
+  } else if (latinSource.length === 1) {
+    const first = latinSource[0];
+    candidates.push(`${first}.${suffix}@kas.sa`);
+    candidates.push(`${first}.${cleanCode.slice(-3)}.${suffix}@kas.sa`);
+    for (let n = 2; n <= 99; n += 1) {
+      candidates.push(`${first}${n}.${suffix}@kas.sa`);
+    }
+  } else {
+    candidates.push(`${cleanCode}.${suffix}@kas.sa`);
+    for (let n = 2; n <= 99; n += 1) {
+      candidates.push(`${cleanCode}${n}.${suffix}@kas.sa`);
+    }
+  }
+
+  for (const cand of candidates) {
+    const lower = cand.toLowerCase();
+    if (!taken.has(lower) && !getExcludedEmailReason(lower)) {
+      return lower;
+    }
+  }
+  return `${cleanCode}.${Date.now().toString().slice(-4)}.${suffix}@kas.sa`;
+}
+
+const HR_ISSUED_VAULT_STORAGE_KEY = 'ALSULAIM_HR_ISSUED_CREDENTIALS_VAULT_V1';
+
+function readLocalHrIssuedVault(): Record<string, { password: string; personalEmail?: string; updatedAt: string }> {
+  try {
+    const raw = decryptStoragePayload(localStorage.getItem(HR_ISSUED_VAULT_STORAGE_KEY));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+export function saveLocalHrIssuedCredentials(
+  email: string,
+  password: string,
+  personalEmail?: string
+): void {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPass = (password || '').trim();
+  if (!cleanEmail || !cleanPass) return;
+  try {
+    const vault = readLocalHrIssuedVault();
+    vault[cleanEmail] = {
+      password: cleanPass,
+      ...(personalEmail?.trim() ? { personalEmail: personalEmail.trim().toLowerCase() } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(HR_ISSUED_VAULT_STORAGE_KEY, encryptStoragePayload(JSON.stringify(vault)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function getHrIssuedEmployeeCredentials(email: string): Promise<{
+  isStaticAccount: boolean;
+  hasStoredPassword: boolean;
+  password: string | null;
+  personalEmail: string | null;
+}> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return { isStaticAccount: false, hasStoredPassword: false, password: null, personalEmail: null };
+  }
+  if (findAllowedKasEmployee(cleanEmail)) {
+    return { isStaticAccount: true, hasStoredPassword: false, password: null, personalEmail: null };
+  }
+  const localVault = readLocalHrIssuedVault();
+  const localHit = localVault[cleanEmail];
+
+  const cloudRes = await fetchCloudHrEmployeeCredentials(cleanEmail);
+  if (cloudRes.ok && cloudRes.hasStoredPassword && cloudRes.password) {
+    saveLocalHrIssuedCredentials(cleanEmail, cloudRes.password, cloudRes.personalEmail || undefined);
+    return {
+      isStaticAccount: Boolean(cloudRes.isStaticAccount),
+      hasStoredPassword: true,
+      password: cloudRes.password,
+      personalEmail: cloudRes.personalEmail || localHit?.personalEmail || null,
+    };
+  }
+  if (localHit?.password) {
+    return {
+      isStaticAccount: false,
+      hasStoredPassword: true,
+      password: localHit.password,
+      personalEmail: localHit.personalEmail || cloudRes.personalEmail || null,
+    };
+  }
+  return {
+    isStaticAccount: Boolean(cloudRes.isStaticAccount),
+    hasStoredPassword: false,
+    password: null,
+    personalEmail: cloudRes.personalEmail || null,
+  };
+}
+
+export async function provisionNewlyAddedHrEmployeeAccount(input: {
+  employeeCode: string;
+  fullNameAr: string;
+  fullNameEn?: string;
+  email: string;
+  personalEmail?: string;
+  initialPassword: string;
+  jobTitleAr: string;
+  departmentAr?: string;
+  systemRole?: string;
+  companyId: 'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR' | 'HQ' | 'all' | string;
+  companyNameAr?: string;
+  branch?: string;
+  sendCredentialsEmail?: boolean;
+  portalUrl?: string;
+}): Promise<{
+  ok: boolean;
+  email: string;
+  personalEmail?: string | null;
+  cloudProvisioned: boolean;
+  emailSent?: boolean;
+  emailDeliveredTo?: string[];
+  resendMessageId?: string | null;
+  emailError?: string;
+  error?: string;
+}> {
+  const cleanEmail = (input.email || '').trim().toLowerCase();
+  const cleanPersonalEmail = (input.personalEmail || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return { ok: false, email: cleanEmail, cloudProvisioned: false, error: 'بريد إلكتروني غير صالح' };
+  }
+  const excludedReason = getExcludedEmailReason(cleanEmail);
+  if (excludedReason) {
+    return { ok: false, email: cleanEmail, cloudProvisioned: false, error: excludedReason };
+  }
+
+  const rawCompUpper = String(input.companyId || 'SAF').trim().toUpperCase();
+  const normalizedAuthCompany: 'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR' | 'all' =
+    rawCompUpper === 'HQ' || rawCompUpper === 'ALL' || rawCompUpper === 'HOLDING'
+      ? 'all'
+      : (['SAF', 'YAQ', 'TOP', 'KAS', 'DAR'].includes(rawCompUpper)
+          ? (rawCompUpper as 'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR')
+          : 'SAF');
+
+  const departmentId = mapDepartmentNameArToDepartmentId(input.departmentAr, input.systemRole);
+  const deptDef = CORPORATE_DEPARTMENTS[departmentId] || CORPORATE_DEPARTMENTS.crm;
+  const staticMatch = findAllowedKasEmployee(cleanEmail);
+
+  // Never overwrite password hash of one of the 68 static directory accounts
+  if (!staticMatch && input.initialPassword.trim().length >= 8) {
+    saveLocalHrIssuedCredentials(cleanEmail, input.initialPassword.trim(), cleanPersonalEmail || undefined);
+    try {
+      saveCustomEmployeePassword(cleanEmail, input.initialPassword.trim());
+    } catch {
+      // If policy check skipped, cloud provisioning still sets password if valid
+    }
+    const newEntry: StaffDirectoryEntry = {
+      id: input.employeeCode,
+      username: cleanEmail.split('@')[0],
+      email: cleanEmail,
+      full_name: input.fullNameAr.trim() || cleanEmail.split('@')[0],
+      nameEn: input.fullNameEn?.trim() || undefined,
+      role: input.jobTitleAr || input.systemRole || 'موظف معتمد',
+      company_id: normalizedAuthCompany,
+      department_id: departmentId,
+      default_tab: deptDef.defaultTab,
+      default_tab_title: deptDef.defaultTabTitle,
+      suffixCode: String(normalizedAuthCompany).toLowerCase(),
+      branch: input.branch || 'الفرع الرئيسي - الرياض',
+      badgeEmoji: '',
+      provisioned_by_hr: true,
+    };
+    try {
+      const existing = getCustomStaffDirectory().filter(
+        (c) =>
+          c.email.toLowerCase() !== newEntry.email.toLowerCase() &&
+          c.username.toLowerCase() !== newEntry.username.toLowerCase()
+      );
+      localStorage.setItem(
+        CUSTOM_STAFF_STORAGE_KEY,
+        encryptStoragePayload(JSON.stringify([newEntry, ...existing]))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const cloudRes = await provisionHrEmployeeAuthAccount({
+    email: cleanEmail,
+    personalEmail: cleanPersonalEmail || undefined,
+    password: input.initialPassword.trim(),
+    fullNameAr: input.fullNameAr.trim(),
+    fullNameEn: input.fullNameEn?.trim(),
+    jobTitleAr: input.jobTitleAr || input.systemRole || 'موظف',
+    departmentAr: input.departmentAr,
+    companyId: normalizedAuthCompany,
+    companyNameAr: input.companyNameAr,
+    departmentId,
+    employeeCode: input.employeeCode,
+    branch: input.branch || 'الفرع الرئيسي - الرياض',
+    defaultTab: deptDef.defaultTab,
+    defaultTabTitle: deptDef.defaultTabTitle,
+    sendCredentialsEmail: input.sendCredentialsEmail !== false,
+    portalUrl: input.portalUrl || 'https://kas-erp.com',
+  });
+
+  return {
+    ok: true,
+    email: cleanEmail,
+    personalEmail: cloudRes.personalEmail ?? (cleanPersonalEmail || null),
+    cloudProvisioned: cloudRes.ok,
+    emailSent: cloudRes.emailSent,
+    emailDeliveredTo: cloudRes.emailDeliveredTo,
+    resendMessageId: cloudRes.resendMessageId,
+    emailError: cloudRes.emailError,
+    error: cloudRes.ok ? undefined : cloudRes.error,
+  };
 }
 
 export function registerCustomStaffAccount(input: {
@@ -1112,7 +1637,7 @@ function markBrowserSessionAuthenticated(): void {
 }
 
 function authRedirectUrl(): string {
-  return `${window.location.origin}/login`;
+  return 'https://kas-erp.com/login';
 }
 
 function cacheProfile(profile: UserProfile | null): void {
@@ -1188,6 +1713,7 @@ export function resolveDepartmentAndCompany(
     : USERNAME_EMAIL_ALIASES[rawClean] || rawClean;
 
   // 1. Check exact match in Full Corporate Staff Directory (built-in + custom registered)
+  const profOverride = getEmployeeProfileOverride(clean) || getEmployeeProfileOverride(rawClean);
   const fullDir = getFullStaffDirectory();
   const directoryMatch = fullDir.find(
     (entry) =>
@@ -1198,10 +1724,21 @@ export function resolveDepartmentAndCompany(
       entry.id.toLowerCase() === rawClean
   );
   if (directoryMatch) {
-    const deptDef = CORPORATE_DEPARTMENTS[directoryMatch.department_id];
+    const effDept =
+      (profOverride?.departmentId && CORPORATE_DEPARTMENTS[profOverride.departmentId]
+        ? profOverride.departmentId
+        : directoryMatch.department_id) as DepartmentId;
+    const rawOverrideComp = profOverride?.companyId?.trim();
+    const effComp =
+      rawOverrideComp
+        ? rawOverrideComp.toUpperCase() === 'ALL'
+          ? 'all'
+          : rawOverrideComp.toUpperCase()
+        : directoryMatch.company_id;
+    const deptDef = CORPORATE_DEPARTMENTS[effDept];
     return {
-      companyId: directoryMatch.company_id,
-      departmentId: directoryMatch.department_id,
+      companyId: effComp,
+      departmentId: effDept,
       departmentDef: deptDef,
     };
   }
@@ -1574,12 +2111,20 @@ export const authService = {
       return true;
     }
 
-    // Enrich from authoritative @kas.sa directory in case session was restored from older cache
+    // Enrich from authoritative @kas.sa directory + synced admin profile overrides
     const officialKas = profile.email ? findAllowedKasEmployee(profile.email) : null;
+    const profOverride = getEmployeeProfileOverride(profile);
     const effectiveOverride = officialKas?.allowedTabsOverride || profile.allowed_tabs_override;
     const effectiveExtraDepts = officialKas?.extraAllowedDepartments || profile.extra_allowed_departments || [];
-    const effectiveDept = officialKas?.department_id || profile.department_id;
-    const effectiveCompany = (officialKas?.company_id || profile.company_id || '').toUpperCase();
+    const effectiveDept =
+      (profOverride?.departmentId && CORPORATE_DEPARTMENTS[profOverride.departmentId]
+        ? profOverride.departmentId
+        : officialKas?.department_id || profile.department_id) as DepartmentId | undefined;
+    const overrideCompUpper = profOverride?.companyId ? profOverride.companyId.trim().toUpperCase() : '';
+    const effectiveCompany =
+      overrideCompUpper === 'ALL'
+        ? 'ALL'
+        : overrideCompUpper || (officialKas?.company_id || profile.company_id || '').toUpperCase();
     const effectiveDefaultTab = officialKas?.defaultTab || profile.default_tab;
 
     const KAS_TRADE_EXCLUSIVE_TABS = new Set([
@@ -1717,7 +2262,11 @@ export const authService = {
     // 1) Explicit blocks (e.g., hiding Finance & Gov Hub from HR, or hiding any module from a specific employee) take priority!
     // 2) Explicit grants (`grantedHrefs`) allow Abdulrahman to unlock permitted screens after strict company/agency/warehouse gates pass!
     const canonicalHref =
-      tabHref === 'government-hub' || tabHref === 'gov-integration-hub' ? 'gov-integrations' : tabHref;
+      tabHref === 'government-hub' || tabHref === 'gov-integration-hub'
+        ? 'gov-integrations'
+        : tabHref === 'hospitality-admin'
+          ? 'hospitality'
+          : tabHref;
     const vis = resolveUserVisibilityAccess(SIDEBAR_MENU, {
       ...profile,
       company_id: effectiveCompany || profile.company_id,
@@ -1813,7 +2362,10 @@ export const authService = {
     }
 
     const normalizedTarget = targetCompanyId.trim().toUpperCase();
-    const normalizedUserCompany = (profile.company_id || 'SAF').trim().toUpperCase();
+    const profOverride = getEmployeeProfileOverride(profile);
+    const normalizedUserCompany = (profOverride?.companyId || profile.company_id || 'SAF')
+      .trim()
+      .toUpperCase();
 
     if (this.isExternalAgency(profile)) {
       if (normalizedTarget === 'KAS' || normalizedTarget === 'ALL') {
@@ -1941,6 +2493,82 @@ export const authService = {
             mfa: 'none',
           };
         }
+        if (
+          isSupabaseConfigured &&
+          import.meta.env?.MODE !== 'test' &&
+          !matchingExtAccount
+        ) {
+          const candidateHrEmail = cleanId.includes('@')
+            ? cleanId.toLowerCase()
+            : `${cleanId.toLowerCase()}@kas.sa`;
+          if (!getExcludedEmailReason(candidateHrEmail)) {
+            const hrBridge = await ensureSupabaseSession(candidateHrEmail, password);
+            if (hrBridge.ok) {
+              const { data: userData } = await supabase.auth
+                .getUser()
+                .catch(() => ({ data: { user: null } }));
+              const authUser = userData?.user;
+              const appMeta = (authUser?.app_metadata || {}) as Record<string, any>;
+              const userMeta = (authUser?.user_metadata || {}) as Record<string, any>;
+              const compRaw = String(appMeta.company_id || _targetCompanyId || 'SAF').trim();
+              const compNorm = (
+                ['SAF', 'YAQ', 'TOP', 'KAS', 'DAR', 'all'].includes(compRaw) ? compRaw : 'SAF'
+              ) as StaffDirectoryEntry['company_id'];
+              const deptRaw = String(appMeta.department_id || 'crm').trim() as DepartmentId;
+              const deptNorm: DepartmentId = CORPORATE_DEPARTMENTS[deptRaw] ? deptRaw : 'crm';
+              const deptDef = CORPORATE_DEPARTMENTS[deptNorm];
+              const resolvedName = String(
+                userMeta.full_name || candidateHrEmail.split('@')[0]
+              );
+              const resolvedRole = String(appMeta.role || 'موظف معتمد');
+              const resolvedCode = String(
+                appMeta.employee_code ||
+                  userMeta.employee_code ||
+                  `EMP-${compNorm.toUpperCase()}`
+              );
+              try {
+                saveCustomEmployeePassword(candidateHrEmail, password.trim());
+              } catch {
+                // ignore if password has custom length
+              }
+              try {
+                const existing = getCustomStaffDirectory().filter(
+                  (c) => c.email.toLowerCase() !== candidateHrEmail
+                );
+                const syncedEntry: StaffDirectoryEntry = {
+                  id: resolvedCode,
+                  username: candidateHrEmail.split('@')[0],
+                  email: candidateHrEmail,
+                  full_name: resolvedName,
+                  role: resolvedRole,
+                  company_id: compNorm,
+                  department_id: deptNorm,
+                  default_tab: deptDef.defaultTab,
+                  default_tab_title: deptDef.defaultTabTitle,
+                  branch: String(appMeta.branch || 'الفرع الرئيسي - الرياض'),
+                  badgeEmoji: '',
+                  provisioned_by_hr: true,
+                };
+                localStorage.setItem(
+                  CUSTOM_STAFF_STORAGE_KEY,
+                  encryptStoragePayload(JSON.stringify([syncedEntry, ...existing]))
+                );
+              } catch {
+                // ignore storage errors
+              }
+              clearFailedAttempts(throttleKey);
+              clearFailedAttempts(candidateHrEmail);
+              return this.signInWithDirectoryOrAutoRoute(
+                candidateHrEmail,
+                candidateHrEmail,
+                _targetCompanyId || compNorm,
+                resolvedName,
+                undefined,
+                'strong_password'
+              );
+            }
+          }
+        }
         return {
           data: null,
           error: {
@@ -2024,7 +2652,11 @@ export const authService = {
     }
 
     // 2. Cross-device password update fallback: verify against server GoTrue if employee updated password on another device
-    if (isSupabaseConfigured && import.meta.env?.MODE !== 'test' && findAllowedKasEmployee(email)) {
+    let bridgeExplicitlyRejected = false;
+    const isEligibleCrossDeviceCorporate =
+      Boolean(findAllowedKasEmployee(email)) ||
+      (email.toLowerCase().endsWith('@kas.sa') && !getExcludedEmailReason(email));
+    if (isSupabaseConfigured && import.meta.env?.MODE !== 'test' && isEligibleCrossDeviceCorporate) {
       const bridgeRes = await ensureSupabaseSession(email, password);
       if (bridgeRes.ok) {
         clearFailedAttempts(email);
@@ -2042,10 +2674,14 @@ export const authService = {
           'strong_password'
         );
       }
+      if (bridgeRes.status === 401 || bridgeRes.status === 403) {
+        bridgeExplicitlyRejected = true;
+      }
     }
 
-    // 3. When Supabase Auth is configured in production, allow server-side password check as secondary authority
-    if (!DEMO_AUTH_ENABLED && isSupabaseConfigured) {
+    // 3. Secondary Supabase Auth check ONLY when the Edge Session Bridge was unavailable (e.g. 404/503),
+    // preventing redundant client-side HTTP 400 errors on /api/supabase-proxy/auth/v1/token?grant_type=password
+    if (!DEMO_AUTH_ENABLED && isSupabaseConfigured && !bridgeExplicitlyRejected) {
       const supaRes = await this.signInWithSupabasePassword(email, password);
       if (supaRes.data && !supaRes.error) {
         return supaRes;
@@ -2425,7 +3061,80 @@ export const authService = {
       };
     }
 
+    const excludedEarly = getExcludedEmailReason(clean);
+    if (excludedEarly) {
+      recordFailedAttempt(rawThrottleKey);
+      return { data: null, error: { message: excludedEarly } };
+    }
+
     const allowCheck = validateAllowedCorporateEmail(clean);
+    const candidateEmail = clean.includes('@') ? clean.toLowerCase() : this.resolveEmail(clean);
+    const isTestEnv = Boolean((import.meta as any)?.env?.VITEST || import.meta.env?.MODE === 'test');
+
+    // Cross-device support for newly hired employees provisioned by HR in public.kas_allowed_emails + Supabase Auth
+    if (
+      (!allowCheck.allowed || (!verifyKasEmployeePassword(candidateEmail, password || '') && !findAllowedKasEmployee(candidateEmail))) &&
+      password?.trim() &&
+      isSupabaseConfigured &&
+      !isDummySupabase &&
+      !isTestEnv &&
+      !findAllowedKasEmployee(candidateEmail)
+    ) {
+      const remoteOutcome = await establishSupabaseSessionSafely(candidateEmail, password.trim());
+      if (remoteOutcome.ok) {
+        const { data: userData } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+        const authUser = userData?.user;
+        const appMeta = (authUser?.app_metadata || {}) as Record<string, any>;
+        const userMeta = (authUser?.user_metadata || {}) as Record<string, any>;
+        const compRaw = String(appMeta.company_id || targetCompanyId || 'SAF').trim();
+        const compNorm = (['SAF', 'YAQ', 'TOP', 'KAS', 'DAR', 'all'].includes(compRaw) ? compRaw : 'SAF') as StaffDirectoryEntry['company_id'];
+        const deptRaw = String(appMeta.department_id || 'crm').trim() as DepartmentId;
+        const deptNorm: DepartmentId = CORPORATE_DEPARTMENTS[deptRaw] ? deptRaw : 'crm';
+        const deptDef = CORPORATE_DEPARTMENTS[deptNorm];
+        const resolvedName = String(userMeta.full_name || fullName || candidateEmail.split('@')[0]);
+        const resolvedRole = String(appMeta.role || 'موظف معتمد');
+        const resolvedCode = String(appMeta.employee_code || userMeta.employee_code || `EMP-${compNorm.toUpperCase()}`);
+        try {
+          saveCustomEmployeePassword(candidateEmail, password.trim());
+          const existing = getCustomStaffDirectory().filter(
+            (c) => c.email.toLowerCase() !== candidateEmail
+          );
+          const syncedEntry: StaffDirectoryEntry = {
+            id: resolvedCode,
+            username: candidateEmail.split('@')[0],
+            email: candidateEmail,
+            full_name: resolvedName,
+            role: resolvedRole,
+            company_id: compNorm,
+            department_id: deptNorm,
+            default_tab: deptDef.defaultTab,
+            default_tab_title: deptDef.defaultTabTitle,
+            branch: String(appMeta.branch || 'الفرع الرئيسي - الرياض'),
+            badgeEmoji: '',
+            provisioned_by_hr: true,
+          };
+          localStorage.setItem(
+            CUSTOM_STAFF_STORAGE_KEY,
+            encryptStoragePayload(JSON.stringify([syncedEntry, ...existing]))
+          );
+        } catch {
+          // ignore storage errors
+        }
+        clearFailedAttempts(rawThrottleKey);
+        clearFailedAttempts(candidateEmail);
+        markBrowserSessionAuthenticated();
+        const res = this.signInWithDirectoryOrAutoRoute(
+          candidateEmail,
+          candidateEmail,
+          targetCompanyId || compNorm,
+          resolvedName,
+          undefined,
+          'strong_password'
+        );
+        return { data: res.data, error: res.error };
+      }
+    }
+
     if (!allowCheck.allowed) {
       recordFailedAttempt(rawThrottleKey);
       return {
@@ -2627,12 +3336,48 @@ export const authService = {
     }
   },
 
-  /** Passwordless e-mail sign-in link (dispatches OTP when Supabase is configured; never bypasses strong password locally). */
+  /** Passwordless e-mail sign-in link (dispatches verified https://kas-erp.com link via Edge Resend bridge). */
   async sendMagicLink(identifier: string): Promise<{ error: string | null; user?: UserProfile }> {
     const clean = (identifier || '').trim();
     if (!clean) {
       return { error: 'يرجى إدخال البريد الإلكتروني أولاً.' };
     }
+    const excludedReason = getExcludedEmailReason(clean);
+    if (excludedReason) {
+      return { error: excludedReason };
+    }
+    const email = clean.includes('@') ? clean.toLowerCase() : this.resolveEmail(clean);
+    const isTestEnv = Boolean((import.meta as any)?.env?.VITEST || import.meta.env?.MODE === 'test');
+
+    if (isSupabaseConfigured && !isTestEnv) {
+      try {
+        const edgeResp = await fetch('/api/auth/supabase-session', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'send_magic_link',
+            email,
+          }),
+        });
+        if (edgeResp.ok) {
+          const edgeData = await edgeResp.json().catch(() => ({}));
+          if (edgeData?.ok) {
+            return { error: null };
+          }
+        } else if (edgeResp.status === 403 || edgeResp.status === 400) {
+          const edgeData = await edgeResp.json().catch(() => ({}));
+          return {
+            error:
+              edgeData?.error ||
+              'رفض أمني: هذا البريد الإلكتروني غير مدرج في قائمة حسابات مجموعة خالد السليم المصرح لها بالتسجيل والدخول (@kas.sa).',
+          };
+        }
+      } catch {
+        // Fallback to direct Supabase OTP below if Edge endpoint is offline
+      }
+    }
+
     const allowCheck = validateAllowedCorporateEmail(clean);
     if (!allowCheck.allowed) {
       return {
@@ -2641,7 +3386,6 @@ export const authService = {
           'رفض أمني: هذا البريد الإلكتروني غير مدرج في قائمة حسابات مجموعة خالد السليم المصرح لها بالتسجيل والدخول (@kas.sa).',
       };
     }
-    const email = this.resolveEmail(clean);
     if (isSupabaseConfigured) {
       try {
         const { error } = await supabase.auth.signInWithOtp({
@@ -2661,11 +3405,44 @@ export const authService = {
     };
   },
 
-  /** Sends a password-recovery e-mail. */
+  /** Sends a password-recovery e-mail pointing strictly to https://kas-erp.com/login (never localhost). */
   async requestPasswordReset(identifier: string): Promise<{ error: string | null }> {
     const clean = (identifier || '').trim();
     if (!clean) return { error: 'يرجى إدخال البريد الإلكتروني أولاً.' };
-    const email = this.resolveEmail(clean);
+    const excludedReason = getExcludedEmailReason(clean);
+    if (excludedReason) return { error: excludedReason };
+    const email = clean.includes('@') ? clean.toLowerCase() : this.resolveEmail(clean);
+    const isTestEnv = Boolean((import.meta as any)?.env?.VITEST || import.meta.env?.MODE === 'test');
+
+    if (isSupabaseConfigured && !isTestEnv) {
+      try {
+        const edgeResp = await fetch('/api/auth/supabase-session', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'send_password_recovery',
+            email,
+          }),
+        });
+        if (edgeResp.ok) {
+          const edgeData = await edgeResp.json().catch(() => ({}));
+          if (edgeData?.ok) {
+            return { error: null };
+          }
+        } else if (edgeResp.status === 403 || edgeResp.status === 400) {
+          const edgeData = await edgeResp.json().catch(() => ({}));
+          return {
+            error:
+              edgeData?.error ||
+              'هذا البريد غير مسجل ضمن حسابات الموظفين المعتمدة في المنظومة.',
+          };
+        }
+      } catch {
+        // Fallback to Supabase direct recovery with kas-erp.com redirect below
+      }
+    }
+
     if (isSupabaseConfigured) {
       try {
         await supabase.auth.resetPasswordForEmail(email, { redirectTo: authRedirectUrl() });
@@ -2677,15 +3454,24 @@ export const authService = {
   },
 
   /** Sets a new strong password for the currently authenticated (or recovering) user. */
-  async updatePassword(newPassword: string): Promise<{ error: string | null }> {
+  async updatePassword(newPassword: string, recoveryEmailHint?: string): Promise<{ error: string | null }> {
     const policy = validateStrongPasswordPolicy(newPassword);
     if (!policy.valid) {
       return { error: policy.reason || 'كلمة المرور الجديدة لا تستوفي معايير القوة المؤسسية.' };
     }
     const current = this.getCurrentUser();
-    if (current?.email) {
+    let targetEmail = (current?.email || recoveryEmailHint || '').trim().toLowerCase();
+    if (!targetEmail && isSupabaseConfigured) {
       try {
-        saveCustomEmployeePassword(current.email, newPassword);
+        const { data } = await supabase.auth.getUser();
+        targetEmail = (data?.user?.email || '').trim().toLowerCase();
+      } catch {
+        // ignore
+      }
+    }
+    if (targetEmail) {
+      try {
+        saveCustomEmployeePassword(targetEmail, newPassword);
       } catch (e: any) {
         return { error: e?.message || 'تعذر تحديث كلمة المرور.' };
       }
@@ -2973,8 +3759,16 @@ export const authService = {
     if (!user) return false;
     if (this.isExternalAgency(user)) return false;
     if (canExecutiveAccessKasCompany(user.email)) return true;
+    const profOverride = getEmployeeProfileOverride(user);
     const officialKas = user.email ? findAllowedKasEmployee(user.email) : null;
-    const effectiveCompany = (officialKas?.company_id || user.company_id || '').trim().toUpperCase();
+    const effectiveCompany = (
+      profOverride?.companyId ||
+      officialKas?.company_id ||
+      user.company_id ||
+      ''
+    )
+      .trim()
+      .toUpperCase();
     return effectiveCompany === 'KAS';
   },
 

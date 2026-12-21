@@ -449,6 +449,10 @@ export function StationsPanel({
     <div className="flex flex-col gap-4">
       {feedback && <Notice tone={feedback.tone}>{feedback.text}</Notice>}
 
+      <Notice>
+        المطبخ الرئيسي والكوفي بار موحّد لجميع شركات المجموعة — أي تعديل على حالة الفتح أو الإغلاق أو جدول أوقات العمل يتم تطبيقه ومزامنته تلقائيا عبر جميع الشركات.
+      </Notice>
+
       {closedStations.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#fff4e5] px-4 py-3 text-sm text-[#8a4b00]">
           <div className="font-semibold">

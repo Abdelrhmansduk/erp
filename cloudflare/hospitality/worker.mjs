@@ -28,6 +28,144 @@ function jsonResponse(payload, status = 200) {
 const isUuid = (v) =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim());
 
+const CLAIM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const CLAIM_COMPANY_ID = '__HOSP_CLAIM__';
+const CLAIM_TTL_MS = 15 * 60 * 1000;
+
+function normalizeClaimCodeServer(raw) {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+function isValidClaimCodeServer(code) {
+  if (!code || code.length !== 6) return false;
+  for (const ch of code) {
+    if (!CLAIM_ALPHABET.includes(ch)) return false;
+  }
+  return true;
+}
+
+function generateRandomClaimCode() {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < 6; i += 1) {
+    out += CLAIM_ALPHABET[bytes[i] % CLAIM_ALPHABET.length];
+  }
+  return out;
+}
+
+async function sha256HexServer(input) {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function handleDeviceClaimAction(body, supabaseUrl, serviceKey) {
+  const action = String(body?.action || '').trim();
+  const headers = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    'Content-Type': 'application/json',
+  };
+
+  if (action === 'start_claim') {
+    const claimSecret = typeof body.claimSecret === 'string' ? body.claimSecret.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(claimSecret)) {
+      return { status: 400, payload: { ok: false, error: 'hosp: invalid claim secret' } };
+    }
+    const appVersion = typeof body.appVersion === 'string' ? body.appVersion.slice(0, 40) : null;
+    const secretHash = await sha256HexServer(`VERIFY:${claimSecret}`);
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    const expiresAt = new Date(now + CLAIM_TTL_MS).toISOString();
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const code = generateRandomClaimCode();
+      const key = `CLAIM:${code}`;
+      const value = {
+        code,
+        secret_hash: secretHash,
+        status: 'waiting',
+        app_version: appVersion,
+        created_at: createdAt,
+        expires_at: expiresAt,
+      };
+      const serialized = JSON.stringify(value);
+      const insertRes = await fetch(`${supabaseUrl}/rest/v1/erp_cloud_kv_store`, {
+        method: 'POST',
+        headers: { ...headers, Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          company_id: CLAIM_COMPANY_ID,
+          key,
+          value,
+          byte_size: serialized.length,
+          updated_by: 'hosp-ipad-claim',
+          updated_at: createdAt,
+        }),
+      });
+      if (insertRes.ok) {
+        return { status: 200, payload: { ok: true, data: { code, expires_at: expiresAt } } };
+      }
+      if (insertRes.status !== 409) {
+        const errPayload = await insertRes.json().catch(() => null);
+        const msg = (errPayload && errPayload.message) || `Upstream HTTP ${insertRes.status}`;
+        return { status: insertRes.status, payload: { ok: false, error: msg } };
+      }
+    }
+    return { status: 503, payload: { ok: false, error: 'hosp: unable to allocate claim code' } };
+  }
+
+  if (action === 'poll_claim') {
+    const code = normalizeClaimCodeServer(body.code);
+    const claimSecret = typeof body.claimSecret === 'string' ? body.claimSecret.trim().toLowerCase() : '';
+    if (!isValidClaimCodeServer(code) || !/^[0-9a-f]{64}$/.test(claimSecret)) {
+      return { status: 400, payload: { ok: false, error: 'hosp: invalid claim code' } };
+    }
+    const keyParam = encodeURIComponent(`CLAIM:${code}`);
+    const rowUrl = `${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}&select=value`;
+    const getRes = await fetch(rowUrl, { method: 'GET', headers });
+    if (!getRes.ok) {
+      return { status: getRes.status, payload: { ok: false, error: `Upstream HTTP ${getRes.status}` } };
+    }
+    const rows = await getRes.json().catch(() => []);
+    const val = Array.isArray(rows) && rows[0] ? rows[0].value : null;
+    if (!val || typeof val !== 'object') {
+      return { status: 200, payload: { ok: true, data: { status: 'expired' } } };
+    }
+    if (!val.expires_at || Date.parse(val.expires_at) <= Date.now()) {
+      await fetch(`${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}`, {
+        method: 'DELETE',
+        headers,
+      }).catch(() => {});
+      return { status: 200, payload: { ok: true, data: { status: 'expired' } } };
+    }
+    const expectedHash = await sha256HexServer(`VERIFY:${claimSecret}`);
+    if (expectedHash !== val.secret_hash) {
+      return { status: 403, payload: { ok: false, error: 'hosp: invalid claim secret' } };
+    }
+    if (val.status === 'approved' && typeof val.pairing_code === 'string' && val.pairing_code) {
+      await fetch(`${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}`, {
+        method: 'DELETE',
+        headers,
+      }).catch(() => {});
+      return {
+        status: 200,
+        payload: { ok: true, data: { status: 'approved', pairing_code: val.pairing_code } },
+      };
+    }
+    return {
+      status: 200,
+      payload: { ok: true, data: { status: 'waiting', expires_at: val.expires_at } },
+    };
+  }
+
+  return null;
+}
+
 export function buildDeviceRpc(body) {
   const action = String(body.action || '').trim();
   const appVersion = typeof body.appVersion === 'string' ? body.appVersion.slice(0, 40) : null;
@@ -216,6 +354,15 @@ export default {
       const body = await request.json().catch(() => null);
       if (!body || typeof body !== 'object') {
         return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+      }
+
+      if (body.action === 'start_claim' || body.action === 'poll_claim') {
+        try {
+          const claimRes = await handleDeviceClaimAction(body, supabaseUrl, serviceKey);
+          if (claimRes) return jsonResponse(claimRes.payload, claimRes.status);
+        } catch (err) {
+          return jsonResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }, 502);
+        }
       }
 
       const resolved = buildDeviceRpc(body);

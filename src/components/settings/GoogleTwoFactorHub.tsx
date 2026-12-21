@@ -808,7 +808,7 @@ export const GoogleTwoFactorHub: React.FC<GoogleTwoFactorHubProps> = ({
         {/* Dedicated Scannable QR + Employee-Specific Secret Block */}
         <div
           data-slot="google-authenticator-qr-panel"
-          className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] flex flex-col md:flex-row items-center gap-5"
+          className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] flex flex-col md:flex-row items-center gap-5 min-w-0 overflow-hidden"
         >
           <div className="flex flex-col items-center gap-1.5 shrink-0">
             <div
@@ -820,9 +820,9 @@ export const GoogleTwoFactorHub: React.FC<GoogleTwoFactorHubProps> = ({
             </span>
           </div>
 
-          <div className="flex-1 space-y-3 w-full">
+          <div className="flex-1 min-w-0 space-y-3 w-full">
             <div className="flex items-center justify-between flex-wrap gap-2">
-              <div>
+              <div className="min-w-0">
                 <div className="text-xs font-bold text-[#141414]">
                   مفتاح تطبيق Google Authenticator الحصري للموظف ({employeeProfile.fullNameAr}):
                 </div>
@@ -830,16 +830,16 @@ export const GoogleTwoFactorHub: React.FC<GoogleTwoFactorHubProps> = ({
                   امسح رمز QR بتطبيق Google Authenticator على جوال الموظف أو أدخل المفتاح السري (Base32) يدوياً.
                 </div>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-mono font-bold">
+              <span className="px-2.5 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-mono font-bold shrink-0">
                 يتجدد خلال {secondsRemaining}ث
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap">
               <code
                 dir="ltr"
                 data-slot="employee-totp-secret-code"
-                className="flex-1 px-3 py-2 rounded-xl bg-[#ffffff] border border-[#e0e0e0] text-xs font-mono font-bold text-[#141414] select-all overflow-x-auto"
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#ffffff] border border-[#e0e0e0] text-xs font-mono font-bold text-[#141414] select-all break-all"
               >
                 {displayedSecret}
               </code>
@@ -851,7 +851,7 @@ export const GoogleTwoFactorHub: React.FC<GoogleTwoFactorHubProps> = ({
                     `مفتاح Google Authenticator (${employeeProfile.fullNameAr})`
                   )
                 }
-                className="px-3 py-2 rounded-xl bg-[#ffffff] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold inline-flex items-center gap-1 cursor-pointer no-print"
+                className="px-3 py-2 rounded-xl bg-[#ffffff] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#141414] text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer no-print"
                 title="نسخ المفتاح السري للموظف"
               >
                 {copiedSecretKey ? (
@@ -863,7 +863,11 @@ export const GoogleTwoFactorHub: React.FC<GoogleTwoFactorHubProps> = ({
               </button>
             </div>
 
-            <div className="text-[11px] font-mono text-[#707070] bg-[#ffffff] px-3 py-1.5 rounded-xl border border-[#e0e0e0] truncate" dir="ltr">
+            <div
+              className="w-full max-w-full text-[11px] font-mono text-[#707070] bg-[#ffffff] px-3 py-1.5 rounded-xl border border-[#e0e0e0] truncate"
+              dir="ltr"
+              title={totpDraft?.otpAuthUri || employeeProfile.otpAuthUri}
+            >
               URI: {totpDraft?.otpAuthUri || employeeProfile.otpAuthUri}
             </div>
 
@@ -1058,16 +1062,16 @@ export const GoogleTwoFactorHub: React.FC<GoogleTwoFactorHubProps> = ({
               يمكنك تفعيل المفتاح المخصص للموظف مباشرة، أو تدوير/إصدار مفتاح سري جديد عند تغيير جوال الموظف، أو تجربة مسودة مفتاح جديد.
             </p>
 
-            <div className="p-3 rounded-xl bg-[#ffffff] border border-[#e0e0e0] space-y-1 text-[11px]">
-              <div className="flex items-center justify-between">
+            <div className="p-3 rounded-xl bg-[#ffffff] border border-[#e0e0e0] space-y-1.5 text-[11px] min-w-0">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[#707070] font-semibold">معرف الحساب في التطبيق:</span>
-                <span className="font-mono font-bold text-[#141414]" dir="ltr">
+                <span className="font-mono font-bold text-[#141414] break-all" dir="ltr">
                   AlSulaim ERP - {employeeProfile.companyCode}:{employeeProfile.kasEmail}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[#707070] font-semibold">بصمة المفتاح المخصص:</span>
-                <span className="font-mono font-bold text-[#141414]" dir="ltr">
+                <span className="font-mono font-bold text-[#141414] break-all" dir="ltr">
                   {employeeProfile.secretFingerprint} (V{employeeProfile.secretVersion})
                 </span>
               </div>

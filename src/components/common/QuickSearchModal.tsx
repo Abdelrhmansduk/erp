@@ -210,7 +210,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
         id: 'screen-reem-hr-emails',
         href: 'reem-hr-emails',
         title: 'مراسلات وقوالب بريد الموارد البشرية (HR@kas.sa)',
-        subtitle: 'استوديو مراسلات أ. ريم بن حسين الثنائية (عربي/إنجليزي)، إرسال مباشر من HR@kas.sa، ودليل إيميلات @kas.sa بنسخة Khalid@kas.sa',
+        subtitle: 'استوديو مراسلات إدارة الموارد البشرية الثنائية (عربي/إنجليزي)، إرسال مباشر من HR@kas.sa، ودليل إيميلات @kas.sa بنسخة Khalid@kas.sa',
       },
     ];
 
@@ -311,7 +311,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
       {
         id: 'act-reem-hr-emails',
         title: 'إصدار تعميم أو بريد رسمي للموارد البشرية (HR@kas.sa — نسخة Khalid@kas.sa)',
-        subtitle: 'قوالب أ. ريم بن حسين الثنائية (عربي/إنجليزي)، إرسال مباشر من HR@kas.sa، ودليل إيميلات المجموعة',
+        subtitle: 'قوالب إدارة الموارد البشرية الثنائية (عربي/إنجليزي)، إرسال مباشر من HR@kas.sa، ودليل إيميلات المجموعة',
         href: 'reem-hr-emails',
         requiredHref: 'reem-hr-emails',
         kind: 'action',

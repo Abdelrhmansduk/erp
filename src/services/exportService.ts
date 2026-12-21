@@ -5858,10 +5858,13 @@ export function normalizeSaudiIban(raw: unknown, seed: string = '0'): string {
   return `SA0380${'00000000'}${digits}`;
 }
 
-/** Normalizes to a 10-digit Saudi National ID (starts with 1) or Iqama (starts with 2): `^[12]\d{9}$`. */
+/** Normalizes to a 10-digit Saudi National ID (starts with 1) or Resident Iqama / Border ID (starts with 2-9): `^[1-9]\d{9}$`. */
 export function normalizeSaudiNationalId(raw: unknown, idx: number = 0): string {
-  const digits = String(raw ?? '').replace(/\D/g, '');
-  if (/^[12]\d{9}$/.test(digits)) return digits;
+  const ascii = String(raw ?? '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+  const digits = ascii.replace(/\D/g, '');
+  if (/^[1-9]\d{9}$/.test(digits)) return digits;
   const base = digits.length > 0 ? digits : `092837${String(4000 + idx)}`;
   return `1${base.padStart(9, '0').slice(-9)}`;
 }

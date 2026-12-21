@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v55-housing-auth-hardening-20261206';
+const CACHE_NAME = 'khalid-erp-pwa-v57-hr-employee-cards-workspace-20261221';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

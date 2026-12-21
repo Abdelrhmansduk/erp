@@ -1038,7 +1038,7 @@ export const TravelPage: React.FC = () => {
                         <td className="p-3.5">
                           <Badge
                             text={f.travel_type}
-                            type={f.travel_type === 'وصول' ? 'success' : 'danger'}
+                            type={f.travel_type === 'وصول' ? 'success' : 'info'}
                           />
                         </td>
                         <td className="p-3.5">

@@ -53,6 +53,41 @@ function waIsAllowedEmployeeEmail(email, hashes) {
   return true;
 }
 
+async function waResolveAllowedEmployeeRecord(email, hashes, supabaseUrl, serviceKey) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || !clean.endsWith('@kas.sa') || WA_EXCLUDED_EMAILS.includes(clean)) {
+    return { allowed: false, personalEmail: '' };
+  }
+  let staticAllowed = waIsAllowedEmployeeEmail(clean, hashes);
+  let personalEmail = '';
+  if (supabaseUrl && serviceKey) {
+    try {
+      const resp = await fetch(
+        `${supabaseUrl}/rest/v1/kas_allowed_emails?email=eq.${encodeURIComponent(clean)}&select=email,payload&limit=1`,
+        {
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+          },
+        }
+      );
+      if (resp.ok) {
+        const rows = await resp.json().catch(() => []);
+        if (Array.isArray(rows) && rows[0]) {
+          staticAllowed = true;
+          const pMail = String(rows[0]?.payload?.personal_email || '').trim().toLowerCase();
+          if (pMail && pMail.includes('@') && pMail !== clean) {
+            personalEmail = pMail;
+          }
+        }
+      }
+    } catch {
+      // ignore fallback errors
+    }
+  }
+  return { allowed: staticAllowed, personalEmail };
+}
+
 function waBytesToB64Url(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   let bin = '';
@@ -337,12 +372,18 @@ export async function handleKasWebAuthnGateway({
     const action = String(body?.action || '').trim().toLowerCase();
     const email = String(body?.email || '').trim().toLowerCase();
 
-    if (!waIsAllowedEmployeeEmail(email, hashes)) {
+    const allowedInfo = await waResolveAllowedEmployeeRecord(
+      email,
+      hashes,
+      supabaseUrl,
+      serviceKey
+    );
+    if (!allowedInfo.allowed) {
       return {
         status: 403,
         body: {
           ok: false,
-          errorAr: 'رفض أمني: رمز التفعيل متاح حصرياً لحسابات الموظفين المصرح لهم (@kas.sa).',
+          errorAr: 'رفض أمني: رمز التحقق متاح حصرياً لحسابات الموظفين المصرح لهم (@kas.sa).',
         },
       };
     }
@@ -388,23 +429,28 @@ export async function handleKasWebAuthnGateway({
 
       let emailSent = false;
       if (resendApiKey) {
-        try {
-          const r = await fetch('https://api.resend.com/emails', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${resendApiKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              from: fromAddr,
-              to: [email],
-              subject: 'رمز تفعيل الحساب المؤسسي (OTP) — مجموعة خالد السليم القابضة',
-              html: htmlBody,
-            }),
-          });
-          emailSent = r.ok;
-        } catch {
-          emailSent = false;
+        const otpRecipients = allowedInfo.personalEmail
+          ? [allowedInfo.personalEmail, email]
+          : [email];
+        for (const targetTo of otpRecipients) {
+          try {
+            const r = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${resendApiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                from: fromAddr,
+                to: [targetTo],
+                subject: 'رمز التحقق الثنائي وتفعيل الحساب (OTP) — مجموعة خالد السليم القابضة',
+                html: htmlBody,
+              }),
+            });
+            if (r.ok) emailSent = true;
+          } catch {
+            // continue to next recipient
+          }
         }
       }
 

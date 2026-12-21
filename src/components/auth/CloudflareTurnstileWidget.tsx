@@ -32,24 +32,37 @@ interface CloudflareTurnstileWidgetProps {
 }
 
 const TURNSTILE_SCRIPT_ID = 'kas-cf-turnstile-script';
+const TURNSTILE_SESSION_VERIFIED_KEY = 'KAS_CF_ENTRY_VERIFIED_V1';
+
+function isSessionTurnstileVerified(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(TURNSTILE_SESSION_VERIFIED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps> = ({
   onTokenChange,
   resetSignal = 0,
 }) => {
   const enabled = isTurnstileEnabled();
+  const alreadyVerified = isSessionTurnstileVerified();
   const siteKey = getTurnstileSiteKey();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
   const onTokenChangeRef = useRef(onTokenChange);
-  const [status, setStatus] = useState<'idle' | 'ready' | 'verified' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'ready' | 'verified' | 'error'>(
+    alreadyVerified ? 'verified' : 'idle'
+  );
 
   useEffect(() => {
     onTokenChangeRef.current = onTokenChange;
   }, [onTokenChange]);
 
   useEffect(() => {
-    if (!enabled || !siteKey) return;
+    if (!enabled || !siteKey || alreadyVerified) return;
 
     let cancelled = false;
     let mountTimer: number | null = null;
@@ -59,10 +72,11 @@ export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps>
       if (widgetIdRef.current && window.turnstile) {
         try {
           window.turnstile.remove(widgetIdRef.current);
+          widgetIdRef.current = null;
+          return;
         } catch {
-          // Ignore cleanup error
+          widgetIdRef.current = null;
         }
-        widgetIdRef.current = null;
       }
       if (containerRef.current) {
         containerRef.current.innerHTML = '';
@@ -146,7 +160,7 @@ export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps>
       }
       removeCurrentWidget();
     };
-  }, [enabled, siteKey]);
+  }, [enabled, siteKey, alreadyVerified]);
 
   useEffect(() => {
     if (resetSignal > 0 && widgetIdRef.current && window.turnstile) {
@@ -160,7 +174,7 @@ export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps>
     }
   }, [resetSignal]);
 
-  if (!enabled) {
+  if (!enabled || alreadyVerified) {
     return (
       <div
         dir="rtl"
@@ -168,9 +182,15 @@ export const CloudflareTurnstileWidget: React.FC<CloudflareTurnstileWidgetProps>
       >
         <div className="flex items-center gap-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-[#141414] shrink-0" />
-          <span>حماية Cloudflare Pro WAF و TLS 1.3 نشطة للنطاق kas-erp.com</span>
+          <span>
+            {alreadyVerified
+              ? 'تم التحقق الأمني للجلسة عبر Cloudflare Turnstile'
+              : 'حماية Cloudflare Pro WAF و TLS 1.3 نشطة للنطاق kas-erp.com'}
+          </span>
         </div>
-        <span className="font-mono text-[10px] text-[#141414] font-semibold">EDGE</span>
+        <span className="font-mono text-[10px] text-[#141414] font-semibold">
+          {alreadyVerified ? 'VERIFIED' : 'EDGE'}
+        </span>
       </div>
     );
   }

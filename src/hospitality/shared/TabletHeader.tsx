@@ -56,8 +56,11 @@ export function TabletHeader({ data, connected, pendingQueueCount = 0, onLongPre
   };
   const cancel = () => window.clearTimeout(timer.current);
 
-  const brand = HOSP_COMPANY_BRANDING[data.company.company_id] ?? HOSP_COMPANY_BRANDING.HOLDING;
-  const logoUrl = data.company.logo_url || brand.logoUrl;
+  const isSharedGroupDevice = data.device.role === 'station' || data.device.role === 'delivery';
+  const brand = isSharedGroupDevice
+    ? HOSP_COMPANY_BRANDING.HOLDING
+    : (HOSP_COMPANY_BRANDING[data.company.company_id] ?? HOSP_COMPANY_BRANDING.HOLDING);
+  const logoUrl = isSharedGroupDevice ? HOSP_COMPANY_BRANDING.HOLDING.logoUrl : (data.company.logo_url || brand.logoUrl);
   const title = data.location?.name ?? data.station?.name ?? data.device.name;
   const subtitle = data.location
     ? [
@@ -68,8 +71,8 @@ export function TabletHeader({ data, connected, pendingQueueCount = 0, onLongPre
         .filter(Boolean)
         .join(' - ')
     : data.station
-      ? `${STATION_KIND_LABELS_AR[data.station.kind]} - ${brand.shortAr}`
-      : `التوصيل - ${brand.shortAr}`;
+      ? `${STATION_KIND_LABELS_AR[data.station.kind]} - المطبخ الرئيسي الموحّد لجميع الشركات`
+      : 'التوصيل الموحّد - جميع شركات المجموعة';
 
   const toggleSound = () => {
     const next = !muted;

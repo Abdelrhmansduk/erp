@@ -27,11 +27,13 @@ import {
   EXECUTIVE_ANALYTICS_TABS,
   KAS_ALLOWED_EMPLOYEES,
   authService,
+  mapDepartmentNameArToDepartmentId,
   type DepartmentId,
   type UserProfile,
 } from '../../services/authService';
 import { isExecutiveAnalyticsViewerEmail } from '../../config/executiveAnalyticsAccess';
 import { realErpDataStore } from '../../services/realErpDataStore';
+import { supabase, canAccessCloudTable } from '../../services/supabaseClient';
 import {
   useModuleVisibilityStore,
   collectDescendantIds,
@@ -167,6 +169,7 @@ export const ModuleVisibilityManager: React.FC = () => {
   const [status, setStatus] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
 
   const [dynamicHrRows, setDynamicHrRows] = useState<Array<{ id: string | number; [key: string]: unknown }>>([]);
+  const [allowedEmailRows, setAllowedEmailRows] = useState<Array<Record<string, unknown>>>([]);
 
   useEffect(() => {
     void loadRemoteRules();
@@ -177,12 +180,25 @@ export const ModuleVisibilityManager: React.FC = () => {
         if (mounted && Array.isArray(rows)) setDynamicHrRows(rows);
       })
       .catch(() => {});
+    if (canAccessCloudTable('kas_allowed_emails', 'select')) {
+      Promise.resolve(
+        supabase
+          .from('kas_allowed_emails')
+          .select('id, email, username, full_name_ar, job_title_ar, company_id, department_id, default_tab, is_active, is_excluded, payload')
+      )
+        .then(({ data }) => {
+          if (mounted && Array.isArray(data)) {
+            setAllowedEmailRows(data as Array<Record<string, unknown>>);
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       mounted = false;
     };
   }, [loadRemoteRules]);
 
-  // Build unified directory of all 69 @kas.sa employees + any dynamically added HR employees
+  // Build unified directory of all @kas.sa employees + HR-onboarded & cloud-whitelisted accounts
   const allEmployees = useMemo<ManagedEmployeeEntry[]>(() => {
     const map = new Map<string, ManagedEmployeeEntry>();
 
@@ -217,8 +233,13 @@ export const ModuleVisibilityManager: React.FC = () => {
       if (!key || map.has(key)) continue;
       const rawName = String(row.name || '').replace(/\s*\([^)]*@[^)]*\)\s*/g, '').trim();
       if (!rawName) continue;
-      const rawDept = String(row.department_id || 'hr').toLowerCase() as DepartmentId;
-      const validDept: DepartmentId = CORPORATE_DEPARTMENTS[rawDept] ? rawDept : 'hr';
+      const explicitDept = String(row.department_id || '').trim().toLowerCase() as DepartmentId;
+      const validDept: DepartmentId = CORPORATE_DEPARTMENTS[explicitDept]
+        ? explicitDept
+        : mapDepartmentNameArToDepartmentId(
+            String(row.department || ''),
+            String(row.system_role || row.role || row.job_title || '')
+          );
       const profOverride = employeeProfileOverrides?.[key];
       map.set(key, {
         key,
@@ -226,15 +247,44 @@ export const ModuleVisibilityManager: React.FC = () => {
         nameAr: rawName,
         email: rawEmail || `${key}@kas.sa`,
         username: rawEmail ? rawEmail.split('@')[0] : key,
-        titleAr: profOverride?.titleAr || String(row.job_title || 'موظف'),
+        titleAr: profOverride?.titleAr || String(row.job_title || row.role || 'موظف'),
         companyId: profOverride?.companyId || String(row.company_id || 'SAF'),
         departmentId: (profOverride?.departmentId as DepartmentId) || validDept,
         branch: profOverride?.branch || String(row.branch || 'الفرع الرئيسي - الرياض'),
       });
     }
 
+    for (const row of allowedEmailRows) {
+      if (row.is_excluded === true || row.is_active === false) continue;
+      const rawEmail = String(row.email || '').trim().toLowerCase();
+      if (!rawEmail || !rawEmail.includes('@')) continue;
+      const key = normalizeEmployeeVisibilityKey(rawEmail);
+      if (!key || map.has(key)) continue;
+      const rawName = String(row.full_name_ar || '').trim();
+      if (!rawName) continue;
+      const explicitDept = String(row.department_id || '').trim().toLowerCase() as DepartmentId;
+      const validDept: DepartmentId = CORPORATE_DEPARTMENTS[explicitDept]
+        ? explicitDept
+        : mapDepartmentNameArToDepartmentId('', String(row.job_title_ar || ''));
+      const payloadObj =
+        row.payload && typeof row.payload === 'object' ? (row.payload as Record<string, unknown>) : {};
+      const profOverride = employeeProfileOverrides?.[key];
+      map.set(key, {
+        key,
+        id: String(row.id || key),
+        nameAr: rawName,
+        email: rawEmail,
+        username: String(row.username || rawEmail.split('@')[0]),
+        titleAr: profOverride?.titleAr || String(row.job_title_ar || 'موظف معتمد'),
+        companyId: profOverride?.companyId || String(row.company_id || 'SAF'),
+        departmentId: (profOverride?.departmentId as DepartmentId) || validDept,
+        branch: profOverride?.branch || String(payloadObj.branch || 'الفرع الرئيسي - الرياض'),
+        defaultTab: row.default_tab ? String(row.default_tab) : undefined,
+      });
+    }
+
     return Array.from(map.values());
-  }, [dynamicHrRows, employeeProfileOverrides]);
+  }, [dynamicHrRows, allowedEmailRows, employeeProfileOverrides]);
 
   const [selectedEmpKey, setSelectedEmpKey] = useState<string>(() => {
     const hrDefault = allEmployees.find((e) => e.email.toLowerCase() === 'hr@kas.sa');
@@ -558,21 +608,29 @@ export const ModuleVisibilityManager: React.FC = () => {
     setDraftGranted(nextGranted);
     const actor = activeUser?.email || activeUser?.username || 'a.salif.dev@kas.sa';
     if (mode === 'employee' && selectedEmployee) {
-      if (nextHidden.size === 0 && nextGranted.size === 0) {
-        void clearEmployeeRule(selectedEmployee.key);
-      } else {
-        void setEmployeeRule(
-          selectedEmployee.key,
-          {
-            hiddenIds: Array.from(nextHidden),
-            grantedIds: Array.from(nextGranted),
-          },
-          actor
+      const syncPromise =
+        nextHidden.size === 0 && nextGranted.size === 0
+          ? clearEmployeeRule(selectedEmployee.key)
+          : setEmployeeRule(
+              selectedEmployee.key,
+              {
+                hiddenIds: Array.from(nextHidden),
+                grantedIds: Array.from(nextGranted),
+              },
+              actor
+            );
+      void syncPromise.then((res) => {
+        setStatus(
+          res.synced
+            ? {
+                type: 'success',
+                text: `تم الحفظ والمزامنة السحابية الفورية لتخصيص (${item.title}) للموظف (${selectedEmployee.nameAr}).`,
+              }
+            : {
+                type: 'warning',
+                text: res.error || `تم الحفظ محلياً فقط لتخصيص (${item.title}) — تعذرت المزامنة السحابية.`,
+              }
         );
-      }
-      setStatus({
-        type: 'success',
-        text: `تم الحفظ التلقائي الفوري لتخصيص (${item.title}) للموظف (${selectedEmployee.nameAr}).`,
       });
     } else if (mode === 'department') {
       void setDepartmentRule(
@@ -582,16 +640,32 @@ export const ModuleVisibilityManager: React.FC = () => {
           grantedIds: Array.from(nextGranted),
         },
         actor
-      );
-      setStatus({
-        type: 'success',
-        text: `تم الحفظ التلقائي الفوري لسياسة القسم (${selectedDept}).`,
+      ).then((res) => {
+        setStatus(
+          res.synced
+            ? {
+                type: 'success',
+                text: `تم الحفظ والمزامنة السحابية الفورية لسياسة القسم (${selectedDept}).`,
+              }
+            : {
+                type: 'warning',
+                text: res.error || `تم الحفظ محلياً فقط لسياسة القسم (${selectedDept}).`,
+              }
+        );
       });
     } else if (mode === 'org') {
-      void setOrgRule(scope, Array.from(nextHidden), actor);
-      setStatus({
-        type: 'success',
-        text: `تم الحفظ التلقائي الفوري لسياسة الشركة (${scopeLabel(scope)}).`,
+      void setOrgRule(scope, Array.from(nextHidden), actor).then((res) => {
+        setStatus(
+          res.synced
+            ? {
+                type: 'success',
+                text: `تم الحفظ والمزامنة السحابية الفورية لسياسة الشركة (${scopeLabel(scope)}).`,
+              }
+            : {
+                type: 'warning',
+                text: res.error || `تم الحفظ محلياً فقط لسياسة الشركة (${scopeLabel(scope)}).`,
+              }
+        );
       });
     } else if (activeUser?.id) {
       setPersonalRule(activeUser.id, Array.from(nextHidden));

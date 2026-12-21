@@ -3,7 +3,113 @@
  * Mirrors the Cloudflare Edge Workers (`cloudflare/hospitality/worker.mjs` and `cloudflare/edge-worker.mjs`)
  * so local development works against `service_role`-only Postgres RPCs.
  */
-import { buildDeviceRpc } from '../../cloudflare/hospitality/worker.mjs';
+import { buildDeviceRpc, handleDeviceClaimAction } from '../../cloudflare/hospitality/worker.mjs';
+
+const CLAIM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const CLAIM_COMPANY_ID = '__HOSP_CLAIM__';
+
+function normalizeClaimCodeAdmin(raw) {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+function isValidClaimCodeAdmin(code) {
+  if (!code || code.length !== 6) return false;
+  for (const ch of code) {
+    if (!CLAIM_ALPHABET.includes(ch)) return false;
+  }
+  return true;
+}
+
+export async function handleApproveDeviceClaim(body, actorArgs, supabaseUrl, serviceKey) {
+  if (!isUuid(body?.deviceId)) {
+    return { status: 400, payload: { ok: false, error: 'Invalid deviceId' } };
+  }
+  const claimCode = normalizeClaimCodeAdmin(body?.claimCode);
+  if (!isValidClaimCodeAdmin(claimCode)) {
+    return { status: 400, payload: { ok: false, error: 'hosp: invalid claim code' } };
+  }
+  const headers = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    'Content-Type': 'application/json',
+  };
+  const keyParam = encodeURIComponent(`CLAIM:${claimCode}`);
+  const rowUrl = `${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}&select=value`;
+
+  const getRes = await fetch(rowUrl, { method: 'GET', headers });
+  if (!getRes.ok) {
+    return { status: getRes.status, payload: { ok: false, error: `Upstream HTTP ${getRes.status}` } };
+  }
+  const rows = await getRes.json().catch(() => []);
+  const val = Array.isArray(rows) && rows[0] ? rows[0].value : null;
+  if (!val || typeof val !== 'object') {
+    return { status: 404, payload: { ok: false, error: 'hosp: claim code not found or expired' } };
+  }
+  if (!val.expires_at || Date.parse(val.expires_at) <= Date.now()) {
+    await fetch(`${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}`, {
+      method: 'DELETE',
+      headers,
+    }).catch(() => {});
+    return { status: 400, payload: { ok: false, error: 'hosp: claim code expired' } };
+  }
+  if (val.status === 'approved') {
+    return { status: 409, payload: { ok: false, error: 'hosp: claim code already used' } };
+  }
+
+  const rpcResp = await fetch(`${supabaseUrl}/rest/v1/rpc/hosp_admin_issue_pairing_code`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ p_device_id: body.deviceId.trim(), ...actorArgs }),
+  });
+  const issued = await rpcResp.json().catch(() => null);
+  if (!rpcResp.ok || !issued?.code) {
+    const msg = (issued && typeof issued.message === 'string' && issued.message) || `Upstream HTTP ${rpcResp.status}`;
+    return { status: rpcResp.status, payload: { ok: false, error: msg } };
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextVal = {
+    ...val,
+    status: 'approved',
+    pairing_code: issued.code,
+    device_id: body.deviceId.trim(),
+    approved_by: actorArgs.p_actor_email || 'admin',
+    approved_at: nowIso,
+  };
+  const serialized = JSON.stringify(nextVal);
+  const patchRes = await fetch(
+    `${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}`,
+    {
+      method: 'PATCH',
+      headers: { ...headers, Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        value: nextVal,
+        byte_size: serialized.length,
+        updated_by: String(actorArgs.p_actor_email || 'hosp-admin'),
+        updated_at: nowIso,
+      }),
+    }
+  );
+  if (!patchRes.ok) {
+    return { status: patchRes.status, payload: { ok: false, error: `Upstream HTTP ${patchRes.status}` } };
+  }
+
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      data: {
+        ok: true,
+        claim_code: claimCode,
+        device_id: body.deviceId.trim(),
+        code: issued.code,
+        expires_at: issued.expires_at,
+      },
+    },
+  };
+}
 
 function sendJson(res, status, payload) {
   res.statusCode = status;
@@ -146,6 +252,43 @@ export function buildAdminRpc(body, actorArgs) {
           ...actorArgs,
         },
       };
+    case 'create_company': {
+      if (!companyId || typeof body.companyNameAr !== 'string' || !body.companyNameAr.trim()) {
+        return { error: 'hosp: يرجى إدخال رمز الشركة واسمها بالعربية', status: 400 };
+      }
+      const mgrEmails = Array.isArray(body.managerEmails)
+        ? body.managerEmails.filter((e) => typeof e === 'string').map((e) => e.trim())
+        : [];
+      return {
+        rpcName: 'hosp_admin_create_company',
+        rpcArgs: {
+          p_company_id: companyId,
+          p_company_name_ar: body.companyNameAr.trim(),
+          p_company_name_en: typeof body.companyNameEn === 'string' && body.companyNameEn.trim() ? body.companyNameEn.trim() : null,
+          p_logo_url: typeof body.logoUrl === 'string' && body.logoUrl.trim() ? body.logoUrl.trim() : null,
+          p_welcome_title_ar: typeof body.welcomeTitleAr === 'string' && body.welcomeTitleAr.trim() ? body.welcomeTitleAr.trim() : null,
+          p_welcome_title_en: typeof body.welcomeTitleEn === 'string' && body.welcomeTitleEn.trim() ? body.welcomeTitleEn.trim() : null,
+          p_max_devices: Number.isFinite(Number(body.maxDevices)) ? Number(body.maxDevices) : 20,
+          p_manager_emails: mgrEmails,
+          p_expense_account_code: typeof body.expenseAccountCode === 'string' && body.expenseAccountCode.trim() ? body.expenseAccountCode.trim() : null,
+          p_clearing_account_code: typeof body.clearingAccountCode === 'string' && body.clearingAccountCode.trim() ? body.clearingAccountCode.trim() : null,
+          p_default_cost_center_code: typeof body.defaultCostCenterCode === 'string' && body.defaultCostCenterCode.trim() ? body.defaultCostCenterCode.trim() : null,
+          p_clone_from_company_id: typeof body.cloneFromCompanyId === 'string' && body.cloneFromCompanyId.trim() ? body.cloneFromCompanyId.trim().toUpperCase() : null,
+          p_seed_default_menu: body.seedDefaultMenu !== false,
+          p_seed_default_locations: body.seedDefaultLocations !== false,
+          ...actorArgs,
+        },
+      };
+    }
+    case 'delete_company':
+      if (!companyId) return { error: 'Invalid companyId', status: 400 };
+      return {
+        rpcName: 'hosp_admin_delete_company',
+        rpcArgs: {
+          p_company_id: companyId,
+          ...actorArgs,
+        },
+      };
     case 'seed_default_ingredients':
       if (!companyId) return { error: 'Invalid companyId', status: 400 };
       return {
@@ -199,6 +342,14 @@ export async function handleHospitalityHttpRequest(req, res) {
   let resolved;
 
   if (isDevice) {
+    if (body.action === 'start_claim' || body.action === 'poll_claim') {
+      try {
+        const claimRes = await handleDeviceClaimAction(body, supabaseUrl, serviceKey);
+        if (claimRes) return sendJson(res, claimRes.status, claimRes.payload);
+      } catch (err) {
+        return sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
     resolved = buildDeviceRpc(body);
   } else {
     const authHeader = String(req.headers.authorization || '').trim();
@@ -211,10 +362,19 @@ export async function handleHospitalityHttpRequest(req, res) {
     const user = await userRes.json().catch(() => null);
     const email = String(user?.email || '').trim().toLowerCase();
     if (!email) return sendJson(res, 403, { ok: false, error: 'unauthorized_corporate_account' });
-    resolved = buildAdminRpc(body, {
+    const actorArgs = {
       p_actor_email: email,
       p_actor_company: user?.app_metadata?.company_id ? String(user.app_metadata.company_id) : '',
-    });
+    };
+    if (body.action === 'approve_device_claim') {
+      try {
+        const approveRes = await handleApproveDeviceClaim(body, actorArgs, supabaseUrl, serviceKey);
+        return sendJson(res, approveRes.status, approveRes.payload);
+      } catch (err) {
+        return sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    resolved = buildAdminRpc(body, actorArgs);
   }
 
   if (resolved.error) {

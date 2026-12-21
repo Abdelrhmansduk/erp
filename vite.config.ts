@@ -666,10 +666,10 @@ const ttsPlugin = () => ({
               DAR: process.env.UNIFONIC_CALLER_ID_DAR || '',
             },
             salesTransferNumbers: {
-              SAF: process.env.UNIFONIC_TRANSFER_SAF || '',
-              TOP: process.env.UNIFONIC_TRANSFER_TOP || '',
-              YAQ: process.env.UNIFONIC_TRANSFER_YAQ || '',
-              DAR: process.env.UNIFONIC_TRANSFER_DAR || '',
+              SAF: process.env.UNIFONIC_TRANSFER_SAF || '+966543389314',
+              TOP: process.env.UNIFONIC_TRANSFER_TOP || '+966543389314',
+              YAQ: process.env.UNIFONIC_TRANSFER_YAQ || '+966543389314',
+              DAR: process.env.UNIFONIC_TRANSFER_DAR || '+966543389314',
             },
             whatsappAccessToken: process.env.WHATSAPP_CLOUD_ACCESS_TOKEN || '',
             whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
@@ -690,6 +690,92 @@ const ttsPlugin = () => ({
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Voice gateway error' }));
+        }
+        return;
+      }
+
+      // Free Browser-to-Mobile WebRTC Softphone Gateway (dev parity with /api/webrtc-phone/*)
+      if (req.url && req.url.startsWith('/api/webrtc-phone/')) {
+        try {
+          const parsedUrl = new URL(req.url, 'http://localhost:5180');
+          const rawBody =
+            req.method === 'POST'
+              ? await new Promise<string>((resolve, reject) => {
+                  let buf = '';
+                  req.on('data', (chunk: any) => {
+                    buf += chunk;
+                    if (buf.length > 256 * 1024) {
+                      reject(new Error('Payload too large'));
+                      req.destroy();
+                    }
+                  });
+                  req.on('end', () => resolve(buf));
+                })
+              : '';
+          const parsedBody = rawBody ? JSON.parse(rawBody) : {};
+          // @ts-ignore - pure ESM Node helper
+          const wgw = await import('./scripts/lib/webrtcSoftphoneGateway.mjs');
+          const out = await wgw.handleWebrtcSoftphoneGateway({
+            method: req.method || 'GET',
+            pathname: parsedUrl.pathname,
+            searchParams: parsedUrl.searchParams,
+            body: parsedBody,
+            supabaseUrl: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '',
+            serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '',
+            isAuthenticatedErp: true,
+          });
+          res.statusCode = out.status;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(out.jsonBody || {}));
+        } catch (err: any) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'WebRTC gateway error' }));
+        }
+        return;
+      }
+
+      // Rooted Android GSM AI Gateway (dev parity with /api/gsm-gateway/*)
+      if (req.url && req.url.startsWith('/api/gsm-gateway/')) {
+        try {
+          const parsedUrl = new URL(req.url, 'http://localhost:5180');
+          const rawBody =
+            req.method === 'POST'
+              ? await new Promise<string>((resolve, reject) => {
+                  let buf = '';
+                  req.on('data', (chunk: any) => {
+                    buf += chunk;
+                    if (buf.length > 256 * 1024) {
+                      reject(new Error('Payload too large'));
+                      req.destroy();
+                    }
+                  });
+                  req.on('end', () => resolve(buf));
+                })
+              : '';
+          const parsedBody = rawBody ? JSON.parse(rawBody) : {};
+          // @ts-ignore - pure ESM Node helper
+          const ggw = await import('./scripts/lib/gsmAndroidGateway.mjs');
+          const out = await ggw.handleGsmAndroidGateway({
+            method: req.method || 'GET',
+            pathname: parsedUrl.pathname,
+            searchParams: parsedUrl.searchParams,
+            origin: `http://${req.headers.host || 'localhost:5180'}`,
+            body: parsedBody,
+            headers: req.headers || {},
+            supabaseUrl: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '',
+            serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '',
+            isAuthenticatedErp: true,
+          });
+          res.statusCode = out.status;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(out.jsonBody || {}));
+        } catch (err: any) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'GSM gateway error' }));
         }
         return;
       }
@@ -720,6 +806,7 @@ const ttsPlugin = () => ({
           const result = await bridge.kasSessionBridge({
             supabaseUrl: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '',
             serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '',
+            anonKey: process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '',
             hashes,
             employeeMeta,
             email: body?.email,
@@ -729,6 +816,11 @@ const ttsPlugin = () => ({
             firebaseIdToken: body?.firebaseIdToken,
             firebaseProjectId: process.env.VITE_FIREBASE_PROJECT_ID || 'kassr-platform-sa-e3e4a',
             authHeader: req.headers['authorization'] || '',
+            provision: body?.provision,
+            resendApiKey: process.env.RESEND_API_KEY || '',
+            resendFromEmail: process.env.RESEND_FROM_EMAIL || 'KAS Holding HR <HR@kas-erp.com>',
+            allowGoTrueFallback: true,
+            silentProbe: Boolean(body?.silentProbe),
           });
           res.statusCode = result.status;
           res.end(JSON.stringify(result.body));

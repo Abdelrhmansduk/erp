@@ -260,7 +260,37 @@
   background: var(--color-canvas-soft);
 }
 
-/* Status Badges — Mobbin Pill Tags */
+/* Status Badges — Mobbin Pill Tags & Unified .erp-badge System */
+.erp-badge {
+  background-color: #f3f3f3;
+  color: #141414;
+  border: 1px solid #e0e0e0;
+  font-family: var(--font-family-ui);
+  letter-spacing: 0;
+  box-shadow: none !important;
+}
+
+.erp-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  flex-shrink: 0;
+}
+
+.erp-badge.badge-primary,
+.erp-badge.badge-danger {
+  background-color: #141414;
+  color: #ffffff;
+  border-color: #141414;
+}
+
+.erp-badge.badge-warning {
+  background-color: #ffffff;
+  color: #141414;
+  border-color: #141414;
+}
+
 .badge-pill {
   display: inline-flex;
   align-items: center;
@@ -982,6 +1012,14 @@ span i[class*="fa-"],
   100% { transform: scale(1); }
 }
 
+/* Suppress duplicate native Edge/IE password reveal eye so custom Eye toggle buttons always work cleanly */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear,
+input::-ms-reveal,
+input::-ms-clear {
+  display: none !important;
+}
+
 button[data-dyn-state="processing"] {
   position: relative !important;
   overflow: hidden !important;
@@ -1451,10 +1489,10 @@ html:not([data-erp-custom-palette="true"]):not([data-theme="dark"]) .content-bod
 .content-body .button-primary-pill *:not([data-colored-icon="true"]):not([data-colored-icon="true"] *),
 .content-body button[class~="bg-[#141414]"],
 .content-body button[class~="bg-[#141414]"] *:not([data-colored-icon="true"]):not([data-colored-icon="true"] *),
-.content-body [class~="bg-[#141414]"].text-white,
-.content-body [class~="bg-[#141414]"].text-\[\#ffffff\],
-.content-body [class~="bg-[#141414]"] > .text-white,
-.content-body [class~="bg-[#141414]"] > .text-\[\#ffffff\],
+.content-body [class~="bg-[#141414]"]:not([data-badge-type]).text-white,
+.content-body [class~="bg-[#141414]"]:not([data-badge-type]).text-\[\#ffffff\],
+.content-body [class~="bg-[#141414]"]:not([data-badge-type]) > .text-white,
+.content-body [class~="bg-[#141414]"]:not([data-badge-type]) > .text-\[\#ffffff\],
 .content-body thead[class~="bg-[#141414]"],
 .content-body thead[class~="bg-[#141414]"] th,
 .content-body thead[class~="bg-[#141414]"] tr {

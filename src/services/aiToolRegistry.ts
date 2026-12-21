@@ -638,7 +638,7 @@ AI_TOOL_REGISTRY.push(
   {
     id: 'dispatch_reem_hr_official_email',
     nameAr: 'إرسال بريد رسمي ثنائي اللغة من إدارة الموارد البشرية (HR@kas.sa)',
-    descriptionAr: 'إرسال رسالة بريد إلكتروني رسمية ثنائية اللغة (عربي/إنجليزي) مباشرة من بريد الموارد البشرية المعتمد (HR@kas.sa) بتوقيع أ. ريم بن حسين وشعار المجموعة ونسخة إلى رئيس مجلس الإدارة (Khalid@kas.sa).',
+    descriptionAr: 'إرسال رسالة بريد إلكتروني رسمية ثنائية اللغة (عربي/إنجليزي) مباشرة من بريد الموارد البشرية المعتمد (HR@kas.sa) بتوقيع إدارة الموارد البشرية وشعار المجموعة ونسخة إلى رئيس مجلس الإدارة (Khalid@kas.sa).',
     companyScope: [],
     departmentScope: ['hr', 'executive'],
     requiredPermission: 'hr.email.dispatch',

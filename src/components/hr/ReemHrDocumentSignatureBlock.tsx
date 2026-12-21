@@ -45,7 +45,7 @@ export const IncludeReemSignatureToggle: React.FC<IncludeReemSignatureToggleProp
           ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
           : 'bg-[#ffffff] text-[#141414] border-[#e0e0e0] hover:bg-[#f3f3f3]'
       } ${className}`}
-      title="تضمين أو إخفاء التوقيع الرسمي لمديرة الموارد البشرية (أ. ريم احمد بن حسين — HR@kas.sa) في المستند المطبوع والمصدّر"
+      title="تضمين أو إخفاء التوقيع الرسمي لإدارة الموارد البشرية (HR@kas.sa) في المستند المطبوع والمصدّر"
     >
       {checked ? (
         <CheckSquare className="w-3.5 h-3.5 shrink-0" />
@@ -55,8 +55,8 @@ export const IncludeReemSignatureToggle: React.FC<IncludeReemSignatureToggleProp
       <FileSignature className="w-3.5 h-3.5 shrink-0" />
       <span>
         {compact
-          ? 'تضمين توقيع أ. ريم بن حسين (HR@kas.sa)'
-          : 'تضمين توقيع مديرة الموارد البشرية (أ. ريم بن حسين — HR@kas.sa)'}
+          ? 'تضمين توقيع الموارد البشرية (HR@kas.sa)'
+          : 'تضمين توقيع إدارة الموارد البشرية (HR@kas.sa)'}
       </span>
     </button>
   );
@@ -101,7 +101,7 @@ export const ReemHrDocumentSignatureBlock: React.FC<ReemHrDocumentSignatureBlock
             تفضلوا بقبول فائق الاحترام ..
           </div>
           <div className="text-sm font-black text-[#141414] pt-0.5">
-            {REEM_HR_SIGNATORY.nameAr} ({REEM_HR_SIGNATORY.fullNameAr})
+            {REEM_HR_SIGNATORY.nameAr}
           </div>
           <div className="text-xs font-bold text-[#141414]">
             {REEM_HR_SIGNATORY.titleAr}
@@ -188,7 +188,7 @@ export function buildReemHrDocumentSignatureHtml(options?: {
         <tr>
           <td dir="rtl" style="text-align:right;vertical-align:bottom;border:none;padding:0 0 0 16px;width:52%;background:#ffffff;">
             <div style="font-size:11px;font-weight:600;color:#707070;">تفضلوا بقبول فائق الاحترام ..</div>
-            <div style="font-size:14.5px;font-weight:800;color:#141414;margin-top:4px;">${REEM_HR_SIGNATORY.nameAr} (${REEM_HR_SIGNATORY.fullNameAr})</div>
+            <div style="font-size:14.5px;font-weight:800;color:#141414;margin-top:4px;">${REEM_HR_SIGNATORY.nameAr}</div>
             <div style="font-size:12.5px;font-weight:700;color:#141414;margin-top:2px;">${REEM_HR_SIGNATORY.titleAr}</div>
             <div style="font-size:11px;font-weight:600;color:#707070;margin-top:2px;">${REEM_HR_SIGNATORY.departmentAr} — ${REEM_HR_SIGNATORY.groupNameAr}</div>
             <div style="margin-top:8px;">

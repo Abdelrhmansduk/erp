@@ -1173,7 +1173,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
   final List<({String id, double amount, String glRef})> _ewaDisbursements = [];
 
   // Colleague Shift Swap (تبديل وردية مع زميل — راحة نظامية >= 12 ساعة) State
-  String _selectedSwapColleague = 'ريم احمد بن حسين (hr@kas.sa)';
+  String _selectedSwapColleague = 'إدارة الموارد البشرية (hr@kas.sa)';
   String _selectedSwapShift = 'الوردية المسائية (14:00 - 22:00)';
   final List<({String id, String colleague, String shiftLabel, String status})> _shiftSwapRequests = [
     (
@@ -1185,7 +1185,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
   ];
 
   static const List<String> _swapColleagueOptions = [
-    'ريم احمد بن حسين (hr@kas.sa)',
+    'إدارة الموارد البشرية (hr@kas.sa)',
     'الجوري العنزي (a.alanazi@kas.sa)',
     'حذيفه رمضان على حسن (h.hassan.safir@kas.sa)',
     'اكرم محمد الكناني (a.alkinani.acc@kas.sa)',
@@ -3459,7 +3459,7 @@ class _EnterpriseModuleWorkspaceViewState extends State<EnterpriseModuleWorkspac
         : _reemBodyEnController.text.trim();
     final combinedSubject = '${activeTpl.subjectEn} - ${activeTpl.subjectAr}';
     final fullBilingualDraft = '''
-From: Reem Bin Hussein - HR <HR@kas.sa>
+From: Human Resources Department <HR@kas.sa>
 To: $_selectedReemScope
 CC: Khalid@kas.sa
 Subject: $combinedSubject
@@ -3471,7 +3471,7 @@ $effectiveBodyAr
 
 شكرا لكم على حسن تعاونكم الدائم مع تمنياتنا للجميع بالتوفيق والنجاح ..
 تفضلوا بقبول فائق الاحترام ..
-ريم بن حسين — مديرة الموارد البشرية
+إدارة الموارد البشرية — قسم الموارد البشرية وشؤون الموظفين
 
 --------------------------------------------------
 
@@ -3483,8 +3483,8 @@ $effectiveBodyEn
 Thank you for your continuous cooperation, wishing everyone continued success.
 Please accept our utmost respect,
 
-Reem Bin Hussain
-International HR & Talent Acquisition Consultant
+Human Resources Department
+Human Resources & Talent Acquisition
 Email: HR@kas.sa
 Mobile: +966 553452122
 KHALID AL-SULAIM TRADING GROUP — مجموعة الخالد السليم
@@ -3530,7 +3530,7 @@ KHALID AL-SULAIM TRADING GROUP — مجموعة الخالد السليم
                   borderRadius: BorderRadius.circular(ErpTokens.radiusPill),
                 ),
                 child: const Text(
-                  'أ. ريم بن حسين',
+                  'إدارة الموارد البشرية',
                   style: TextStyle(
                     fontSize: 9.5,
                     fontWeight: FontWeight.w800,
@@ -3630,7 +3630,7 @@ KHALID AL-SULAIM TRADING GROUP — مجموعة الخالد السليم
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'من: HR@kas.sa (ريم احمد بن حسين) • نسخة إلزامية: Khalid@kas.sa',
+                  'من: HR@kas.sa (إدارة الموارد البشرية) • نسخة إلزامية: Khalid@kas.sa',
                   style: TextStyle(
                     fontSize: 9.5,
                     fontWeight: FontWeight.w800,
@@ -3690,7 +3690,7 @@ KHALID AL-SULAIM TRADING GROUP — مجموعة الخالد السليم
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'تفضلوا بقبول فائق الاحترام .. ريم بن حسين — مديرة الموارد البشرية',
+                  'تفضلوا بقبول فائق الاحترام .. إدارة الموارد البشرية',
                   style: TextStyle(
                     fontSize: 9.5,
                     fontWeight: FontWeight.w800,
@@ -3753,7 +3753,7 @@ KHALID AL-SULAIM TRADING GROUP — مجموعة الخالد السليم
                           border: Border.all(color: const Color(0xFFE0E0E0)),
                         ),
                         child: const Text(
-                          'Reem Bin Hussain\nInternational HR & Talent Acquisition Consultant\nEmail: HR@kas.sa\nMobile: +966 553452122\nKHALID AL-SULAIM TRADING GROUP — مجموعة الخالد السليم',
+                          'Human Resources Department\nHuman Resources & Talent Acquisition\nEmail: HR@kas.sa\nMobile: +966 553452122\nKHALID AL-SULAIM TRADING GROUP — مجموعة الخالد السليم',
                           style: TextStyle(
                             fontSize: 9,
                             fontWeight: FontWeight.w800,
@@ -3782,7 +3782,7 @@ KHALID AL-SULAIM TRADING GROUP — مجموعة الخالد السليم
                       const SnackBar(
                         backgroundColor: Color(0xFF141414),
                         content: Text(
-                          'تم نسخ المسودة الثنائية (عربي/EN) بتوقيع أ. ريم بن حسين للصق في Outlook',
+                          'تم نسخ المسودة الثنائية (عربي/EN) بتوقيع إدارة الموارد البشرية للصق في Outlook',
                           style: TextStyle(color: Color(0xFFFFFFFF), fontSize: 11.5),
                         ),
                         duration: Duration(seconds: 2),

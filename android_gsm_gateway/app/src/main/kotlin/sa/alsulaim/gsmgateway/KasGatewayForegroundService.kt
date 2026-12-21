@@ -1,0 +1,331 @@
+package sa.alsulaim.gsmgateway
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.telecom.TelecomManager
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+
+object FallbackCallCoordinator {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    var lastKnownIncomingNumber: String = "unknown"
+
+    @Volatile
+    private var lastObservedDirection: String = "inbound"
+
+    fun onCallStateObserved(context: Context, stateStr: String, incomingNumber: String?) {
+        if (!incomingNumber.isNullOrBlank()) {
+            lastKnownIncomingNumber = incomingNumber
+        }
+        if (!GatewayPrefs.isServiceEnabled(context)) return
+
+        when (stateStr) {
+            TelephonyManager.EXTRA_STATE_RINGING -> {
+                lastObservedDirection = "inbound"
+                if (GatewayPrefs.currentCallState == "IDLE") {
+                    GatewayPrefs.currentCallState = "RINGING_IN"
+                    GatewayPrefs.addLog("رصد رنين وارد على الشريحة (${lastKnownIncomingNumber}) — جار فتح الخط تلقائيا...")
+                }
+                // Auto-answer after 1.8s via TelecomManager.acceptRingingCall() (works even when Samsung Dialer is default!)
+                mainHandler.postDelayed({
+                    if (!AiCallEngine.sessionActive && GatewayPrefs.currentCallState == "RINGING_IN") {
+                        autoAnswerViaTelecomManager(context)
+                    }
+                }, 1800L)
+            }
+
+            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                // Give KasGsmInCallService 500ms priority if it is Default Dialer; otherwise AiCallEngine starts immediately!
+                mainHandler.postDelayed({
+                    if (!AiCallEngine.sessionActive) {
+                        AiCallEngine.onCallConnected(
+                            context = context.applicationContext,
+                            phone = lastKnownIncomingNumber,
+                            direction = lastObservedDirection
+                        )
+                    }
+                }, 500L)
+            }
+
+            TelephonyManager.EXTRA_STATE_IDLE -> {
+                lastKnownIncomingNumber = "unknown"
+                lastObservedDirection = "inbound"
+                AiCallEngine.onCallDisconnected(context.applicationContext)
+            }
+        }
+    }
+
+    fun markOutboundStarted(targetPhone: String) {
+        lastKnownIncomingNumber = targetPhone
+        lastObservedDirection = "outbound"
+        GatewayPrefs.currentCallState = "DIALING_OUT"
+    }
+
+    private fun autoAnswerViaTelecomManager(context: Context) {
+        val hasPerm = context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            GatewayPrefs.addLog("تنبيه هام: إذن (الرد على المكالمات ANSWER_PHONE_CALLS) غير ممنوح بعد! اضغط زر منح الأذونات في شاشة التطبيق.")
+            return
+        }
+        try {
+            val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            @Suppress("DEPRECATION", "MissingPermission")
+            tm?.acceptRingingCall()
+            GatewayPrefs.addLog("تم فتح خط المكالمة الواردة تلقائيا عبر TelecomManager.")
+        } catch (e: Throwable) {
+            GatewayPrefs.addLog("تعذر فتح الخط تلقائيا (تحقق من الإعدادات المقيدة في ضبط سامسونج): ${e.message}")
+        }
+    }
+}
+
+class PhoneStateFallbackReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+        val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
+        @Suppress("DEPRECATION")
+        val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+        FallbackCallCoordinator.onCallStateObserved(context, state, number)
+    }
+}
+
+class KasGatewayForegroundService : Service() {
+
+    private var scheduler: ScheduledExecutorService? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var telephonyCallbackObj: Any? = null
+    @Suppress("DEPRECATION")
+    private var legacyPhoneListener: PhoneStateListener? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        AiCallEngine.ensureInitialized(applicationContext)
+        startAsForeground()
+        acquireLocks()
+        registerUniversalTelephonyListener()
+        startPollingLoop()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startAsForeground()
+        return START_STICKY
+    }
+
+    private fun registerUniversalTelephonyListener() {
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            GatewayPrefs.addLog("تنبيه: إذن READ_PHONE_STATE غير ممنوح بعد لمراقبة المكالمات.")
+            return
+        }
+        val tm = getSystemService(TELEPHONY_SERVICE) as? TelephonyManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) {
+                        val stateStr = when (state) {
+                            TelephonyManager.CALL_STATE_RINGING -> TelephonyManager.EXTRA_STATE_RINGING
+                            TelephonyManager.CALL_STATE_OFFHOOK -> TelephonyManager.EXTRA_STATE_OFFHOOK
+                            else -> TelephonyManager.EXTRA_STATE_IDLE
+                        }
+                        FallbackCallCoordinator.onCallStateObserved(applicationContext, stateStr, null)
+                    }
+                }
+                tm.registerTelephonyCallback(mainExecutor, cb)
+                telephonyCallbackObj = cb
+                GatewayPrefs.addLog("مراقب الشريحة العام (Android 12-15 TelephonyCallback) مفعل ونشط.")
+            } else {
+                @Suppress("DEPRECATION")
+                val listener = object : PhoneStateListener() {
+                    @Deprecated("Deprecated in Java")
+                    override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                        val stateStr = when (state) {
+                            TelephonyManager.CALL_STATE_RINGING -> TelephonyManager.EXTRA_STATE_RINGING
+                            TelephonyManager.CALL_STATE_OFFHOOK -> TelephonyManager.EXTRA_STATE_OFFHOOK
+                            else -> TelephonyManager.EXTRA_STATE_IDLE
+                        }
+                        FallbackCallCoordinator.onCallStateObserved(applicationContext, stateStr, phoneNumber)
+                    }
+                }
+                @Suppress("DEPRECATION")
+                tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+                legacyPhoneListener = listener
+                GatewayPrefs.addLog("مراقب الشريحة العام (Android 8-11 PhoneStateListener) مفعل ونشط.")
+            }
+        } catch (e: Throwable) {
+            GatewayPrefs.addLog("تعذر تسجيل مراقب الشريحة: ${e.message}")
+        }
+    }
+
+    private fun unregisterUniversalTelephonyListener() {
+        val tm = getSystemService(TELEPHONY_SERVICE) as? TelephonyManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && telephonyCallbackObj != null) {
+            try {
+                tm?.unregisterTelephonyCallback(telephonyCallbackObj as TelephonyCallback)
+            } catch (_: Throwable) {
+            }
+            telephonyCallbackObj = null
+        }
+        if (legacyPhoneListener != null) {
+            try {
+                @Suppress("DEPRECATION")
+                tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
+            } catch (_: Throwable) {
+            }
+            legacyPhoneListener = null
+        }
+    }
+
+    private fun startAsForeground() {
+        val channelId = "kas_gsm_gateway_channel"
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val chan = NotificationChannel(
+                channelId,
+                "مقسم السليم الذكي (24/7)",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(chan)
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = Notification.Builder(this, channelId)
+            .setContentTitle("مقسم السليم الذكي يعمل ومستعد للمكالمات")
+            .setContentText("يراقب الشريحة وبوابة kas-erp.com على مدار الساعة")
+            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setContentIntent(pi)
+            .setOngoing(true)
+            .build()
+        startForeground(4401, notif)
+    }
+
+    private fun acquireLocks() {
+        try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kas:GsmGatewayWakeLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "kas:GsmGatewayWifiLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun startPollingLoop() {
+        scheduler?.shutdownNow()
+        val exec = Executors.newSingleThreadScheduledExecutor()
+        scheduler = exec
+        exec.scheduleWithFixedDelay({ pollOnce() }, 0L, 2800L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun pollOnce() {
+        val secret = GatewayPrefs.getDeviceSecret(applicationContext)
+        if (secret.isBlank()) return
+
+        val bm = getSystemService(BATTERY_SERVICE) as? BatteryManager
+        val battery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100
+        val prefMode = GatewayPrefs.getPreferredAudioMode(applicationContext)
+        val audioMode = when {
+            prefMode == "wired_noroot" -> "wired_aux_noroot"
+            prefMode == "speaker_noroot" -> "speaker_half_duplex_noroot"
+            RootIncallAudioRouter.cachedHalSupported -> "root_incall_hal"
+            RootIncallAudioRouter.cachedRootGranted -> "root_adaptive"
+            else -> "speaker_half_duplex_noroot"
+        }
+
+        val origin = GatewayPrefs.getServerOrigin(applicationContext)
+        val payload = JSONObject()
+            .put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
+            .put("chipset", RootIncallAudioRouter.cachedChipset)
+            .put("rootGranted", RootIncallAudioRouter.cachedRootGranted)
+            .put("audioMode", audioMode)
+            .put("batteryPct", battery)
+            .put("callState", GatewayPrefs.currentCallState)
+
+        val resp = CloudGatewayApi.postJson("$origin/api/gsm-gateway/poll", payload, secret)
+        val cmd = resp.optJSONObject("command") ?: return
+        val targetPhone = cmd.optString("targetPhoneE164", "")
+        if (targetPhone.isBlank()) return
+
+        GatewayPrefs.pendingOpeningPromptAr = cmd.optString("openingPromptAr", "").ifBlank { null }
+        GatewayPrefs.addLog("استلام أمر اتصال صادر من السحابة إلى ($targetPhone)...")
+        placeCellularOutboundCall(targetPhone)
+    }
+
+    private fun placeCellularOutboundCall(phoneE164: String) {
+        try {
+            FallbackCallCoordinator.markOutboundStarted(phoneE164)
+            val uri = Uri.fromParts("tel", phoneE164, null)
+            val tm = getSystemService(TELECOM_SERVICE) as? TelecomManager
+            if (tm != null && checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                tm.placeCall(uri, Bundle())
+            } else {
+                val dialIntent = Intent(Intent.ACTION_CALL, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(dialIntent)
+            }
+        } catch (e: Throwable) {
+            GatewayPrefs.currentCallState = "IDLE"
+            GatewayPrefs.addLog("تعذر بدء الاتصال الصادر (تأكد من منح إذن CALL_PHONE): ${e.message}")
+        }
+    }
+
+    override fun onDestroy() {
+        unregisterUniversalTelephonyListener()
+        scheduler?.shutdownNow()
+        try {
+            wakeLock?.release()
+            wifiLock?.release()
+        } catch (_: Throwable) {
+        }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+
+class BootStartReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == Intent.ACTION_BOOT_COMPLETED && GatewayPrefs.isServiceEnabled(context)) {
+            val svc = Intent(context, KasGatewayForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(svc)
+            } else {
+                context.startService(svc)
+            }
+        }
+    }
+}

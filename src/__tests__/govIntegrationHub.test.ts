@@ -51,13 +51,19 @@ const goodEmployee = {
 };
 
 describe('Saudi identifier validators', () => {
-  it('validates national ID / Iqama', () => {
+  it('validates national ID / Iqama (including all resident/border prefixes 2-9)', () => {
     expect(isValidNationalIdOrIqama('1012345678')).toBe(true);
     expect(isValidNationalIdOrIqama('2012345678')).toBe(true);
-    expect(isValidNationalIdOrIqama('3012345678')).toBe(false);
+    expect(isValidNationalIdOrIqama('3012345678')).toBe(true);
+    expect(isValidNationalIdOrIqama('4012345678')).toBe(true);
+    expect(isValidNationalIdOrIqama('5012345678')).toBe(true);
+    expect(isValidNationalIdOrIqama('0512345678')).toBe(false);
     expect(isValidNationalIdOrIqama('101234567')).toBe(false);
     expect(isValidIqama('1012345678')).toBe(false);
+    expect(isValidIqama('0512345678')).toBe(false);
     expect(isValidIqama('2012345678')).toBe(true);
+    expect(isValidIqama('3012345678')).toBe(true);
+    expect(isValidIqama('4012345678')).toBe(true);
   });
 
   it('validates VAT number (15 digits, starts and ends with 3)', () => {

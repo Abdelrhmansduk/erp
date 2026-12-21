@@ -12,6 +12,7 @@ import {
 } from './moduleVisibility';
 import { SIDEBAR_MENU } from '../data/sidebarMenu';
 import { authService, getFullStaffDirectory, type StaffDirectoryEntry, type UserProfile } from './authService';
+import { buildRoleProfileFromAuthUser } from '../contexts/RBACContext';
 
 function toUserProfile(entry: StaffDirectoryEntry): UserProfile {
   return {
@@ -222,5 +223,123 @@ describe('moduleVisibility & authService — HR Isolation & Abdulrahman Per-Empl
     const logs = getPermissionsAuditLog();
     expect(logs.length).toBeGreaterThan(0);
     expect(logs[0].actor).toBe('a.salif.dev@kas.sa');
+  });
+
+  it('grants Malak (Topaz TOP & HR-onboarded mlak.002.topaz@kas.sa) full access to Hospitality and hospitality-admin without leaking to sibling Topaz staff', async () => {
+    const staff = getFullStaffDirectory();
+    const malakTopaz = toUserProfile(
+      staff.find((u) => u.email?.toLowerCase() === 'm.alabdullatif.topaz@kas.sa')!
+    );
+    const islamTopaz = toUserProfile(
+      staff.find((u) => u.email?.toLowerCase() === 'i.hamdy.topaz@kas.sa')!
+    );
+    const hrOnboardedMalak: UserProfile = {
+      id: 'EMP-TOP-002',
+      username: 'mlak.002.topaz',
+      full_name: 'ملاك',
+      email: 'mlak.002.topaz@kas.sa',
+      role: 'أخصائي خدمة عملاء',
+      branch: 'الفرع الرئيسي - الرياض',
+      company_id: 'TOP',
+      department_id: 'crm',
+      default_tab: 'clients',
+      status: 'نشط',
+      created_at: '2026-12-21T00:00:00.000Z',
+    };
+
+    await useModuleVisibilityStore.getState().clearEmployeeRule('m.alabdullatif.topaz@kas.sa');
+    await useModuleVisibilityStore.getState().clearEmployeeRule('mlak.002.topaz@kas.sa');
+
+    expect(authService.isTabAuthorizedForUser(malakTopaz, 'hospitality')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(malakTopaz, 'hospitality-admin')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'hospitality')).toBe(false);
+
+    await useModuleVisibilityStore.getState().setEmployeeRule(
+      'm.alabdullatif.topaz@kas.sa',
+      { hiddenIds: [], grantedIds: ['hospitality'] },
+      'a.salif.dev@kas.sa'
+    );
+    await useModuleVisibilityStore.getState().setEmployeeRule(
+      'mlak.002.topaz@kas.sa',
+      { hiddenIds: [], grantedIds: ['hospitality'] },
+      'a.salif.dev@kas.sa'
+    );
+
+    for (const target of [malakTopaz, hrOnboardedMalak]) {
+      expect(authService.isTabAuthorizedForUser(target, 'hospitality')).toBe(true);
+      expect(authService.isTabAuthorizedForUser(target, 'hospitality-admin')).toBe(true);
+      const vis = resolveUserVisibilityAccess(SIDEBAR_MENU, target);
+      expect(vis.grantedHrefs.has('hospitality')).toBe(true);
+      expect(vis.grantedHrefs.has('hospitality-admin')).toBe(true);
+      const execSection = vis.visibleMenu.find((s) => s.id === 'dept-1-executive');
+      expect(execSection?.children?.some((c) => c.id === 'hospitality')).toBe(true);
+    }
+
+    // Sibling Topaz employee remains strictly isolated
+    expect(authService.isTabAuthorizedForUser(islamTopaz, 'hospitality')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(islamTopaz, 'hospitality-admin')).toBe(false);
+
+    await useModuleVisibilityStore.getState().clearEmployeeRule('m.alabdullatif.topaz@kas.sa');
+    await useModuleVisibilityStore.getState().clearEmployeeRule('mlak.002.topaz@kas.sa');
+  });
+
+  it('activates full end-to-end permissions (companion sub-routes, RBAC actions, and company overrides) when granted by Abdulrahman', async () => {
+    const hrOnboardedMalak: UserProfile = {
+      id: 'EMP-TOP-002',
+      username: 'mlak.002.topaz',
+      full_name: 'ملاك',
+      email: 'mlak.002.topaz@kas.sa',
+      role: 'أخصائي خدمة عملاء',
+      branch: 'الفرع الرئيسي - الرياض',
+      company_id: 'TOP',
+      department_id: 'crm',
+      default_tab: 'clients',
+      status: 'نشط',
+      created_at: '2026-12-21T00:00:00.000Z',
+    };
+
+    await useModuleVisibilityStore.getState().clearEmployeeRule('mlak.002.topaz@kas.sa');
+
+    // Before grant: blocked from HR add-employee, Recruitment create-contract, Finance, and Hospitality RBAC
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'employees')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'add-employee')).toBe(false);
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'create-contract')).toBe(false);
+    const rbacBefore = buildRoleProfileFromAuthUser(hrOnboardedMalak);
+    expect(rbacBefore.permissions.some((p) => p.module === 'hospitality')).toBe(false);
+    expect(rbacBefore.permissions.some((p) => p.module === 'hr')).toBe(false);
+
+    // Abdulrahman grants Hospitality + Employees + Current Contracts
+    await useModuleVisibilityStore.getState().setEmployeeRule(
+      'mlak.002.topaz@kas.sa',
+      {
+        hiddenIds: [],
+        grantedIds: ['hospitality', 'employees', 'current-contracts'],
+      },
+      'a.salif.dev@kas.sa'
+    );
+
+    // Companion sub-routes activate automatically alongside primary routes
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'employees')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'add-employee')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'current-contracts')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'recruitment-contracts')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(hrOnboardedMalak, 'create-contract')).toBe(true);
+
+    // RBAC permissions unlock full operational actions (create, edit, approve, delete, export)
+    const rbacAfter = buildRoleProfileFromAuthUser(hrOnboardedMalak);
+    const hospPerm = rbacAfter.permissions.find((p) => p.module === 'hospitality');
+    expect(hospPerm?.scope).toBe('GROUP');
+    expect(hospPerm?.actions).toContain('create');
+    expect(hospPerm?.actions).toContain('edit');
+    expect(hospPerm?.actions).toContain('delete');
+
+    const hrPerm = rbacAfter.permissions.find((p) => p.module === 'hr');
+    expect(hrPerm?.actions).toContain('create');
+    expect(hrPerm?.actions).toContain('approve');
+
+    const recPerm = rbacAfter.permissions.find((p) => p.module === 'recruitment');
+    expect(recPerm?.actions).toContain('create');
+
+    await useModuleVisibilityStore.getState().clearEmployeeRule('mlak.002.topaz@kas.sa');
   });
 });

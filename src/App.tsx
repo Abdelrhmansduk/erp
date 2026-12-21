@@ -159,6 +159,11 @@ const DeskQrPhoneScanPage = lazyWithRetry(() =>
     default: m.DeskQrPhoneScanPage,
   }))
 );
+const MobileWebRtcSoftphonePage = lazyWithRetry(() =>
+  import('./components/crm/MobileWebRtcSoftphonePage').then((m) => ({
+    default: m.MobileWebRtcSoftphonePage,
+  }))
+);
 
 const PublicCareerPortalView = lazyWithRetry(() =>
   import('./components/hr/PublicCareerPortalView').then((m) => ({
@@ -195,7 +200,7 @@ const MainContent: React.FC = () => {
     syncFromUrlLocation,
   } = useAppStore();
   const { user, session, loading: authLoading, isAuthenticated, mfaRequirement, signOut } = useAuthContext();
-  const { isHrefBlocked, isPartHidden } = useModuleVisibility();
+  const { isHrefBlocked, isPartHidden, visibleMenu } = useModuleVisibility();
   const isHrefBlockedRef = useRef(isHrefBlocked);
   isHrefBlockedRef.current = isHrefBlocked;
 
@@ -507,8 +512,34 @@ const MainContent: React.FC = () => {
         activeRenderUser?.department_id
       );
       const deptMeta = CORPORATE_DEPARTMENTS[scope.departmentId as DepartmentId];
-      const safeFallbackTab = activeRenderUser?.default_tab || deptMeta?.defaultTab || 'profile';
-      const safeFallbackTitle = activeRenderUser?.default_tab_title || deptMeta?.defaultTabTitle || 'الرئيسية';
+      const candidates: Array<{ href: string; title: string }> = [];
+      if (activeRenderUser?.default_tab) {
+        candidates.push({
+          href: activeRenderUser.default_tab,
+          title: activeRenderUser.default_tab_title || deptMeta?.defaultTabTitle || 'الرئيسية',
+        });
+      }
+      if (deptMeta?.defaultTab) {
+        candidates.push({
+          href: deptMeta.defaultTab,
+          title: deptMeta.defaultTabTitle || 'الرئيسية',
+        });
+      }
+      for (const sec of visibleMenu) {
+        for (const leaf of sec.children || [sec]) {
+          if (leaf.href) {
+            candidates.push({ href: leaf.href, title: leaf.title });
+          }
+        }
+      }
+      candidates.push({ href: 'profile', title: 'بوابة الخدمة الذاتية للموظف' });
+      const validFallback =
+        candidates.find(
+          (c) =>
+            !isHrefBlocked(c.href) && authService.isTabAuthorizedForUser(activeRenderUser, c.href)
+        ) || { href: 'profile', title: 'بوابة الخدمة الذاتية للموظف' };
+      const safeFallbackTab = validFallback.href;
+      const safeFallbackTitle = validFallback.title;
       return (
         <div className="max-w-md mx-auto mt-16 text-center bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-8" dir="rtl">
           <div className="text-sm font-bold text-[#141414]">
@@ -1314,17 +1345,38 @@ export const App: React.FC = () => {
   const signageParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const deskQrParam = signageParams?.get('desk_qr');
+  const softphoneParam = signageParams?.get('softphone');
+  const softphonePhone = signageParams?.get('phone') || softphoneParam || '0543389314';
   const signageScreen = signageParams?.get('signage_screen');
   const signageCompany = signageParams?.get('company') || undefined;
   const normalizedAppPathname =
     typeof window !== 'undefined'
       ? window.location.pathname.replace(/\/+$/, '') || '/'
       : '/';
+  const isStandaloneSoftphoneRoute =
+    normalizedAppPathname === '/call' ||
+    normalizedAppPathname === '/softphone' ||
+    Boolean(softphoneParam);
   const biometricNetworkConsole =
     (typeof window !== 'undefined' &&
       (normalizedAppPathname === '/biometrics-lan' ||
         normalizedAppPathname.startsWith('/iclock/cdata'))) ||
     Boolean(signageParams?.get('biometric_network'));
+
+  if (isStandaloneSoftphoneRoute) {
+    return (
+      <LanguageProvider>
+        <ErrorBoundary resetKey="mobile-webrtc-softphone">
+          <Suspense fallback={<PageFallback />}>
+            <MobileWebRtcSoftphonePage
+              initialPhone={softphonePhone === '1' ? '0543389314' : softphonePhone}
+              initialCompanyId={signageCompany || 'SAF'}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      </LanguageProvider>
+    );
+  }
 
   if (deskQrParam) {
     return (

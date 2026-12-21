@@ -25,6 +25,7 @@ import {
   decryptStoragePayload,
   encryptStoragePayload,
 } from '../utils/securitySanitizers';
+import { erpIndexedStorage } from './storage/erpIndexedStorage';
 
 export interface QuickSharePayload {
   title: string;
@@ -843,7 +844,7 @@ export function sendHrOfficialEmailDirect(payload: QuickSharePayload): ComposedR
     type: 'info',
     title: 'جاري الإرسال المباشر عبر بريد الموارد البشرية (HR@kas.sa)',
     message: `إرسال فوري إلى ${composed.toEmails.join(', ')} مع نسخة ${composed.ccEmails.join(', ')}${
-      includeReemSignature ? ' بتوقيع أ. ريم بن حسين' : ''
+      includeReemSignature ? ' بتوقيع إدارة الموارد البشرية' : ''
     }...`,
   });
 
@@ -922,7 +923,7 @@ export function sendHrOfficialEmailDirect(payload: QuickSharePayload): ComposedR
         useAppStore.getState().addNotification({
           type: 'success',
           title: 'تم فتح الإرسال المباشر في Outlook Web دون تنزيل ملفات',
-          message: `بوابة SMTP/Graph الصامتة غير مفعلة بعد؛ تم فتح outlook.office.com مباشرة ونسخ القالب الرسمي الغني بشعار المجموعة وتوقيع أ. ريم بن حسين.`,
+          message: `بوابة SMTP/Graph الصامتة غير مفعلة بعد؛ تم فتح outlook.office.com مباشرة ونسخ القالب الرسمي الغني بشعار المجموعة وتوقيع إدارة الموارد البشرية.`,
         });
       } else {
         useAppStore.getState().addNotification({
@@ -1026,26 +1027,163 @@ export async function copyOrWebShareSummary(payload: QuickSharePayload): Promise
   });
 }
 
-// ─── Soft Delete Recycle Bin (30-Day Recovery) ──────────────────────
-export function listRecycleBinEntries(tableName?: string): RecycleBinEntry[] {
+// ─── Soft Delete Recycle Bin (30-Day Recovery + Cloud KV Mirror) ──────────────────────
+const CLOUD_RECYCLE_BIN_KV_KEY = 'ALSULAIM_HR_RECYCLE_BIN_V1';
+const RECYCLE_BIN_REMOVED_IDS_KEY = 'ALSULAIM_HR_RECYCLE_REMOVED_IDS_V1';
+
+function readRemovedRecycleBinIds(): Set<string> {
   try {
-    if (typeof localStorage === 'undefined') return [];
-    const raw = decryptStoragePayload(localStorage.getItem(RECYCLE_BIN_KEY));
-    if (!raw) return [];
+    if (typeof localStorage === 'undefined') return new Set();
+    const raw = decryptStoragePayload(localStorage.getItem(RECYCLE_BIN_REMOVED_IDS_KEY));
+    if (!raw) return new Set();
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const nowMs = Date.now();
-    const valid = (parsed as RecycleBinEntry[]).filter((item) => {
-      const exp = Date.parse(item.expiresAt || '');
-      return Number.isNaN(exp) || exp > nowMs;
-    });
-    if (tableName) {
-      return valid.filter((item) => item.tableName === tableName);
-    }
-    return valid;
+    return Array.isArray(parsed) ? new Set(parsed.map((id) => String(id))) : new Set();
   } catch {
-    return [];
+    return new Set();
   }
+}
+
+function recordRemovedRecycleBinId(binId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const current = readRemovedRecycleBinIds();
+    current.add(String(binId));
+    const trimmed = Array.from(current).slice(-400);
+    localStorage.setItem(RECYCLE_BIN_REMOVED_IDS_KEY, encryptStoragePayload(JSON.stringify(trimmed)));
+    erpIndexedStorage.setSync(RECYCLE_BIN_REMOVED_IDS_KEY, trimmed);
+  } catch {
+    // non-blocking
+  }
+}
+
+function unmarkRemovedRecycleBinId(binId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const current = readRemovedRecycleBinIds();
+    if (current.delete(String(binId))) {
+      const trimmed = Array.from(current);
+      localStorage.setItem(RECYCLE_BIN_REMOVED_IDS_KEY, encryptStoragePayload(JSON.stringify(trimmed)));
+      erpIndexedStorage.setSync(RECYCLE_BIN_REMOVED_IDS_KEY, trimmed);
+    }
+  } catch {
+    // non-blocking
+  }
+}
+
+function persistRecycleBinSnapshot(entries: RecycleBinEntry[]): void {
+  const capped = entries.slice(0, 250);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(RECYCLE_BIN_KEY, encryptStoragePayload(JSON.stringify(capped)));
+    }
+  } catch {
+    // ignore storage quota
+  }
+  try {
+    erpIndexedStorage.setSync(CLOUD_RECYCLE_BIN_KV_KEY, capped);
+  } catch {
+    // non-blocking
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('erp-recycle-bin-updated'));
+  }
+}
+
+function readRawRecycleBinEntries(): RecycleBinEntry[] {
+  let localItems: RecycleBinEntry[] = [];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = decryptStoragePayload(localStorage.getItem(RECYCLE_BIN_KEY));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          localItems = parsed as RecycleBinEntry[];
+        }
+      }
+    }
+  } catch {
+    // ignore malformed storage
+  }
+
+  let cloudItems: RecycleBinEntry[] = [];
+  try {
+    const cachedCloud = erpIndexedStorage.getSync<RecycleBinEntry[]>(CLOUD_RECYCLE_BIN_KV_KEY, []);
+    if (Array.isArray(cachedCloud)) {
+      cloudItems = cachedCloud;
+    }
+  } catch {
+    // ignore
+  }
+
+  if (localItems.length === 0 && cloudItems.length === 0) return [];
+
+  const removedIds = readRemovedRecycleBinIds();
+  const nowMs = Date.now();
+  const mergedById = new Map<string, RecycleBinEntry>();
+  for (const item of [...localItems, ...cloudItems]) {
+    if (!item || !item.binId || removedIds.has(item.binId)) continue;
+    const exp = Date.parse(item.expiresAt || '');
+    if (!Number.isNaN(exp) && exp <= nowMs) continue;
+    if (!mergedById.has(item.binId)) {
+      mergedById.set(item.binId, item);
+    }
+  }
+
+  return Array.from(mergedById.values()).sort(
+    (a, b) => (Date.parse(b.deletedAt || '') || 0) - (Date.parse(a.deletedAt || '') || 0)
+  );
+}
+
+export function listRecycleBinEntries(tableFilter?: string | string[]): RecycleBinEntry[] {
+  const valid = readRawRecycleBinEntries();
+  if (!tableFilter) return valid;
+  if (Array.isArray(tableFilter)) {
+    const allowed = new Set(tableFilter);
+    return valid.filter((item) => allowed.has(item.tableName));
+  }
+  if (tableFilter === 'hr_employees' || tableFilter === 'employees') {
+    return valid.filter(
+      (item) => item.tableName === 'hr_employees' || item.tableName === 'employees'
+    );
+  }
+  return valid.filter((item) => item.tableName === tableFilter);
+}
+
+export function peekRecycleBinEntry(binId: string): RecycleBinEntry | null {
+  if (!binId) return null;
+  return readRawRecycleBinEntries().find((e) => e.binId === binId) || null;
+}
+
+export async function hydrateRecycleBinFromCloudAsync(): Promise<RecycleBinEntry[]> {
+  try {
+    const [cloudRemoved, cloudEntries] = await Promise.all([
+      erpIndexedStorage.getAsync<string[]>(RECYCLE_BIN_REMOVED_IDS_KEY),
+      erpIndexedStorage.getAsync<RecycleBinEntry[]>(CLOUD_RECYCLE_BIN_KV_KEY),
+    ]);
+    if (Array.isArray(cloudRemoved) && cloudRemoved.length > 0 && typeof localStorage !== 'undefined') {
+      const mergedRemoved = Array.from(new Set([...Array.from(readRemovedRecycleBinIds()), ...cloudRemoved])).slice(-400);
+      localStorage.setItem(RECYCLE_BIN_REMOVED_IDS_KEY, encryptStoragePayload(JSON.stringify(mergedRemoved)));
+    }
+    if (Array.isArray(cloudEntries) && cloudEntries.length > 0) {
+      const removed = readRemovedRecycleBinIds();
+      const current = readRawRecycleBinEntries();
+      const map = new Map<string, RecycleBinEntry>();
+      for (const item of [...current, ...cloudEntries]) {
+        if (!item || !item.binId || removed.has(item.binId)) continue;
+        if (!map.has(item.binId)) map.set(item.binId, item);
+      }
+      const merged = Array.from(map.values()).sort(
+        (a, b) => (Date.parse(b.deletedAt || '') || 0) - (Date.parse(a.deletedAt || '') || 0)
+      );
+      if (merged.length !== current.length) {
+        persistRecycleBinSnapshot(merged);
+      }
+      return merged;
+    }
+  } catch {
+    // non-blocking
+  }
+  return readRawRecycleBinEntries();
 }
 
 export function archiveRecordBeforeSoftDelete(params: {
@@ -1071,35 +1209,26 @@ export function archiveRecordBeforeSoftDelete(params: {
     payload: { ...params.record },
   };
 
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const existing = listRecycleBinEntries();
-      localStorage.setItem(
-        RECYCLE_BIN_KEY,
-        encryptStoragePayload(JSON.stringify([entry, ...existing].slice(0, 250)))
-      );
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('erp-recycle-bin-updated'));
-      }
-    }
-  } catch {
-    // non-blocking
-  }
+  const existing = readRawRecycleBinEntries();
+  persistRecycleBinSnapshot([entry, ...existing]);
+  return entry;
+}
 
+export function reinsertRecycleBinEntry(entry: RecycleBinEntry): RecycleBinEntry {
+  unmarkRemovedRecycleBinId(entry.binId);
+  const existing = readRawRecycleBinEntries().filter((e) => e.binId !== entry.binId);
+  persistRecycleBinSnapshot([entry, ...existing]);
   return entry;
 }
 
 export function popRecycleBinEntryForRestore(binId: string): RecycleBinEntry | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    const existing = listRecycleBinEntries();
+    const existing = readRawRecycleBinEntries();
     const target = existing.find((e) => e.binId === binId) || null;
     if (!target) return null;
+    recordRemovedRecycleBinId(binId);
     const remaining = existing.filter((e) => e.binId !== binId);
-    localStorage.setItem(RECYCLE_BIN_KEY, encryptStoragePayload(JSON.stringify(remaining)));
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('erp-recycle-bin-updated'));
-    }
+    persistRecycleBinSnapshot(remaining);
     return target;
   } catch {
     return null;

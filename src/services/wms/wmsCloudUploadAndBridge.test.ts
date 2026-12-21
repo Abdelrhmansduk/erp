@@ -103,6 +103,18 @@ describe('KAS Supabase Session Bridge — server-side password verification pari
         supabaseUrl: 'https://x.supabase.co', serviceKey: 'k', hashes, email: 'o.saeed.hospitality@kas.sa', password: pass,
       });
       expect(excluded.status).toBe(403);
+
+      // Silent probe for resume_edge_cookie returns 200 { ok: false } instead of noisy 401 in browser console
+      const silentNoCookie = await kasSessionBridge({
+        supabaseUrl: 'https://x.supabase.co',
+        serviceKey: 'k',
+        hashes,
+        action: 'resume_edge_cookie',
+        verifiedEdgeEmail: null,
+        silentProbe: true,
+      });
+      expect(silentNoCookie.status).toBe(200);
+      expect(silentNoCookie.body.ok).toBe(false);
     } finally {
       globalThis.fetch = realFetch;
     }

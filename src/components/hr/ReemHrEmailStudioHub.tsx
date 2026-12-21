@@ -816,7 +816,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
           priority: 'actionable',
           companyId: effectiveCompanyId,
           title: `تم فتح المراسلة مباشرة في Outlook (${result.referenceNo})`,
-          message: `تم فتح نافذة الإرسال في Outlook مباشرة مع نسخ القالب الرسمي الغني بشعار المجموعة وتوقيع أ. ${REEM_HR_SIGNATORY.fullNameAr} للحافظة (اضغط Ctrl+V للصق البطاقة المنسقة كاملة).`,
+          message: `تم فتح نافذة الإرسال في Outlook مباشرة مع نسخ القالب الرسمي الغني بشعار المجموعة وتوقيع ${REEM_HR_SIGNATORY.fullNameAr} للحافظة (اضغط Ctrl+V للصق البطاقة المنسقة كاملة).`,
         });
         return;
       }
@@ -874,7 +874,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
         mode === 'rich'
           ? 'تم نسخ البريد المنسق الغني (HTML) للصق المباشر في Outlook'
           : 'تم نسخ النص الكامل ثنائي اللغة للحافظة',
-      message: `تم نسخ القالب الرسمي شاملاً القسم العربي والإنجليزي وشعار ${REEM_HR_SIGNATORY.groupNameEn} وتوقيع أ. ${REEM_HR_SIGNATORY.fullNameAr}.`,
+      message: `تم نسخ القالب الرسمي شاملاً القسم العربي والإنجليزي وشعار ${REEM_HR_SIGNATORY.groupNameEn} وتوقيع ${REEM_HR_SIGNATORY.fullNameAr}.`,
     });
   };
 
@@ -1044,7 +1044,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
                 <span>بوابة الإرسال البريدي المباشر — إدارة الموارد البشرية (HR@kas.sa)</span>
               </div>
               <h2 className="text-xl md:text-2xl font-bold text-[#ffffff]">
-                استوديو البريد الرسمي ثنائي اللغة — أ. ريم احمد بن حسين ({REEM_HR_SIGNATORY.email}).
+                استوديو البريد الرسمي ثنائي اللغة — إدارة الموارد البشرية ({REEM_HR_SIGNATORY.email}).
               </h2>
               <p className="text-xs md:text-sm text-[#adadad] leading-relaxed">
                 إرسال وتعميم المراسلات والقرارات الوظيفية والإنذارات النظامية مباشرة عبر{' '}
@@ -1250,10 +1250,10 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
                     style={{ fontFamily: "'Times New Roman', Times, Georgia, serif" }}
                     className="text-[14.5px] leading-[1.75] text-[#141414]"
                   >
-                    <div>Reem Bin Hussain</div>
-                    <div>International HR &amp; Talent Acquisition Consultant</div>
-                    <div>Email: HR@kas.sa</div>
-                    <div>Mobile: +966 553452122</div>
+                    <div>{REEM_HR_SIGNATORY.signatureNameEn}</div>
+                    <div>{REEM_HR_SIGNATORY.consultantTitleEn}</div>
+                    <div>Email: {REEM_HR_SIGNATORY.email}</div>
+                    <div>Mobile: {REEM_HR_SIGNATORY.mobile}</div>
                   </div>
                 </div>
               )}
@@ -1462,7 +1462,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
               </div>
 
               <div className="rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] p-3 text-[11.5px] text-[#141414] leading-relaxed">
-                <span className="font-bold">إرشاد التنسيق التلقائي المعتمد:</span> تُدرج التحية الرسمية والختام وشعار المجموعة وتوقيع أ. ريم تلقائياً. أي سطر يبدأ بـ{' '}
+                <span className="font-bold">إرشاد التنسيق التلقائي المعتمد:</span> تُدرج التحية الرسمية والختام وشعار المجموعة وتوقيع إدارة الموارد البشرية تلقائياً. أي سطر يبدأ بـ{' '}
                 <span className="font-mono font-bold">• العنوان: التفاصيل</span> أو{' '}
                 <span className="font-mono font-bold" dir="ltr">
                   • Title: Details
@@ -1910,7 +1910,7 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <h3 className="text-base font-bold text-[#141414]">
-                  مكتبة قوالب الموارد البشرية المعتمدة — أ. ريم بن حسين ({REEM_HR_EMAIL_TEMPLATES.length} قوالب رسمية)
+                  مكتبة قوالب الموارد البشرية المعتمدة — إدارة الموارد البشرية ({REEM_HR_EMAIL_TEMPLATES.length} قوالب رسمية)
                 </h3>
                 <p className="text-xs text-[#707070] mt-0.5">
                   جميع القوالب مصاغة باللغتين العربية والإنجليزية في رسالة واحدة مع الشعار الرسمي وتوقيع{' '}
@@ -1932,10 +1932,10 @@ export const ReemHrEmailStudioHub: React.FC<ReemHrEmailStudioHubProps> = ({
                   style={{ fontFamily: "'Times New Roman', Times, Georgia, serif" }}
                   className="text-[12.5px] leading-[1.6] text-[#141414]"
                 >
-                  <div>Reem Bin Hussain</div>
-                  <div>International HR &amp; Talent Acquisition Consultant</div>
-                  <div>Email: HR@kas.sa</div>
-                  <div>Mobile: +966 553452122</div>
+                  <div>{REEM_HR_SIGNATORY.signatureNameEn}</div>
+                  <div>{REEM_HR_SIGNATORY.consultantTitleEn}</div>
+                  <div>Email: {REEM_HR_SIGNATORY.email}</div>
+                  <div>Mobile: {REEM_HR_SIGNATORY.mobile}</div>
                 </div>
               </div>
             </div>

@@ -14,8 +14,13 @@ import {
   FileSignature, Plus, FileSpreadsheet, FileText, Search, ArrowLeft, 
   Printer, X, LayoutGrid, List, Send, ShieldCheck, ShieldAlert, DollarSign, Plane, 
   RefreshCw, AlertCircle, Trash2, CheckCircle2, Check, Clock, Edit, 
-  CheckCheck, Shield, ChevronRight, Filter, Zap, MessageSquare, PhoneCall, Users, Volume2
+  CheckCheck, Shield, ChevronRight, Filter, Zap, MessageSquare, PhoneCall, Users, Volume2, Layers
 } from 'lucide-react';
+import { InterDepartmentHandoffInbox } from '../components/common/InterDepartmentHandoffInbox';
+import {
+  interDepartmentHandoffService,
+  openUnifiedCaseTimelineDrawer,
+} from '../services/interDepartmentHandoffService';
 import { AlertsSoundControlModal } from '../components/common/AlertsSoundControlModal';
 import { runLiveOperationsSmartRadar } from '../services/operationsSmartAlertsRadar';
 import { realErpDataStore } from '../services/realErpDataStore';
@@ -668,6 +673,15 @@ export const RecruitmentContractsPage: React.FC = () => {
 
     await createItem.mutateAsync(newRecord);
 
+    await interDepartmentHandoffService.recordContractStageHandoff({
+      companyId: companyCode,
+      contractNumber,
+      clientName: newRecord.client_name,
+      workerName: newRecord.maid_name,
+      newStage: 'عقود جديدة',
+      actorName: 'إدارة عقود الاستقدام',
+    });
+
     await syncContractToMusanedFollowup({
       musanedContractNo: newRecord.musaned_number || newRecord.contract_number,
       internalContractNo: newRecord.contract_number,
@@ -1082,6 +1096,15 @@ export const RecruitmentContractsPage: React.FC = () => {
         await dispatchStageWhatsAppNotification(contract, nextStage, issuedFlightNo, false);
       }
 
+      await interDepartmentHandoffService.recordContractStageHandoff({
+        companyId: String(contract.company_id || (activeCompanyId !== 'all' ? activeCompanyId : 'SAF')),
+        contractNumber: contract.contract_number,
+        clientName: contract.client_name,
+        workerName: contract.maid_name,
+        newStage: nextStage,
+        actorName: 'مدير عمليات الاستقدام',
+      });
+
       addNotification({
         title:
           nextStage === 'مكتمل'
@@ -1390,6 +1413,9 @@ export const RecruitmentContractsPage: React.FC = () => {
           );
         })()}
       </div>
+
+      {/* Inter-Department Handoff Inbox Strip */}
+      <InterDepartmentHandoffInbox variant="inline-strip" contracts={contracts} />
 
       {/* Daily Officer Action Bar (Urgent SOP Tasks) & Specialized Role Tracks */}
       <div className="rounded-[24px] bg-white border border-[#e0e0e0] p-4 sm:p-5 space-y-4">
@@ -1773,6 +1799,22 @@ export const RecruitmentContractsPage: React.FC = () => {
                                 إقفال الضمان وتحرير محفظة مساند
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openUnifiedCaseTimelineDrawer({
+                                  caseReference: c.contract_number,
+                                  companyId: c.company_id || activeCompanyId,
+                                  clientName: c.client_name,
+                                  workerName: c.maid_name,
+                                  currentStage: c.stage,
+                                })
+                              }
+                              className="button-outline-on-light text-[11px] font-bold"
+                              style={{ minHeight: '26px', padding: '2px 10px' }}
+                            >
+                              التايم لاين المشترك
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -2254,6 +2296,23 @@ export const RecruitmentContractsPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            onClick={() =>
+                              openUnifiedCaseTimelineDrawer({
+                                caseReference: c.contract_number,
+                                companyId: c.company_id || activeCompanyId,
+                                clientName: c.client_name,
+                                workerName: c.maid_name,
+                                currentStage: c.stage,
+                              })
+                            }
+                            className="button-outline-on-light"
+                            style={{ padding: '3px 8px', fontSize: '11px', minHeight: '26px' }}
+                            title="فتح التايم لاين المشترك للمعاملة بين الأقسام"
+                          >
+                            <Layers className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => dispatchStageWhatsAppNotification(c, c.stage, undefined, true)}
                             className="button-outline-on-light"
                             style={{ padding: '3px 8px', fontSize: '11px', minHeight: '26px' }}
@@ -2324,6 +2383,23 @@ export const RecruitmentContractsPage: React.FC = () => {
                       style={{ fontSize: '11px', minHeight: '28px', padding: '2px 8px' }}
                     >
                       المرحلة التالية
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openUnifiedCaseTimelineDrawer({
+                          caseReference: c.contract_number,
+                          companyId: c.company_id || activeCompanyId,
+                          clientName: c.client_name,
+                          workerName: c.maid_name,
+                          currentStage: c.stage,
+                        })
+                      }
+                      className="button-outline-on-light"
+                      style={{ fontSize: '11px', minHeight: '28px', padding: '2px 8px' }}
+                      title="فتح التايم لاين المشترك بين الأقسام"
+                    >
+                      <Layers className="w-3 h-3" />
                     </button>
                     <button
                       type="button"

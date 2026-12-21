@@ -45,13 +45,18 @@ export function safeValidateWithSchema<T>(
   return { success: false, errors };
 }
 
-// Saudi National ID / Iqama Validator (10 digits starting with 1 or 2)
+// Saudi National ID (starts with 1) / Resident Iqama & Border ID Validator (10 digits starting with 1-9)
 export function validateSaudiId(id: string): boolean {
   if (!id || typeof id !== 'string') return false;
-  const cleanId = id.trim();
-  if (!/^[12]\d{9}$/.test(cleanId)) return false;
-  
-  // Luhn-like checksum algorithm used for Saudi IDs
+  const cleanId = id
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .trim();
+  if (!/^[1-9]\d{9}$/.test(cleanId)) return false;
+  // Standard Saudi National ID (1...) uses Ministry of Interior Luhn checksum;
+  // Resident / Border / Visitor / Special Residency series (2-9...) accept all valid 10-digit Ministry numbers.
+  if (!cleanId.startsWith('1')) return true;
+
   let sum = 0;
   for (let i = 0; i < 10; i++) {
     const digit = parseInt(cleanId.charAt(i), 10);

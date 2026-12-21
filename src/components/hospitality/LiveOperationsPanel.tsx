@@ -21,6 +21,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  getHospCompanyShortLabel,
 } from '../../hospitality/shared/HospIcons';
 import { HospitalityLottie } from '../../hospitality/shared/HospitalityLottie';
 import {
@@ -33,6 +34,7 @@ import {
   createHostOrder,
   deleteOrdersAdmin,
   forceCloseOrder,
+  listAllStations,
   listLiveAndRecentOrders,
   listLocations,
   listStations,
@@ -170,6 +172,7 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
   const [now, setNow] = useState(() => Date.now());
 
   // Filtering, search, limit & selection state
+  const [groupKitchenScope, setGroupKitchenScope] = useState<boolean>(true);
   const [fetchLimit, setFetchLimit] = useState<number>(150);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -222,16 +225,17 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
 
   const load = useCallback(async () => {
     try {
-      const [ords, locs, sts, menu] = await Promise.all([
-        listLiveAndRecentOrders(companyId, fetchLimit),
+      const [ords, locs, sts, allSts, menu] = await Promise.all([
+        listLiveAndRecentOrders(groupKitchenScope ? 'ALL' : companyId, fetchLimit),
         listLocations(companyId),
         listStations(companyId),
+        listAllStations().catch(() => [] as HospStation[]),
         loadMenu(companyId),
       ]);
       setOrders(ords);
       setNow(Date.now());
       setLocations(locs);
-      setStations(sts.filter(s => !s.archived_at));
+      setStations((allSts.length > 0 ? allSts : sts).filter(s => !s.archived_at));
       const activeLocs = locs.filter(l => !l.archived_at);
       const activeItems = menu.items.filter(i => !i.archived_at && i.is_available);
       setMenuItems(activeItems);
@@ -249,7 +253,7 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
     } catch (e) {
       setFeedback({ tone: 'error', text: hospErrorMessage(e) });
     }
-  }, [companyId, fetchLimit, computeDefaultModsForItem]);
+  }, [companyId, groupKitchenScope, fetchLimit, computeDefaultModsForItem]);
 
   useEffect(() => {
     void load();
@@ -260,10 +264,10 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
   const activeLocations = useMemo(() => locations.filter(l => !l.archived_at), [locations]);
   const locObj = useCallback((id: string) => locations.find(l => l.id === id), [locations]);
   const locName = useCallback(
-    (id: string) => {
+    (id: string, fallbackName?: string | null) => {
       const l = locObj(id);
-      if (!l) return 'مكان مؤرشف';
-      return l.floor ? `${l.name} (طابق ${l.floor})` : l.name;
+      if (l) return l.floor ? `${l.name} (طابق ${l.floor})` : l.name;
+      return fallbackName || 'مكان مؤرشف';
     },
     [locObj]
   );
@@ -346,13 +350,15 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
       if (q) {
         const numMatch = `#${o.daily_number}` === q || String(o.daily_number) === q.replace(/^#/, '');
         if (numMatch) return true;
-        const locText = locName(o.location_id).toLowerCase();
+        const locText = locName(o.location_id, o.location_name).toLowerCase();
+        const compText = `${o.company_id ?? ''} ${getHospCompanyShortLabel(o.company_id) ?? ''}`.toLowerCase();
         const devText = (o.device_name ?? '').toLowerCase();
         const guestText = (o.guest_name_snapshot ?? '').toLowerCase();
         const itemsText = o.items.map(i => i.name_snapshot.toLowerCase()).join(' ');
         const srvText = o.service_type ? (SERVICE_LABELS_AR[o.service_type] ?? '').toLowerCase() : '';
         return (
           locText.includes(q) ||
+          compText.includes(q) ||
           devText.includes(q) ||
           guestText.includes(q) ||
           itemsText.includes(q) ||
@@ -590,9 +596,19 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
       }
       setFeedback(null);
       try {
-        const res = await deleteOrdersAdmin(companyId, 'selected', targets);
+        const byComp = new Map<string, string[]>();
+        for (const tid of targets) {
+          const ord = orders.find(o => o.id === tid);
+          const comp = ord?.company_id || companyId;
+          byComp.set(comp, [...(byComp.get(comp) ?? []), tid]);
+        }
+        let deletedTotal = 0;
+        for (const [comp, idsForComp] of byComp.entries()) {
+          const res = await deleteOrdersAdmin(comp, 'selected', idsForComp);
+          deletedTotal += res.deleted_count;
+        }
         setSelectedIds(prev => prev.filter(x => !targets.includes(x)));
-        setFeedback({ tone: 'success', text: `تم حذف (${res.deleted_count}) طلب نهائيا.` });
+        setFeedback({ tone: 'success', text: `تم حذف (${deletedTotal}) طلب نهائيا.` });
         await load();
       } catch (e) {
         setFeedback({ tone: 'error', text: hospErrorMessage(e) });
@@ -683,7 +699,27 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
             مراقبة الطلبات بالتاريخ والوقت التفصيلي والخط الزمني للمراحل، مع الفلترة والحذف وتصفية الطلبات التجريبية.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-full bg-[#f3f3f3] p-1 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setGroupKitchenScope(true)}
+              className={`rounded-full px-3 py-1.5 transition-colors ${
+                groupKitchenScope ? 'bg-[#141414] text-white' : 'text-[#707070] hover:text-[#141414]'
+              }`}
+            >
+              المطبخ الموحّد (كل الشركات)
+            </button>
+            <button
+              type="button"
+              onClick={() => setGroupKitchenScope(false)}
+              className={`rounded-full px-3 py-1.5 transition-colors ${
+                !groupKitchenScope ? 'bg-[#141414] text-white' : 'text-[#707070] hover:text-[#141414]'
+              }`}
+            >
+              {getHospCompanyShortLabel(companyId) ?? companyId} فقط
+            </button>
+          </div>
           <Button variant="soft" onClick={toggleSlaAudio} title="تنبيه صوتي للمشرف عند تجاوز طلب مهلة التأخير">
             {slaAudioEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
             {slaAudioEnabled ? 'جرس تأخير SLA: مفعل' : 'جرس تأخير SLA: صامت'}
@@ -1068,7 +1104,14 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
                           <div className="mt-0.5 font-mono text-[10px] text-[#707070]">{o.business_date}</div>
                         </td>
                         <td className="py-3">
-                          <div className="font-semibold text-[#141414]">{locName(o.location_id)}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {o.company_id && (
+                              <span className="rounded-full border border-[#141414] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#141414]">
+                                {getHospCompanyShortLabel(o.company_id) ?? o.company_id}
+                              </span>
+                            )}
+                            <span className="font-semibold text-[#141414]">{locName(o.location_id, o.location_name)}</span>
+                          </div>
                           {o.device_name && (
                             <div className="mt-0.5 text-[11px] font-medium text-[#707070]">
                               الجهاز: {o.device_name}

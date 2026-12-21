@@ -674,7 +674,7 @@ export function extractCandidatesFromUnstructuredText(
     const nationality = natMatch ? natMatch[1] : '';
     if (natMatch) remainder = remainder.replace(natMatch[0], ' ');
 
-    const idMatch = remainder.match(/\b([12]\d{9})\b/);
+    const idMatch = remainder.match(/\b([1-9]\d{9})\b/);
     const nationalId = idMatch && idMatch[1] !== phone ? idMatch[1] : '';
     if (nationalId) remainder = remainder.replace(nationalId, ' ');
 
@@ -724,7 +724,7 @@ export function extractCandidatesFromUnstructuredText(
   // Strategy 4: Single-Candidate CV Document (Word CV / PDF CV / OCR CV)
   const allPhones = normalizedText.match(phonePattern);
   const allEmails = normalizedText.match(emailPattern);
-  const allIds = normalizedText.match(/\b([12]\d{9}|[A-Z]{1,2}\d{7,8})\b/);
+  const allIds = normalizedText.match(/\b([1-9]\d{9}|[A-Z]{1,2}\d{7,8})\b/);
   const natHit = normalizedText.match(COMMON_NATIONALITY_REGEX);
   const jobHit = normalizedText.match(COMMON_JOB_KEYWORDS_REGEX);
 

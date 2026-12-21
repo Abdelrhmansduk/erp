@@ -3,12 +3,14 @@ import { Cloud, CloudOff, Fingerprint, KeyRound, Loader2, RefreshCw, ShieldCheck
 import {
   isDummySupabase,
   isSupabaseConfigured,
+  supabase,
   SUPABASE_SESSION_EXPIRED_EVENT,
 } from '../../services/supabaseClient';
 import {
   ensureSupabaseSession,
   ensureSupabaseSessionFromGoogleToken,
   hasSupabaseSession,
+  recoverSupabaseSessionFromEdgeOrGoogle,
   SUPABASE_SESSION_READY_EVENT,
 } from '../../services/supabaseSessionBridge';
 import { refreshFirebaseIdToken } from '../../services/firebaseClient';
@@ -56,13 +58,26 @@ export const CloudSyncSessionActivationBanner: React.FC<CloudSyncSessionActivati
     setChecking(true);
     try {
       if ((await hasSupabaseSession(cleanEmail)) && hasActiveSupabaseAuthSession()) {
+        // Also verify server-side that the JWT was not revoked (e.g., after password rotation)
+        const liveUser = await supabase.auth.getUser().catch(() => null);
+        if (liveUser?.data?.user?.id && !liveUser.error) {
+          setNeedsActivation(false);
+          setModalOpen(false);
+          void realErpDataStore.flushPendingSyncQueue();
+          return;
+        }
+      }
+
+      // Attempt silent recovery via verified Edge HttpOnly cookie or Firebase Google ID token
+      const edgeOrGoogle = await recoverSupabaseSessionFromEdgeOrGoogle(cleanEmail);
+      if (edgeOrGoogle.ok && (await hasSupabaseSession(cleanEmail))) {
         setNeedsActivation(false);
         setModalOpen(false);
-        void realErpDataStore.flushPendingSyncQueue();
+        await realErpDataStore.flushPendingSyncQueue();
         return;
       }
 
-      // Attempt silent Firebase Google ID token bridge if employee signed in via Google OAuth
+      // Fallback check for Firebase Google ID token bridge
       const fbToken = await refreshFirebaseIdToken();
       if (fbToken) {
         const googleBridge = await ensureSupabaseSessionFromGoogleToken(cleanEmail, fbToken);

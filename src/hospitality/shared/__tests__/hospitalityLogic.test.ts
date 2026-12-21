@@ -1,21 +1,31 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { handleDeviceClaimAction } from '../../../../cloudflare/hospitality/worker.mjs';
+import { buildAdminRpc, handleApproveDeviceClaim } from '../../../services/hospitalityGatewayServer.mjs';
 import {
   DEVICE_ONLINE_WINDOW_MS,
+  buildClaimQrPayload,
   buildPairingUrl,
   buildStationHoursWithMode,
   classifyHospError,
+  extractClaimCode,
   extractCleanSchedule,
+  extractPairingCodeFromInput,
   extractPairingCodeFromUrl,
   findNextCommonOpenSlot,
+  formatClaimCode,
   formatPairingCode,
   getDeviceStatus,
   getStationOpenMode,
   hoursToText,
+  hospErrorMessage,
   isStationOpen,
+  isValidClaimCode,
   isValidPairingCode,
+  normalizeClaimCode,
   normalizePairingCode,
   parseEmailList,
   parseHoursText,
+  suggestHospitalityCompanyCode,
   toDeviceInsert,
   validateDeviceDraft,
 } from '../hospitalityLogic';
@@ -24,7 +34,13 @@ import {
   flushHospitalityOfflineQueue,
   listQueuedHospitalityActions,
 } from '../hospOfflineQueue';
-import { HOSP_CATALOG_GALLERY, HOSP_COMPANY_BRANDING } from '../HospIcons';
+import {
+  HOSP_CATALOG_GALLERY,
+  HOSP_COMPANY_BRANDING,
+  getHospCompanyBranding,
+  getHospCompanyShortLabel,
+  registerDynamicHospCompanies,
+} from '../HospIcons';
 import {
   cycleSoundVolumeMode,
   getSoundVolumeMode,
@@ -69,6 +85,30 @@ describe('pairing codes', () => {
     expect(extractPairingCodeFromUrl('https://cafe.kas-erp.com/#pair=ABCDEFGHJKMN')).toBe('ABCDEFGHJKMN');
     expect(extractPairingCodeFromUrl('https://cafe.kas-erp.com/?pair=short')).toBeNull();
     expect(extractPairingCodeFromUrl('not a url')).toBeNull();
+  });
+
+  it('extracts pairing codes from pasted URLs, messages, or raw input', () => {
+    expect(extractPairingCodeFromInput('https://cafe.kas-erp.com/?pair=ABCD-EFGH-JKMN')).toBe('ABCDEFGHJKMN');
+    expect(extractPairingCodeFromInput('رابط ربط الآيباد: https://cafe.kas-erp.com/?pair=abcdefghjkmn')).toBe(
+      'ABCDEFGHJKMN'
+    );
+    expect(extractPairingCodeFromInput(' abcd efgh jkmn ')).toBe('ABCDEFGHJKMN');
+    expect(extractPairingCodeFromInput('invalid')).toBeNull();
+  });
+
+  it('formats, builds, and parses 6-character iPad self-claim QR payloads and codes', () => {
+    expect(normalizeClaimCode(' abc-def ')).toBe('ABCDEF');
+    expect(isValidClaimCode('ABC-DEF')).toBe(true);
+    expect(isValidClaimCode('ABC-DE0')).toBe(false);
+    expect(isValidClaimCode('ABC-DE')).toBe(false);
+    expect(formatClaimCode('abcdef')).toBe('ABC-DEF');
+
+    const qrPayload = buildClaimQrPayload('abc-def');
+    expect(qrPayload).toBe('KAS-HOSP-IPAD:ABCDEF');
+    expect(extractClaimCode(qrPayload)).toBe('ABCDEF');
+    expect(extractClaimCode('https://kas-erp.com/?hosp_claim=ABC-DEF')).toBe('ABCDEF');
+    expect(extractClaimCode('abc-def')).toBe('ABCDEF');
+    expect(extractClaimCode('KAS-HOSP-IPAD:SHORT')).toBeNull();
   });
 });
 
@@ -187,6 +227,8 @@ describe('error classification', () => {
     expect(classifyHospError(new Error('hosp: session limit reached'))).toBe('session_limit');
     expect(classifyHospError(new Error('hosp: rate limit exceeded'))).toBe('rate_limit');
     expect(classifyHospError(new Error('new row violates row-level security policy'))).toBe('forbidden');
+    expect(classifyHospError(new Error('invalid_or_expired_jwt'))).toBe('session_expired');
+    expect(classifyHospError(new Error('unauthorized_kas_session'))).toBe('session_expired');
     expect(classifyHospError(new Error('violates RESTRICT setting of foreign key constraint'))).toBe('open_orders');
     expect(classifyHospError(new TypeError('Failed to fetch'))).toBe('network');
   });
@@ -284,5 +326,209 @@ describe('visual catalog, branding, sound mute & offline queue', () => {
     expect(online.sent).toBe(2);
     expect(online.remaining).toBe(0);
     expect(sentOrder).toEqual([1, 2]);
+  });
+
+  it('completes reverse iPad self-claim handshake (start_claim -> approve_device_claim -> poll_claim one-time exchange)', async () => {
+    const kvRows = new Map<string, Record<string, unknown>>();
+    const origFetch = globalThis.fetch;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url.includes('/rest/v1/rpc/hosp_admin_issue_pairing_code')) {
+        return new Response(
+          JSON.stringify({ code: 'ABCDEFGHJKMN', expires_at: new Date(Date.now() + 600_000).toISOString() }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('/rest/v1/erp_cloud_kv_store')) {
+        if (method === 'POST') {
+          const parsed = JSON.parse(String(init?.body || '{}'));
+          const mapKey = `${parsed.company_id}::${parsed.key}`;
+          if (kvRows.has(mapKey)) return new Response(JSON.stringify({ message: 'duplicate' }), { status: 409 });
+          kvRows.set(mapKey, parsed.value);
+          return new Response('', { status: 201 });
+        }
+        const u = new URL(url);
+        const comp = (u.searchParams.get('company_id') || '').replace(/^eq\./, '');
+        const key = decodeURIComponent((u.searchParams.get('key') || '').replace(/^eq\./, ''));
+        const mapKey = `${comp}::${key}`;
+        if (method === 'GET') {
+          const found = kvRows.get(mapKey);
+          return new Response(JSON.stringify(found ? [{ value: found }] : []), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (method === 'PATCH') {
+          const parsed = JSON.parse(String(init?.body || '{}'));
+          kvRows.set(mapKey, parsed.value);
+          return new Response(null, { status: 204 });
+        }
+        if (method === 'DELETE') {
+          kvRows.delete(mapKey);
+          return new Response(null, { status: 204 });
+        }
+      }
+
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const secret = 'a'.repeat(64);
+      const wrongSecret = 'b'.repeat(64);
+
+      const started = await handleDeviceClaimAction(
+        { action: 'start_claim', claimSecret: secret, appVersion: '0.2.0' },
+        'https://mock.supabase.co',
+        'svc-key'
+      );
+      expect(started?.status).toBe(200);
+      const claimCode = String(started?.payload.data?.code || '');
+      expect(isValidClaimCode(claimCode)).toBe(true);
+
+      // Polling before approval returns waiting
+      const waiting = await handleDeviceClaimAction(
+        { action: 'poll_claim', code: claimCode, claimSecret: secret },
+        'https://mock.supabase.co',
+        'svc-key'
+      );
+      expect(waiting?.payload.data?.status).toBe('waiting');
+
+      // Polling with wrong secret is rejected (403)
+      const forbidden = await handleDeviceClaimAction(
+        { action: 'poll_claim', code: claimCode, claimSecret: wrongSecret },
+        'https://mock.supabase.co',
+        'svc-key'
+      );
+      expect(forbidden?.status).toBe(403);
+
+      // Admin approves the iPad claim code
+      const approved = await handleApproveDeviceClaim(
+        { deviceId: '11111111-2222-3333-4444-555555555555', claimCode },
+        { p_actor_email: 'admin@kas.sa', p_actor_company: 'all' },
+        'https://mock.supabase.co',
+        'svc-key'
+      );
+      expect(approved.status).toBe(200);
+
+      // Next poll delivers the 12-char pairing code and deletes the one-time KV entry
+      const delivered = await handleDeviceClaimAction(
+        { action: 'poll_claim', code: claimCode, claimSecret: secret },
+        'https://mock.supabase.co',
+        'svc-key'
+      );
+      expect(delivered?.payload.data).toEqual({
+        status: 'approved',
+        pairing_code: 'ABCDEFGHJKMN',
+      });
+
+      // Subsequent poll sees expired/consumed
+      const afterConsume = await handleDeviceClaimAction(
+        { action: 'poll_claim', code: claimCode, claimSecret: secret },
+        'https://mock.supabase.co',
+        'svc-key'
+      );
+      expect(afterConsume?.payload.data?.status).toBe('expired');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('dynamic hospitality companies & add/delete company gateway RPCs', () => {
+  it('registers newly added companies dynamically across ERP tabs, KDS, and visitor tablets', () => {
+    registerDynamicHospCompanies([
+      {
+        company_id: 'SRE',
+        company_name_ar: 'شركة السليم العقارية',
+        company_name_en: 'Al-Sulaim Real Estate',
+        logo_url: 'https://cdn.kas-erp.com/logos/sre.webp',
+      },
+    ]);
+
+    expect(getHospCompanyShortLabel('SRE', 'ar')).toBe('السليم العقارية');
+    expect(getHospCompanyShortLabel('SRE', 'en')).toBe('Al-Sulaim Real');
+    expect(getHospCompanyBranding('sre')).toEqual({
+      nameAr: 'شركة السليم العقارية',
+      nameEn: 'Al-Sulaim Real Estate',
+      shortAr: 'السليم العقارية',
+      logoUrl: 'https://cdn.kas-erp.com/logos/sre.webp',
+    });
+
+    // Also supports bootstrap root `companies` map from `hosp_device_bootstrap`
+    registerDynamicHospCompanies({
+      JED: {
+        name_ar: 'فرع جدة الإقليمي',
+        name_en: 'Jeddah Regional Branch',
+        logo_url: null,
+      },
+    });
+    expect(getHospCompanyShortLabel('JED', 'ar')).toBe('جدة الإقليمي');
+    expect(getHospCompanyBranding('JED').logoUrl).toBe('/hospitality/logos/group-logo.png');
+  });
+
+  it('auto-suggests clean uppercase company codes from English or Arabic names', () => {
+    expect(suggestHospitalityCompanyCode('Sulaim Real Estate', 'شركة السليم العقارية')).toBe('SRE');
+    expect(suggestHospitalityCompanyCode('', 'شركة السليم العقارية')).toBe('SAC');
+    expect(suggestHospitalityCompanyCode('Jeddah Logistics', '')).toBe('JEDLO');
+  });
+
+  it('formats Arabic hosp: validation exceptions cleanly without generic wrapper noise', () => {
+    expect(hospErrorMessage(new Error('hosp: رمز الشركة (SRE) مسجل مسبقا في قسم الضيافة'))).toBe(
+      'رمز الشركة (SRE) مسجل مسبقا في قسم الضيافة'
+    );
+  });
+
+  it('builds create_company and delete_company admin RPC payloads securely', () => {
+    const actor = { p_actor_email: 'admin@kas.sa', p_actor_company: 'HOLDING' };
+    const created = buildAdminRpc(
+      {
+        action: 'create_company',
+        companyId: ' sre ',
+        companyNameAr: ' شركة السليم العقارية ',
+        companyNameEn: 'Al-Sulaim Real Estate',
+        maxDevices: 30,
+        managerEmails: ['host.sre@kas.sa'],
+        cloneFromCompanyId: 'saf',
+        seedDefaultMenu: false,
+        seedDefaultLocations: true,
+      },
+      actor
+    );
+    expect(created).toEqual({
+      rpcName: 'hosp_admin_create_company',
+      rpcArgs: {
+        p_company_id: 'SRE',
+        p_company_name_ar: 'شركة السليم العقارية',
+        p_company_name_en: 'Al-Sulaim Real Estate',
+        p_logo_url: null,
+        p_welcome_title_ar: null,
+        p_welcome_title_en: null,
+        p_max_devices: 30,
+        p_manager_emails: ['host.sre@kas.sa'],
+        p_expense_account_code: null,
+        p_clearing_account_code: null,
+        p_default_cost_center_code: null,
+        p_clone_from_company_id: 'SAF',
+        p_seed_default_menu: false,
+        p_seed_default_locations: true,
+        ...actor,
+      },
+    });
+
+    const invalid = buildAdminRpc({ action: 'create_company', companyId: 'SRE', companyNameAr: '   ' }, actor);
+    expect(invalid.status).toBe(400);
+
+    const deleted = buildAdminRpc({ action: 'delete_company', companyId: 'sre' }, actor);
+    expect(deleted).toEqual({
+      rpcName: 'hosp_admin_delete_company',
+      rpcArgs: {
+        p_company_id: 'SRE',
+        ...actor,
+      },
+    });
   });
 });

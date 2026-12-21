@@ -2523,7 +2523,7 @@ export const FinancePage: React.FC = () => {
                         <td className="p-3">
                           <Badge
                             text={v.type === 'قبض' ? 'سند قبض' : 'سند صرف'}
-                            type={v.type === 'قبض' ? 'success' : 'danger'}
+                            type={v.type === 'قبض' ? 'success' : 'shade'}
                           />
                         </td>
                         <td className="p-3 text-[#707070] font-mono">{v.date}</td>

@@ -556,6 +556,16 @@ function normalizeRemoteRows(tableName: string, rows: any[]): any[] {
       deletedAt: r.deletedAt ?? r.deleted_at ?? r.created_at ?? new Date().toISOString(),
     }));
   }
+  if (tableName === 'system_users') {
+    return unpacked.map((r) => {
+      const displayName = r.name || r.full_name || r.username || '';
+      return {
+        ...r,
+        name: displayName,
+        full_name: r.full_name || displayName,
+      };
+    });
+  }
   return unpacked;
 }
 
@@ -911,6 +921,19 @@ export function prepareSupabasePayload(
     if (!mapped.request_type && (mapped.category || mapped.type)) {
       mapped.request_type = mapped.category || mapped.type;
     }
+  } else if (tableName === 'system_users') {
+    if (!mapped.full_name && (mapped.name || mapped.fullName)) {
+      mapped.full_name = String(mapped.name || mapped.fullName).trim();
+    }
+    if (typeof mapped.email === 'string') {
+      mapped.email = mapped.email.trim().toLowerCase();
+    }
+    if (typeof mapped.username === 'string') {
+      mapped.username = mapped.username.trim();
+    }
+    if (!isPartial && !mapped.full_name) {
+      mapped.full_name = String(mapped.username || mapped.email || 'مستخدم النظام');
+    }
   } else if (tableName === 'zatca_invoices') {
     if (!mapped.hash && (mapped.xml_hash || mapped.invoice_hash || mapped.invoiceHash)) {
       mapped.hash = mapped.xml_hash || mapped.invoice_hash || mapped.invoiceHash;
@@ -964,11 +987,90 @@ export function prepareSupabasePayload(
 
 const SERVICE_ROLE_WRITE_ONLY_TABLES = new Set(['user_biometrics', 'biometric_audit_log']);
 
+function normalizeUniqueLookupKey(val: unknown): string {
+  return typeof val === 'string' ? val.trim().toLowerCase() : '';
+}
+
+function isStaticSystemUserSeedId(id: unknown): boolean {
+  return /^KAS-EMP-\d+$/i.test(String(id ?? '').trim());
+}
+
+function dedupeSystemUserPayloads(
+  rows: Array<Record<string, any>>
+): { deduped: Array<Record<string, any>>; droppedIds: string[] } {
+  const seenIds = new Set<string>();
+  const seenEmails = new Set<string>();
+  const seenUsernames = new Set<string>();
+  const deduped: Array<Record<string, any>> = [];
+  const droppedIds: string[] = [];
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const idKey = String(row.id ?? '').trim();
+    const emailKey = normalizeUniqueLookupKey(row.email);
+    const usernameKey = normalizeUniqueLookupKey(row.username);
+
+    if (
+      (idKey && seenIds.has(idKey)) ||
+      (emailKey && seenEmails.has(emailKey)) ||
+      (usernameKey && seenUsernames.has(usernameKey))
+    ) {
+      if (idKey) droppedIds.push(idKey);
+      continue;
+    }
+
+    if (idKey) seenIds.add(idKey);
+    if (emailKey) seenEmails.add(emailKey);
+    if (usernameKey) seenUsernames.add(usernameKey);
+    deduped.push(row);
+  }
+
+  return { deduped, droppedIds };
+}
+
+function reconcileLocalSystemUserIdRemap(remappedIds: Map<string, string>, droppedIds: string[]): void {
+  if (remappedIds.size === 0 && droppedIds.length === 0) return;
+  for (const oldId of remappedIds.keys()) {
+    clearPendingSyncId('system_users', oldId);
+  }
+  for (const droppedId of droppedIds) {
+    clearPendingSyncId('system_users', droppedId);
+  }
+  const currentLocal = getLocalStore<Record<string, any>>('system_users', []);
+  if (currentLocal.length === 0) return;
+
+  const remappedRows = currentLocal.map((item) => {
+    const curId = String(item?.id ?? '');
+    const nextId = remappedIds.get(curId);
+    return nextId ? { ...item, id: nextId } : item;
+  });
+  const { deduped } = dedupeSystemUserPayloads(remappedRows);
+  saveLocalStore('system_users', deduped);
+}
+
+function isPermanentPostgrestRejection(error: any): boolean {
+  if (!error) return false;
+  const errStatus = Number(error?.status || error?.statusCode || 0);
+  const errCode = String(error?.code || '');
+  return (
+    errStatus === 400 ||
+    errStatus === 403 ||
+    errStatus === 404 ||
+    errStatus === 409 ||
+    errCode === '42501' ||
+    errCode === '22P02' ||
+    errCode === '23503' ||
+    errCode === '23505' ||
+    errCode === '23514'
+  );
+}
+
 /**
  * Resilient Supabase Upsert:
  * Automatically strips any frontend-only top-level property rejected by PostgREST (`PGRST204`)
- * while preserving 100% of fields inside `payload JSONB`, and resolves `(company_id, employee_code)`
- * collisions on `employees`.
+ * while preserving 100% of fields inside `payload JSONB`, pre-resolves `(email)` / `(username)`
+ * unique key identities on `system_users` to prevent HTTP 409 Conflicts, and resolves
+ * `(company_id, employee_code)` collisions on `employees`.
  */
 async function executeResilientUpsert(
   tableName: string,
@@ -980,6 +1082,74 @@ async function executeResilientUpsert(
   }
 
   let payloads = rawRecords.map((r) => prepareSupabasePayload(tableName, r, false));
+
+  if (tableName === 'system_users') {
+    const initialDedupe = dedupeSystemUserPayloads(payloads);
+    payloads = initialDedupe.deduped;
+    const remappedIds = new Map<string, string>();
+    const droppedIds = [...initialDedupe.droppedIds];
+
+    try {
+      const { data: existingUsers, error: lookupError } = await supabase
+        .from('system_users')
+        .select('id, email, username')
+        .limit(500);
+
+      if (!lookupError && Array.isArray(existingUsers) && existingUsers.length > 0) {
+        type RemoteUserIdentity = { id: string; email: string; username: string };
+        const emailToRemoteUser = new Map<string, RemoteUserIdentity>();
+        const usernameToRemoteUser = new Map<string, RemoteUserIdentity>();
+        for (const u of existingUsers) {
+          const rid = String(u?.id ?? '').trim();
+          if (!rid) continue;
+          const rawEmail = typeof u?.email === 'string' ? u.email.trim() : '';
+          const rawUsername = typeof u?.username === 'string' ? u.username.trim() : '';
+          const identity: RemoteUserIdentity = { id: rid, email: rawEmail, username: rawUsername };
+          const em = normalizeUniqueLookupKey(rawEmail);
+          const un = normalizeUniqueLookupKey(rawUsername);
+          if (em) emailToRemoteUser.set(em, identity);
+          if (un) usernameToRemoteUser.set(un, identity);
+        }
+
+        const aligned = payloads.map((p) => {
+          const curId = String(p.id ?? '').trim();
+          const em = normalizeUniqueLookupKey(p.email);
+          const un = normalizeUniqueLookupKey(p.username);
+          const byEmail = em ? emailToRemoteUser.get(em) : undefined;
+          const byUsername = un ? usernameToRemoteUser.get(un) : undefined;
+          const matchedRemote = byEmail || byUsername;
+
+          if (matchedRemote) {
+            const nextRow: Record<string, any> = { ...p };
+            // Prevent secondary unique index collision if username/email belongs to a different remote row
+            if (byEmail && byUsername && byUsername.id !== byEmail.id && byEmail.username) {
+              nextRow.username = byEmail.username;
+            }
+            if (curId && matchedRemote.id !== curId) {
+              remappedIds.set(curId, matchedRemote.id);
+              nextRow.id = matchedRemote.id;
+              if (p.payload && typeof p.payload === 'object' && !Array.isArray(p.payload)) {
+                nextRow.payload = { ...p.payload, id: matchedRemote.id };
+              }
+            }
+            return nextRow;
+          }
+          return p;
+        });
+
+        const postAlignDedupe = dedupeSystemUserPayloads(aligned);
+        payloads = postAlignDedupe.deduped;
+        droppedIds.push(...postAlignDedupe.droppedIds);
+      }
+    } catch {
+      // Fall back to standard upsert path if pre-lookup fails
+    }
+
+    reconcileLocalSystemUserIdRemap(remappedIds, droppedIds);
+    if (payloads.length === 0) {
+      return { error: null };
+    }
+  }
 
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const { error } = await supabase.from(tableName).upsert(payloads as any);
@@ -1074,6 +1244,7 @@ function syncEmployeeMirrorStore<T>(entityKey: string, data: T[]): void {
 }
 
 const PENDING_SYNC_PREFIX = 'ALSULAIM_ERP_PENDING_V1_';
+const PENDING_DELETE_PREFIX = 'ALSULAIM_ERP_PENDING_DEL_V1_';
 const DELETED_IDS_PREFIX = 'ALSULAIM_ERP_DELETED_V1_';
 const CLOUD_BACKFILL_PREFIX = 'ALSULAIM_ERP_BACKFILLED_V6_';
 
@@ -1115,6 +1286,47 @@ function clearPendingSyncId(tableName: string, id: string | number): void {
   const next = getPendingSyncIds(tableName);
   if (next.delete(String(id))) {
     setPendingSyncIds(tableName, next);
+  }
+}
+
+function getPendingDeleteIds(tableName: string): Set<string> {
+  if (typeof window === 'undefined' || !window.localStorage) return new Set();
+  try {
+    const raw = decryptStoragePayload(window.localStorage.getItem(PENDING_DELETE_PREFIX + tableName));
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.map((x) => String(x))) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function setPendingDeleteIds(tableName: string, ids: Set<string>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (ids.size === 0) {
+      window.localStorage.removeItem(PENDING_DELETE_PREFIX + tableName);
+      return;
+    }
+    window.localStorage.setItem(
+      PENDING_DELETE_PREFIX + tableName,
+      encryptStoragePayload(JSON.stringify(Array.from(ids)))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function markPendingDeleteId(tableName: string, id: string | number): void {
+  const next = getPendingDeleteIds(tableName);
+  next.add(String(id));
+  setPendingDeleteIds(tableName, next);
+}
+
+function clearPendingDeleteId(tableName: string, id: string | number): void {
+  const next = getPendingDeleteIds(tableName);
+  if (next.delete(String(id))) {
+    setPendingDeleteIds(tableName, next);
   }
 }
 
@@ -1281,18 +1493,61 @@ export function mergeRemoteWithPendingLocal<T extends { id: string | number }>(
   activeCompany?: string
 ): T[] {
   const tableName = resolveSupabaseTableName(entityKey);
-  const scopedRemoteRows = filterRemoteRowsForActiveCompany(tableName, remoteRows, activeCompany);
+  const rawScopedRemoteRows = filterRemoteRowsForActiveCompany(tableName, remoteRows, activeCompany);
   const isServiceRoleWriteOnly = SERVICE_ROLE_WRITE_ONLY_TABLES.has(tableName);
   if (isServiceRoleWriteOnly) {
     setPendingSyncIds(tableName, new Set());
+    setPendingDeleteIds(tableName, new Set());
   }
   const deletedIds = getDeletedRecordIds(tableName);
+  const pendingDeleteIds = isServiceRoleWriteOnly ? new Set<string>() : getPendingDeleteIds(tableName);
+  const scopedRemoteRows =
+    deletedIds.size === 0 && pendingDeleteIds.size === 0
+      ? rawScopedRemoteRows
+      : rawScopedRemoteRows.filter((row) => {
+          const rid = String(row?.id ?? '');
+          return !deletedIds.has(rid) && !pendingDeleteIds.has(rid);
+        });
   const allLocalRows = getLocalStore<T>(entityKey, []);
   const localRows = allLocalRows.filter((row) => recordMatchesCompanyScope(row, activeCompany, tableName));
   if (localRows.length === 0) return scopedRemoteRows;
 
   const pendingIds = isServiceRoleWriteOnly ? new Set<string>() : getPendingSyncIds(tableName);
   const remoteIds = new Set(scopedRemoteRows.map((row) => String(row.id)));
+  const remoteSystemUserEmails =
+    tableName === 'system_users'
+      ? new Set(
+          scopedRemoteRows
+            .map((row: any) => normalizeUniqueLookupKey(row?.email))
+            .filter(Boolean)
+        )
+      : null;
+  const remoteSystemUsernames =
+    tableName === 'system_users'
+      ? new Set(
+          scopedRemoteRows
+            .map((row: any) => normalizeUniqueLookupKey(row?.username))
+            .filter(Boolean)
+        )
+      : null;
+
+  const isAlreadyRepresentedRemotely = (row: any): boolean => {
+    const idStr = String(row?.id ?? '');
+    if (remoteIds.has(idStr)) return true;
+    if (tableName === 'system_users') {
+      const em = normalizeUniqueLookupKey(row?.email);
+      const un = normalizeUniqueLookupKey(row?.username);
+      if ((em && remoteSystemUserEmails?.has(em)) || (un && remoteSystemUsernames?.has(un))) {
+        if (idStr && pendingIds.has(idStr)) {
+          clearPendingSyncId(tableName, idStr);
+          pendingIds.delete(idStr);
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+
   const hasAuthJwt = hasActiveSupabaseAuthSession();
 
   // One-time automatic backfill of stranded pre-existing local records created before cloud sync
@@ -1307,7 +1562,14 @@ export function mergeRemoteWithPendingLocal<T extends { id: string | number }>(
   ) {
     for (const localRow of localRows) {
       const idStr = String(localRow?.id ?? '');
-      if (!idStr || remoteIds.has(idStr) || deletedIds.has(idStr)) continue;
+      if (
+        !idStr ||
+        isAlreadyRepresentedRemotely(localRow) ||
+        deletedIds.has(idStr) ||
+        (tableName === 'system_users' && isStaticSystemUserSeedId(idStr))
+      ) {
+        continue;
+      }
       markPendingSyncId(tableName, idStr);
       pendingIds.add(idStr);
       newlyDiscoveredStranded.push(localRow);
@@ -1327,7 +1589,11 @@ export function mergeRemoteWithPendingLocal<T extends { id: string | number }>(
     const preservedLocal = localRows.filter((localRow) => {
       const idStr = String(localRow?.id ?? '');
       if (!idStr || deletedIds.has(idStr)) return false;
-      if (!isServiceRoleWriteOnly && !pendingIds.has(idStr)) {
+      if (
+        !isServiceRoleWriteOnly &&
+        !pendingIds.has(idStr) &&
+        !(tableName === 'system_users' && isStaticSystemUserSeedId(idStr))
+      ) {
         markPendingSyncId(tableName, idStr);
         pendingIds.add(idStr);
         newlyDiscoveredStranded.push(localRow);
@@ -1441,7 +1707,7 @@ export function mergeRemoteWithPendingLocal<T extends { id: string | number }>(
 
   const localOnlyPending = localRows.filter((localRow) => {
     const idStr = String(localRow.id);
-    if (remoteIds.has(idStr) || deletedIds.has(idStr)) return false;
+    if (isAlreadyRepresentedRemotely(localRow) || deletedIds.has(idStr)) return false;
     // Keep explicitly pending records OR any non-deleted local records while JWT session is not active yet
     return pendingIds.has(idStr) || !hasAuthJwt;
   });
@@ -1450,6 +1716,7 @@ export function mergeRemoteWithPendingLocal<T extends { id: string | number }>(
 }
 
 const ZERO_DEMO_MIGRATION_KEY = 'ALSULAIM_ZERO_DEMO_MIGRATION_V1';
+let inFlightPendingFlushPromise: Promise<number> | null = null;
 
 const DEMO_TABLES_TO_PURGE = [
   'contracts', 'recruitment-contracts', 'rent_contracts', 'rent-contracts',
@@ -1608,6 +1875,11 @@ export const realErpDataStore = {
       return 0;
     }
 
+    if (inFlightPendingFlushPromise) {
+      return inFlightPendingFlushPromise;
+    }
+
+    inFlightPendingFlushPromise = (async () => {
     let syncedCount = 0;
 
     // 1. Discover & backfill any pre-existing local stores created before Supabase JWT activation
@@ -1647,7 +1919,13 @@ export const realErpDataStore = {
       const deletedIds = getDeletedRecordIds(tableName);
       const localRows = getLocalStore<any>(ek, []);
       const validRows = localRows.filter(
-        (r) => r && r.id !== undefined && r.id !== null && String(r.id).trim() !== '' && !deletedIds.has(String(r.id))
+        (r) =>
+          r &&
+          r.id !== undefined &&
+          r.id !== null &&
+          String(r.id).trim() !== '' &&
+          !deletedIds.has(String(r.id)) &&
+          !(tableName === 'system_users' && isStaticSystemUserSeedId(r.id))
       );
       if (validRows.length === 0) {
         try {
@@ -1715,6 +1993,16 @@ export const realErpDataStore = {
       const pendingIds = getPendingSyncIds(tableName);
       if (pendingIds.size === 0) continue;
 
+      if (tableName === 'system_users') {
+        for (const pid of Array.from(pendingIds)) {
+          if (isStaticSystemUserSeedId(pid)) {
+            clearPendingSyncId(tableName, pid);
+            pendingIds.delete(pid);
+          }
+        }
+        if (pendingIds.size === 0) continue;
+      }
+
       const candidateKeys =
         tableName === 'employees'
           ? ['hr_employees', 'employees']
@@ -1746,9 +2034,64 @@ export const realErpDataStore = {
           }
           invalidateRemoteTableCache(tableName);
           syncedCount += toPush.length;
+        } else if (isPermanentPostgrestRejection(error)) {
+          if (toPush.length > 1) {
+            for (const singleRow of toPush) {
+              const { error: singleErr } = await executeResilientUpsert(tableName, [singleRow]);
+              if (!singleErr) {
+                clearPendingSyncId(tableName, singleRow.id);
+                syncedCount += 1;
+              } else if (isPermanentPostgrestRejection(singleErr)) {
+                clearPendingSyncId(tableName, singleRow.id);
+              }
+            }
+            invalidateRemoteTableCache(tableName);
+          } else {
+            // Clear permanently rejected non-transient record ID from pending retry queue
+            // while preserving the record in local storage to avoid infinite 409/400 boot loops
+            for (const r of toPush) {
+              clearPendingSyncId(tableName, r.id);
+            }
+          }
         }
       } catch {
         // retain pending IDs for next retry
+      }
+    }
+
+    // 3. Flush explicitly queued pending delete IDs
+    const pendingDeleteKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(PENDING_DELETE_PREFIX)) {
+        pendingDeleteKeys.push(k.slice(PENDING_DELETE_PREFIX.length));
+      }
+    }
+
+    for (const tableName of pendingDeleteKeys) {
+      if (SERVICE_ROLE_WRITE_ONLY_TABLES.has(tableName)) {
+        setPendingDeleteIds(tableName, new Set());
+        continue;
+      }
+      if (!canSyncEntityWithCloud(tableName, tableName, 'write')) {
+        continue;
+      }
+      const delIds = Array.from(getPendingDeleteIds(tableName)).filter(Boolean);
+      if (delIds.length === 0) {
+        setPendingDeleteIds(tableName, new Set());
+        continue;
+      }
+      try {
+        const { error } = await supabase.from(tableName).delete().in('id', delIds);
+        if (!error || isPermanentPostgrestRejection(error)) {
+          setPendingDeleteIds(tableName, new Set());
+          invalidateRemoteTableCache(tableName);
+          if (!error) {
+            syncedCount += delIds.length;
+          }
+        }
+      } catch {
+        // retain pending delete IDs for next retry
       }
     }
 
@@ -1757,6 +2100,11 @@ export const realErpDataStore = {
       window.dispatchEvent(new Event('erp-data-updated'));
     }
     return syncedCount;
+    })().finally(() => {
+      inFlightPendingFlushPromise = null;
+    });
+
+    return inFlightPendingFlushPromise;
   },
 
   /**
@@ -1830,7 +2178,10 @@ export const realErpDataStore = {
           let pending = inFlightRemoteReads.get(cacheKey);
           if (!pending) {
             pending = (async () => {
-              let query = supabase.from(supabaseTable).select('*').order('created_at', { ascending: false });
+              let query = supabase
+                .from(supabaseTable)
+                .select('*')
+                .order('created_at', { ascending: false, nullsFirst: false });
               if (
                 activeCompany &&
                 activeCompany !== 'all' &&
@@ -1943,17 +2294,60 @@ export const realErpDataStore = {
 
     const supabaseTable = resolveSupabaseTableName(entityKey);
     clearDeletedRecordId(supabaseTable, scopedRecord.id);
+    clearPendingDeleteId(supabaseTable, scopedRecord.id);
 
     // 1. Local Storage Persistence
     invalidateRemoteTableCache(entityKey);
     const current = getLocalStore<T>(entityKey, initialSeed);
-    const updated = [scopedRecord, ...current.filter((item) => item.id !== scopedRecord.id)];
+    let effectiveRecord: T = scopedRecord;
+    let updated: T[];
+
+    if (supabaseTable === 'system_users') {
+      const incomingEmail = normalizeUniqueLookupKey((scopedRecord as any)?.email);
+      const incomingUsername = normalizeUniqueLookupKey((scopedRecord as any)?.username);
+      const existingMatch = current.find((item: any) => {
+        if (String(item?.id) === String(scopedRecord.id)) return true;
+        const em = normalizeUniqueLookupKey(item?.email);
+        const un = normalizeUniqueLookupKey(item?.username);
+        return (
+          Boolean(incomingEmail && em && em === incomingEmail) ||
+          Boolean(incomingUsername && un && un === incomingUsername)
+        );
+      });
+
+      if (existingMatch && String(existingMatch.id) !== String(scopedRecord.id)) {
+        clearPendingSyncId(supabaseTable, scopedRecord.id);
+        effectiveRecord = {
+          ...existingMatch,
+          ...scopedRecord,
+          id: existingMatch.id,
+        } as T;
+      }
+
+      const rawUpdated = [
+        effectiveRecord,
+        ...current.filter((item: any) => {
+          if (String(item?.id) === String(effectiveRecord.id)) return false;
+          const em = normalizeUniqueLookupKey(item?.email);
+          const un = normalizeUniqueLookupKey(item?.username);
+          if (incomingEmail && em && em === incomingEmail) return false;
+          if (incomingUsername && un && un === incomingUsername) return false;
+          return true;
+        }),
+      ];
+      updated = dedupeSystemUserPayloads(
+        rawUpdated as unknown as Array<Record<string, any>>
+      ).deduped as unknown as T[];
+    } else {
+      updated = [effectiveRecord, ...current.filter((item) => item.id !== effectiveRecord.id)];
+    }
+
     saveLocalStore(entityKey, updated);
     syncEmployeeMirrorStore(entityKey, updated);
 
     // 1. Trigger Automated Double-Entry Accounting Entry where relevant BEFORE cloud upsert
     // so locked-period errors roll back cleanly without leaving orphaned cloud/derived records.
-    const accountingRes = this.triggerAccountingIntegration(entityKey, scopedRecord);
+    const accountingRes = this.triggerAccountingIntegration(entityKey, effectiveRecord);
     if (!accountingRes.ok && accountingRes.error) {
       saveLocalStore(entityKey, current);
       syncEmployeeMirrorStore(entityKey, current);
@@ -1969,22 +2363,29 @@ export const realErpDataStore = {
       ) {
         try {
           const { error } = await executeResilientUpsert(supabaseTable, [
-            scopedRecord as unknown as Record<string, any>,
+            effectiveRecord as unknown as Record<string, any>,
           ]);
           if (error) {
             if (isMissingTableError(error)) {
               markRemoteTableMissing(supabaseTable);
             }
-            markPendingSyncId(supabaseTable, scopedRecord.id);
+            if (supabaseTable === 'system_users' && isPermanentPostgrestRejection(error)) {
+              clearPendingSyncId(supabaseTable, effectiveRecord.id);
+            } else {
+              markPendingSyncId(supabaseTable, effectiveRecord.id);
+            }
           } else {
-            clearPendingSyncId(supabaseTable, scopedRecord.id);
+            clearPendingSyncId(supabaseTable, effectiveRecord.id);
+            if (supabaseTable === 'system_users') {
+              updated = getLocalStore<T>(entityKey, updated);
+            }
           }
         } catch (e) {
-          markPendingSyncId(supabaseTable, scopedRecord.id);
+          markPendingSyncId(supabaseTable, effectiveRecord.id);
           console.warn(`Could not sync new record for ${entityKey} to Supabase`, e);
         }
       } else {
-        markPendingSyncId(supabaseTable, scopedRecord.id);
+        markPendingSyncId(supabaseTable, effectiveRecord.id);
       }
     }
 
@@ -2042,6 +2443,8 @@ export const realErpDataStore = {
 
     const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
     const supabaseTable = resolveSupabaseTableName(entityKey);
+    clearDeletedRecordId(supabaseTable, id);
+    clearPendingDeleteId(supabaseTable, id);
     if (!isDummySupabase && !isTestOrDemo && !SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable)) {
       if (
         canSyncEntityWithCloud(entityKey, supabaseTable, 'write') &&
@@ -2095,17 +2498,28 @@ export const realErpDataStore = {
     if (
       !isDummySupabase &&
       !isTestOrDemo &&
-      !SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable) &&
-      canSyncEntityWithCloud(entityKey, supabaseTable, 'write') &&
-      !isRemoteTableTemporarilyUnavailable(supabaseTable)
+      !SERVICE_ROLE_WRITE_ONLY_TABLES.has(supabaseTable)
     ) {
-      try {
-        const { error } = await supabase.from(supabaseTable).delete().eq('id', id);
-        if (error && isMissingTableError(error)) {
-          markRemoteTableMissing(supabaseTable);
+      markPendingDeleteId(supabaseTable, id);
+      if (
+        canSyncEntityWithCloud(entityKey, supabaseTable, 'write') &&
+        !isRemoteTableTemporarilyUnavailable(supabaseTable)
+      ) {
+        try {
+          const { error } = await supabase.from(supabaseTable).delete().eq('id', id);
+          if (!error) {
+            clearPendingDeleteId(supabaseTable, id);
+          } else {
+            if (isMissingTableError(error)) {
+              markRemoteTableMissing(supabaseTable);
+            }
+            if (isPermanentPostgrestRejection(error)) {
+              clearPendingDeleteId(supabaseTable, id);
+            }
+          }
+        } catch (e) {
+          console.warn(`Could not sync delete for ${entityKey} to Supabase`, e);
         }
-      } catch (e) {
-        console.warn(`Could not sync delete for ${entityKey} to Supabase`, e);
       }
     }
 
@@ -2142,6 +2556,10 @@ export const realErpDataStore = {
     });
 
     invalidateRemoteTableCache(entityKey);
+    for (const rec of scopedData) {
+      clearDeletedRecordId(supabaseTable, rec.id);
+      clearPendingDeleteId(supabaseTable, rec.id);
+    }
     saveLocalStore(entityKey, scopedData);
     syncEmployeeMirrorStore(entityKey, scopedData);
 
@@ -2232,6 +2650,7 @@ export const realErpDataStore = {
         result.inserted += 1;
       }
       clearDeletedRecordId(supabaseTable, scoped.id);
+      clearPendingDeleteId(supabaseTable, scoped.id);
     }
 
     invalidateRemoteTableCache(entityKey);

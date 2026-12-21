@@ -2030,7 +2030,7 @@ export const HrSmartAlertsAndComplianceHub: React.FC<HrSmartAlertsAndComplianceH
                               })
                             }
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#ffffff] border border-[#141414] text-[#141414] text-[10.5px] font-bold hover:bg-[#141414] hover:text-[#ffffff] transition-colors disabled:opacity-40"
-                            title="إرسال بريد رسمي موقع من أ. ريم بن حسين (HR@kas.sa)"
+                            title="إرسال بريد رسمي موقع من إدارة الموارد البشرية (HR@kas.sa)"
                           >
                             <Mail className="w-3 h-3" />
                             <span>HR@kas.sa</span>
@@ -2452,7 +2452,7 @@ export const HrSmartAlertsAndComplianceHub: React.FC<HrSmartAlertsAndComplianceH
                               })
                             }
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#ffffff] border border-[#141414] text-[#141414] text-[10px] font-bold hover:bg-[#141414] hover:text-[#ffffff] transition-colors disabled:opacity-40"
-                            title="إرسال بريد رسمي موقع من أ. ريم بن حسين (HR@kas.sa)"
+                            title="إرسال بريد رسمي موقع من إدارة الموارد البشرية (HR@kas.sa)"
                           >
                             <Mail className="w-3 h-3" />
                             <span>HR@kas.sa</span>

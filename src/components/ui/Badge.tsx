@@ -1,29 +1,58 @@
 import React from 'react';
 
+export type BadgeVariant =
+  | 'success'
+  | 'warning'
+  | 'danger'
+  | 'info'
+  | 'purple'
+  | 'primary'
+  | 'mint'
+  | 'shade'
+  | 'gold'
+  | 'champagne';
+
 interface BadgeProps {
   text: string;
-  type?: 'success' | 'warning' | 'danger' | 'info' | 'purple' | 'primary' | 'mint' | 'shade' | 'gold' | 'champagne';
+  type?: BadgeVariant;
   icon?: string;
+  title?: string;
+  showDot?: boolean;
   className?: string;
 }
 
-export const Badge: React.FC<BadgeProps> = ({ text, type = 'shade', icon, className = '' }) => {
-  const isFilled = type === 'danger' || type === 'primary';
-  const isOutlineDark = type === 'warning';
-
-  const baseStyle = isFilled
-    ? 'bg-[#141414] text-[#ffffff] border border-[#141414]'
-    : isOutlineDark
-    ? 'bg-[#ffffff] text-[#141414] border border-[#141414]'
-    : 'bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0]';
+export const Badge: React.FC<BadgeProps> = ({
+  text,
+  type = 'shade',
+  icon,
+  title,
+  showDot,
+  className = '',
+}) => {
+  const shouldRenderDot =
+    showDot ??
+    (!icon &&
+      (type === 'success' ||
+        type === 'warning' ||
+        type === 'danger' ||
+        type === 'mint' ||
+        type === 'info' ||
+        type === 'purple' ||
+        type === 'gold' ||
+        type === 'champagne'));
 
   return (
     <span
       data-badge-type={type}
-      className={`badge-${type} inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${baseStyle} ${className}`}
+      title={title || text}
+      className={`erp-badge badge-${type} inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold leading-none whitespace-nowrap max-w-[240px] align-middle ${className}`}
     >
-      {icon && <i className={icon} style={{ fontSize: '10px' }} />}
-      <span>{text}</span>
+      {icon ? (
+        <i className={icon} style={{ fontSize: '10px' }} aria-hidden="true" />
+      ) : shouldRenderDot ? (
+        <span className="erp-badge-dot" aria-hidden="true" />
+      ) : null}
+      <span className="truncate">{text}</span>
     </span>
   );
 };

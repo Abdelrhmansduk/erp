@@ -27,7 +27,9 @@ import {
 
 export interface UserAdmin {
   id: string;
+  company_id?: string;
   name: string;
+  full_name?: string;
   username: string;
   user_type: string;
   role: string;
@@ -41,9 +43,11 @@ export interface UserAdmin {
   biometric_type?: 'Touch ID (بصمة إصبع)' | 'Face ID (بصمة وجه)' | 'بصمة مزدوجة';
 }
 
-const MOCK_USERS: UserAdmin[] = KAS_ALLOWED_EMPLOYEES.map((emp, idx) => ({
+const MOCK_USERS: UserAdmin[] = KAS_ALLOWED_EMPLOYEES.map((emp) => ({
   id: emp.id,
+  company_id: emp.company_id,
   name: emp.nameAr,
+  full_name: emp.nameAr,
   username: emp.username,
   user_type: CORPORATE_DEPARTMENTS[emp.department_id]?.nameAr || emp.titleAr,
   role: emp.titleAr,
@@ -317,15 +321,32 @@ export const UsersPage: React.FC = () => {
     e.preventDefault();
     if (!newUser.name || !newUser.username) return;
 
+    const normalizedUsername = newUser.username.trim();
+    const normalizedEmail = (newUser.email.trim() || `${normalizedUsername}@kas.sa`).toLowerCase();
+    const existingDuplicate = users.find(
+      (u) =>
+        (u.email || '').trim().toLowerCase() === normalizedEmail ||
+        (u.username || '').trim().toLowerCase() === normalizedUsername.toLowerCase()
+    );
+    if (existingDuplicate) {
+      addNotification({
+        title: 'الحساب مسجل مسبقاً',
+        message: `يوجد حساب مسجل مسبقاً بنفس اسم المستخدم أو البريد الإلكتروني (${existingDuplicate.email}).`,
+        type: 'warning',
+      });
+      return;
+    }
+
     const createdRecord: UserAdmin = {
-      id: String(Date.now()),
-      name: newUser.name,
-      username: newUser.username,
+      id: `USR-${Date.now()}`,
+      name: newUser.name.trim(),
+      full_name: newUser.name.trim(),
+      username: normalizedUsername,
       role: newUser.role,
       user_type: newUser.user_type,
       branch: newUser.branch,
       phone: newUser.phone || '',
-      email: newUser.email || `${newUser.username}@alsulaim.sa`,
+      email: normalizedEmail,
       status: 'نشط',
       two_factor_enabled: newUser.two_factor_enabled,
       two_factor_method: newUser.two_factor_enabled ? 'Google Authenticator' : undefined,
@@ -380,9 +401,9 @@ export const UsersPage: React.FC = () => {
   };
 
   const filteredUsers = users.filter(u =>
-    u.name.includes(searchQuery) ||
-    u.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    u.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    (u.name || u.full_name || '').includes(searchQuery) ||
+    (u.username || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+    (u.email || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
     u.branch.includes(searchQuery) ||
     u.role.toLowerCase().includes(searchQuery.toLowerCase())
   );

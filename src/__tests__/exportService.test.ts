@@ -209,13 +209,16 @@ describe('exportService — WPS SIF compliance', () => {
     deductions: 100,
   };
 
-  it('normalizes IBAN to 24 chars and ID to 10 digits', () => {
+  it('normalizes IBAN to 24 chars and ID to 10 digits (including resident prefixes 2-9)', () => {
     expect(normalizeSaudiIban('sa03 8000 0000 6080 1016 7519')).toBe('SA0380000000608010167519');
     expect(/^SA\d{22}$/.test(normalizeSaudiIban('bad'))).toBe(true);
     expect(/^SA\d{22}$/.test(normalizeSaudiIban(undefined, '1092837410'))).toBe(true);
     expect(normalizeSaudiNationalId('2123456789')).toBe('2123456789');
-    expect(/^[12]\d{9}$/.test(normalizeSaudiNationalId('123'))).toBe(true);
-    expect(/^[12]\d{9}$/.test(normalizeSaudiNationalId(undefined, 3))).toBe(true);
+    expect(normalizeSaudiNationalId('3123456789')).toBe('3123456789');
+    expect(normalizeSaudiNationalId('4123456789')).toBe('4123456789');
+    expect(normalizeSaudiNationalId('٣١٢٣٤٥٦٧٨٩')).toBe('3123456789');
+    expect(/^[1-9]\d{9}$/.test(normalizeSaudiNationalId('123'))).toBe(true);
+    expect(/^[1-9]\d{9}$/.test(normalizeSaudiNationalId(undefined, 3))).toBe(true);
   });
 
   it('builds BOM + SCR + EDR records with exact net salary formula', () => {
