@@ -621,8 +621,7 @@ export async function speakDynamicSpeech(
     window.localStorage.getItem('DISABLE_SERVER_TTS') === 'true';
 
   const cloudTtsCoolingDown = Date.now() < cloudDynamicTtsUnavailableUntil;
-  const shouldCheckServerTts =
-    !serverTtsDisabled && (!cloudTtsCoolingDown || rawNormalized.length <= 180);
+  const shouldCheckServerTts = !serverTtsDisabled && !cloudTtsCoolingDown;
 
   if (shouldCheckServerTts) {
     try {
@@ -645,6 +644,7 @@ export async function speakDynamicSpeech(
             text: clean,
             rawText: rawNormalized.slice(0, 600),
             persona,
+            preferSilentFallback: true,
           }),
           signal: controller.signal,
         });
@@ -654,9 +654,10 @@ export async function speakDynamicSpeech(
           return;
         }
 
-        if (res.status === 503) {
+        const respContentType = res.headers.get('content-type') || '';
+        if (res.status === 503 || (res.ok && !respContentType.includes('audio'))) {
           cloudDynamicTtsUnavailableUntil = Date.now() + 60_000;
-        } else if (res.ok && res.headers.get('content-type')?.includes('audio')) {
+        } else if (res.ok && respContentType.includes('audio')) {
           blob = await res.blob();
           if (sessionId !== activePlaybackId) {
             return;

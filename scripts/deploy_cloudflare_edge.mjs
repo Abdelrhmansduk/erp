@@ -318,6 +318,14 @@ async function deployMainEdgeWorker(assetsJwt) {
     workerSource = workerSource.replace('/*__KAS_GSM_ANDROID_GATEWAY__*/', `${gsmGatewaySrc}\n`);
     console.log('  [OK] Rooted Android GSM AI Gateway inlined (/api/gsm-gateway/*)');
   }
+
+  // Inline the Free Saudi Neural Edge TTS Engine (ar-SA-HamedNeural / ar-SA-ZariyahNeural)
+  const saudiTtsWorkerPath = path.join(ROOT, 'scripts', 'lib', 'saudiEdgeNeuralTtsWorker.mjs');
+  if (workerSource.includes('/*__KAS_SAUDI_NEURAL_TTS_ENGINE__*/') && fs.existsSync(saudiTtsWorkerPath)) {
+    const saudiTtsSrc = fs.readFileSync(saudiTtsWorkerPath, 'utf8').replace(/^export\s+/gm, '');
+    workerSource = workerSource.replace('/*__KAS_SAUDI_NEURAL_TTS_ENGINE__*/', `${saudiTtsSrc}\n`);
+    console.log('  [OK] Saudi Neural Edge TTS Engine inlined (/api/tts)');
+  }
   const metadata = {
     main_module: 'edge-worker.mjs',
     compatibility_date: '2026-11-01',

@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v59-gsm-faris-bridge-v16-20261221';
+const CACHE_NAME = 'khalid-erp-pwa-v60-saudi-neural-edge-tts-20261222';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

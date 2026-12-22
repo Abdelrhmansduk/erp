@@ -15,6 +15,7 @@
 /*__KAS_VOICE_AGENT_GATEWAY__*/
 /*__KAS_WEBRTC_SOFTPHONE_GATEWAY__*/
 /*__KAS_GSM_ANDROID_GATEWAY__*/
+/*__KAS_SAUDI_NEURAL_TTS_ENGINE__*/
 
 const SECURITY_HEADERS = {
   'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload',
@@ -1162,12 +1163,18 @@ async function handleVoiceTts(request, env, ctx, url) {
     }
   }
 
-  // Tier 3: Optional ElevenLabs cloned Salim/Noura cloud TTS (only if ELEVENLABS_API_KEY is configured)
+  // Tier 3: Optional ElevenLabs cloned Salim/Noura cloud TTS, OR built-in Saudi Neural Edge TTS (ar-SA-HamedNeural / ZariyahNeural)
   const elKey = env.ELEVENLABS_API_KEY;
   const voiceId = String(
     persona === 'faris' ? env.ELEVENLABS_VOICE_FARIS || '' : env.ELEVENLABS_VOICE_NOURA || ''
   ).trim();
-  if (!elKey || !/^[A-Za-z0-9_-]{8,64}$/.test(voiceId)) {
+  const hasElevenLabs = Boolean(elKey && /^[A-Za-z0-9_-]{8,64}$/.test(voiceId));
+  const hasSaudiEdgeNeural = typeof synthesizeSaudiNeuralOnEdge === 'function';
+
+  if (!hasElevenLabs && !hasSaudiEdgeNeural) {
+    if (body?.preferSilentFallback === true) {
+      return jsonResponse({ ok: false, fallback: 'web_speech', error: 'tts_not_configured' }, 200, cors);
+    }
     return jsonResponse({ ok: false, error: 'tts_not_configured' }, 503, cors);
   }
 
@@ -1177,39 +1184,63 @@ async function handleVoiceTts(request, env, ctx, url) {
     return jsonResponse({ ok: false, error: 'daily_budget_exceeded' }, 429, cors);
   }
 
-  try {
-    const elRes = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
-      {
-        method: 'POST',
-        headers: {
-          'xi-api-key': elKey,
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg',
-        },
-        body: JSON.stringify({
-          text,
-          model_id: 'eleven_multilingual_v2',
-          voice_settings: { stability: 0.55, similarity_boost: 0.8 },
-        }),
-      }
-    );
-    if (!elRes.ok) {
-      return jsonResponse({ ok: false, error: `tts_upstream_${elRes.status}` }, 502, cors);
-    }
-    const audio = await elRes.arrayBuffer();
-    if (audio.byteLength < 500) {
-      return jsonResponse({ ok: false, error: 'tts_empty_audio' }, 502, cors);
-    }
-    if (env.EDGE_KV) {
-      ctx.waitUntil(
-        env.EDGE_KV.put(cacheKey, audio, { expirationTtl: 60 * 60 * 24 * 30 }).catch(() => {})
+  if (hasElevenLabs) {
+    try {
+      const elRes = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': elKey,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text,
+            model_id: 'eleven_multilingual_v2',
+            voice_settings: { stability: 0.55, similarity_boost: 0.8 },
+          }),
+        }
       );
+      if (!elRes.ok) {
+        return jsonResponse({ ok: false, error: `tts_upstream_${elRes.status}` }, 502, cors);
+      }
+      const audio = await elRes.arrayBuffer();
+      if (audio.byteLength < 500) {
+        return jsonResponse({ ok: false, error: 'tts_empty_audio' }, 502, cors);
+      }
+      if (env.EDGE_KV) {
+        ctx.waitUntil(
+          env.EDGE_KV.put(cacheKey, audio, { expirationTtl: 60 * 60 * 24 * 30 }).catch(() => {})
+        );
+      }
+      return new Response(audio, { status: 200, headers: audioHeaders('elevenlabs') });
+    } catch {
+      return jsonResponse({ ok: false, error: 'tts_upstream_error' }, 502, cors);
     }
-    return new Response(audio, { status: 200, headers: audioHeaders('elevenlabs') });
-  } catch {
-    return jsonResponse({ ok: false, error: 'tts_upstream_error' }, 502, cors);
   }
+
+  // Tier 3b: Free Built-in Saudi Neural TTS on Cloudflare Edge (`ar-SA-HamedNeural` / `ar-SA-ZariyahNeural`)
+  if (hasSaudiEdgeNeural) {
+    try {
+      const neuralAudio = await synthesizeSaudiNeuralOnEdge(text, persona, env);
+      if (neuralAudio && neuralAudio.byteLength >= 500) {
+        if (env.EDGE_KV) {
+          ctx.waitUntil(
+            env.EDGE_KV.put(cacheKey, neuralAudio, { expirationTtl: 60 * 60 * 24 * 30 }).catch(() => {})
+          );
+        }
+        return new Response(neuralAudio, { status: 200, headers: audioHeaders('saudi-neural-edge') });
+      }
+    } catch {
+      // fall through cleanly
+    }
+  }
+
+  if (body?.preferSilentFallback === true) {
+    return jsonResponse({ ok: false, fallback: 'web_speech', error: 'tts_not_configured' }, 200, cors);
+  }
+  return jsonResponse({ ok: false, error: 'tts_not_configured' }, 503, cors);
 }
 
 async function verifySupabaseUser(request, env) {
