@@ -265,6 +265,10 @@ function notifyVisibilityUpdated(): void {
   }
 }
 
+let inFlightRemoteRulesPromise: Promise<void> | null = null;
+let lastCompletedRemoteRulesAtMs = 0;
+const REMOTE_RULES_DEDUP_WINDOW_MS = 3_000;
+
 /**
  * Default department visibility isolation rules:
  * Finance Center (`dept-2-finance`) and Unified Gov Integration Hub (`gov-integrations` — 11 agencies)
@@ -769,124 +773,153 @@ export const useModuleVisibilityStore = create<ModuleVisibilityState>()(
           set({ remoteLoaded: true });
           return;
         }
-        if (!hasActiveSupabaseAuthSession()) {
-          await recoverSupabaseSessionFromEdgeOrGoogle().catch(() => null);
-        }
-        if (!hasActiveSupabaseAuthSession()) {
+        if (
+          typeof window !== 'undefined' &&
+          (window as unknown as { __KAS_PAGE_UNLOADING__?: boolean }).__KAS_PAGE_UNLOADING__
+        ) {
           return;
         }
-        try {
-          let { data, error } = await supabase
-            .from(REMOTE_TABLE)
-            .select('scope, hidden_ids, updated_by, updated_at');
-          if (error && isJwtOrAuthError(error.message)) {
-            const rec = await recoverSupabaseSessionFromEdgeOrGoogle().catch(() => null);
-            if (rec?.ok) {
-              ({ data, error } = await supabase
-                .from(REMOTE_TABLE)
-                .select('scope, hidden_ids, updated_by, updated_at'));
-            }
-          }
-          if (error || !Array.isArray(data)) {
-            set({ remoteLoaded: true });
-            return;
-          }
-          const nextOrg: Partial<Record<VisibilityScope, ScopeRule>> = { ...get().orgRules };
-          const nextDept: Partial<Record<VisibilityDepartmentId, CustomAccessRule>> = {
-            ...DEFAULT_DEPARTMENT_RULES,
-            ...get().departmentRules,
-          };
-          const nextEmp: Record<string, CustomAccessRule> = { ...get().employeeRules };
-          const nextProfiles: Record<string, EmployeeProfileOverride> = {
-            ...get().employeeProfileOverrides,
-          };
-          const clearedKeys = get().clearedEmployeeKeys || {};
+        if (inFlightRemoteRulesPromise) {
+          return inFlightRemoteRulesPromise;
+        }
+        if (
+          get().remoteLoaded &&
+          Date.now() - lastCompletedRemoteRulesAtMs < REMOTE_RULES_DEDUP_WINDOW_MS
+        ) {
+          return;
+        }
 
-          for (const row of data as Array<{
-            scope: string;
-            hidden_ids: string[] | null;
-            updated_by: string | null;
-            updated_at: string | null;
-          }>) {
-            const rawScope = String(row.scope || '').trim();
-            if (rawScope.toUpperCase().startsWith('PROFILE:')) {
-              const profKey = rawScope.slice(8).trim().toLowerCase();
-              if (profKey) {
-                const existingProf = nextProfiles[profKey];
-                if (isRemoteTimestampNewer(existingProf?.updatedAt, row.updated_at)) {
-                  const decodedProf = decodeProfileOverrideFromRemote(
-                    row.hidden_ids,
-                    row.updated_at,
-                    row.updated_by
-                  );
-                  if (decodedProf) {
-                    nextProfiles[profKey] = decodedProf;
+        inFlightRemoteRulesPromise = (async () => {
+          try {
+            if (!hasActiveSupabaseAuthSession()) {
+              await recoverSupabaseSessionFromEdgeOrGoogle().catch(() => null);
+            }
+            if (!hasActiveSupabaseAuthSession()) {
+              return;
+            }
+            if (
+              typeof window !== 'undefined' &&
+              (window as unknown as { __KAS_PAGE_UNLOADING__?: boolean }).__KAS_PAGE_UNLOADING__
+            ) {
+              return;
+            }
+            let { data, error } = await supabase
+              .from(REMOTE_TABLE)
+              .select('scope, hidden_ids, updated_by, updated_at');
+            if (error && isJwtOrAuthError(error.message)) {
+              const rec = await recoverSupabaseSessionFromEdgeOrGoogle().catch(() => null);
+              if (rec?.ok) {
+                ({ data, error } = await supabase
+                  .from(REMOTE_TABLE)
+                  .select('scope, hidden_ids, updated_by, updated_at'));
+              }
+            }
+            if (error || !Array.isArray(data)) {
+              set({ remoteLoaded: true });
+              return;
+            }
+            const nextOrg: Partial<Record<VisibilityScope, ScopeRule>> = { ...get().orgRules };
+            const nextDept: Partial<Record<VisibilityDepartmentId, CustomAccessRule>> = {
+              ...DEFAULT_DEPARTMENT_RULES,
+              ...get().departmentRules,
+            };
+            const nextEmp: Record<string, CustomAccessRule> = { ...get().employeeRules };
+            const nextProfiles: Record<string, EmployeeProfileOverride> = {
+              ...get().employeeProfileOverrides,
+            };
+            const clearedKeys = get().clearedEmployeeKeys || {};
+
+            for (const row of data as Array<{
+              scope: string;
+              hidden_ids: string[] | null;
+              updated_by: string | null;
+              updated_at: string | null;
+            }>) {
+              const rawScope = String(row.scope || '').trim();
+              if (rawScope.toUpperCase().startsWith('PROFILE:')) {
+                const profKey = rawScope.slice(8).trim().toLowerCase();
+                if (profKey) {
+                  const existingProf = nextProfiles[profKey];
+                  if (isRemoteTimestampNewer(existingProf?.updatedAt, row.updated_at)) {
+                    const decodedProf = decodeProfileOverrideFromRemote(
+                      row.hidden_ids,
+                      row.updated_at,
+                      row.updated_by
+                    );
+                    if (decodedProf) {
+                      nextProfiles[profKey] = decodedProf;
+                    }
                   }
                 }
+                continue;
               }
-              continue;
-            }
-            if (rawScope.toUpperCase().startsWith('DEPT:')) {
-              const deptKey = rawScope.slice(5).toLowerCase() as VisibilityDepartmentId;
-              if (VISIBILITY_DEPARTMENTS.some((d) => d.id === deptKey)) {
-                const existingDept = nextDept[deptKey];
-                if (isRemoteTimestampNewer(existingDept?.updatedAt, row.updated_at)) {
-                  nextDept[deptKey] = decodeCustomRuleFromRemote(
+              if (rawScope.toUpperCase().startsWith('DEPT:')) {
+                const deptKey = rawScope.slice(5).toLowerCase() as VisibilityDepartmentId;
+                if (VISIBILITY_DEPARTMENTS.some((d) => d.id === deptKey)) {
+                  const existingDept = nextDept[deptKey];
+                  if (isRemoteTimestampNewer(existingDept?.updatedAt, row.updated_at)) {
+                    nextDept[deptKey] = decodeCustomRuleFromRemote(
+                      row.hidden_ids,
+                      row.updated_at,
+                      row.updated_by
+                    );
+                  }
+                }
+                continue;
+              }
+              if (rawScope.toUpperCase().startsWith('EMP:')) {
+                const empKey = rawScope.slice(4).trim().toLowerCase();
+                if (empKey) {
+                  const clearedAt = clearedKeys[empKey];
+                  if (clearedAt && !isRemoteTimestampNewer(clearedAt, row.updated_at)) {
+                    continue;
+                  }
+                  const existingEmp = nextEmp[empKey];
+                  if (!isRemoteTimestampNewer(existingEmp?.updatedAt, row.updated_at)) {
+                    continue;
+                  }
+                  const decoded = decodeCustomRuleFromRemote(
                     row.hidden_ids,
                     row.updated_at,
                     row.updated_by
                   );
+                  if (decoded.hiddenIds.length === 0 && decoded.grantedIds.length === 0) {
+                    delete nextEmp[empKey];
+                  } else {
+                    nextEmp[empKey] = decoded;
+                  }
                 }
+                continue;
               }
-              continue;
-            }
-            if (rawScope.toUpperCase().startsWith('EMP:')) {
-              const empKey = rawScope.slice(4).trim().toLowerCase();
-              if (empKey) {
-                const clearedAt = clearedKeys[empKey];
-                if (clearedAt && !isRemoteTimestampNewer(clearedAt, row.updated_at)) {
-                  continue;
-                }
-                const existingEmp = nextEmp[empKey];
-                if (!isRemoteTimestampNewer(existingEmp?.updatedAt, row.updated_at)) {
-                  continue;
-                }
-                const decoded = decodeCustomRuleFromRemote(
-                  row.hidden_ids,
-                  row.updated_at,
-                  row.updated_by
-                );
-                if (decoded.hiddenIds.length === 0 && decoded.grantedIds.length === 0) {
-                  delete nextEmp[empKey];
-                } else {
-                  nextEmp[empKey] = decoded;
-                }
-              }
-              continue;
-            }
 
-            const upperScope = rawScope.toUpperCase() as VisibilityScope;
-            if (!VISIBILITY_SCOPES.includes(upperScope)) continue;
-            const existingOrg = nextOrg[upperScope];
-            if (isRemoteTimestampNewer(existingOrg?.updatedAt, row.updated_at)) {
-              nextOrg[upperScope] = {
-                hiddenIds: sanitizeHidden(row.hidden_ids || []),
-                updatedAt: row.updated_at || undefined,
-                updatedBy: row.updated_by || undefined,
-              };
+              const upperScope = rawScope.toUpperCase() as VisibilityScope;
+              if (!VISIBILITY_SCOPES.includes(upperScope)) continue;
+              const existingOrg = nextOrg[upperScope];
+              if (isRemoteTimestampNewer(existingOrg?.updatedAt, row.updated_at)) {
+                nextOrg[upperScope] = {
+                  hiddenIds: sanitizeHidden(row.hidden_ids || []),
+                  updatedAt: row.updated_at || undefined,
+                  updatedBy: row.updated_by || undefined,
+                };
+              }
             }
+            lastCompletedRemoteRulesAtMs = Date.now();
+            set({
+              orgRules: nextOrg,
+              departmentRules: nextDept,
+              employeeRules: nextEmp,
+              employeeProfileOverrides: nextProfiles,
+              remoteLoaded: true,
+            });
+            notifyVisibilityUpdated();
+          } catch {
+            set({ remoteLoaded: true });
+          } finally {
+            inFlightRemoteRulesPromise = null;
           }
-          set({
-            orgRules: nextOrg,
-            departmentRules: nextDept,
-            employeeRules: nextEmp,
-            employeeProfileOverrides: nextProfiles,
-            remoteLoaded: true,
-          });
-          notifyVisibilityUpdated();
-        } catch {
-          set({ remoteLoaded: true });
-        }
+        })();
+
+        return inFlightRemoteRulesPromise;
       },
     }),
     {

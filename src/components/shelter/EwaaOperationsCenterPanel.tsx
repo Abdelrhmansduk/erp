@@ -37,12 +37,7 @@ import {
   Plus,
 } from 'lucide-react';
 
-interface EwaaOperationsCenterPanelProps {
-  onRefresh?: () => void;
-  officeFilter?: GroupOfficeId | 'ALL';
-}
-
-type EwaaCenterTabMode =
+export type EwaaCenterTabMode =
   | 'command'
   | 'workers_contextual'
   | 'stages_matrix'
@@ -53,9 +48,18 @@ type EwaaCenterTabMode =
   | 'azhelha'
   | 'imports_reports_audit';
 
+interface EwaaOperationsCenterPanelProps {
+  onRefresh?: () => void;
+  officeFilter?: GroupOfficeId | 'ALL';
+  externalSubMode?: EwaaCenterTabMode;
+  onOpenWorkerProfile?: (workerId: string) => void;
+}
+
 export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps> = ({
   onRefresh,
   officeFilter = 'ALL',
+  externalSubMode,
+  onOpenWorkerProfile,
 }) => {
   const [refreshTick, setRefreshTick] = useState(0);
   const [lastRealtimeSyncTs, setLastRealtimeSyncTs] = useState<string | null>(null);
@@ -65,7 +69,15 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
     );
     return list[0]?.id || '';
   });
-  const [activeSubMode, setActiveSubMode] = useState<EwaaCenterTabMode>('command');
+  const [activeSubMode, setActiveSubMode] = useState<EwaaCenterTabMode>(
+    externalSubMode || 'command'
+  );
+
+  useEffect(() => {
+    if (externalSubMode) {
+      setActiveSubMode(externalSubMode);
+    }
+  }, [externalSubMode]);
 
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
@@ -1561,6 +1573,7 @@ export const EwaaOperationsCenterPanel: React.FC<EwaaOperationsCenterPanelProps>
           activeTab={activeSubMode as EwaaExtendedTabId}
           officeFilter={officeFilter}
           onDataMutated={triggerReload}
+          onOpenWorkerProfile={onOpenWorkerProfile}
         />
       )}
     </div>

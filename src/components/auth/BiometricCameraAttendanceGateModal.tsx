@@ -24,8 +24,14 @@ import {
   Monitor,
   Maximize2,
   Minimize2,
+  KeyRound,
 } from 'lucide-react';
 import jsQR from 'jsqr';
+import {
+  getEmployeeDedicatedAuthenticatorProfile,
+  getSecondsRemainingInTotpStep,
+  verifyEmployeeSpecificTotpCode,
+} from '../../services/googleTwoFactorService';
 import { printSpecificElement } from '../../utils/printManager';
 import { UserProfile } from '../../services/authService';
 import {
@@ -79,13 +85,17 @@ export interface BiometricCameraAttendanceGateModalProps {
   onSwitchAccount?: () => void;
 }
 
-type ActiveMethodTab = 'BIOMETRIC' | 'BARCODE' | 'DESKTOP_PHONE_BRIDGE';
+type ActiveMethodTab =
+  | 'TOTP_AUTHENTICATOR'
+  | 'BIOMETRIC'
+  | 'BARCODE'
+  | 'DESKTOP_PHONE_BRIDGE';
 
 export const BiometricCameraAttendanceGateModal: React.FC<
   BiometricCameraAttendanceGateModalProps
 > = ({ isOpen, mode, user, onVerified, onCancel, onSwitchAccount }) => {
   const [activeTab, setActiveTab] = useState<ActiveMethodTab>(
-    mode === 'BADGE_VIEW' ? 'BARCODE' : 'BIOMETRIC'
+    mode === 'BADGE_VIEW' ? 'BARCODE' : 'TOTP_AUTHENTICATOR'
   );
   const [biometricSupported, setBiometricSupported] = useState<boolean | null>(null);
   const [cameraState, setCameraState] = useState<'starting' | 'active' | 'blocked'>('starting');
@@ -119,6 +129,12 @@ export const BiometricCameraAttendanceGateModal: React.FC<
   const [desktopPostScanCodeInput, setDesktopPostScanCodeInput] = useState<string>('');
   const [scannedPhoneEntryCode, setScannedPhoneEntryCode] = useState<string>('');
   const [isCameraFullWindow, setIsCameraFullWindow] = useState<boolean>(false);
+  const [totpCodeInput, setTotpCodeInput] = useState<string>('');
+  const [showTotpSetupQr, setShowTotpSetupQr] = useState<boolean>(false);
+  const [copiedTotpSecret, setCopiedTotpSecret] = useState<boolean>(false);
+  const [totpSecondsRemaining, setTotpSecondsRemaining] = useState<number>(() =>
+    getSecondsRemainingInTotpStep()
+  );
 
   const [liveDateKey, setLiveDateKey] = useState<string>(() =>
     new Date().toISOString().slice(0, 10)
@@ -135,6 +151,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
+  const totpInputRef = useRef<HTMLInputElement | null>(null);
   const isCompletingRef = useRef<boolean>(false);
   const shutterCheckTimerRef = useRef<number | null>(null);
   const copyBadgeTimerRef = useRef<number | null>(null);
@@ -184,6 +201,10 @@ export const BiometricCameraAttendanceGateModal: React.FC<
     () => generateEmployeeBarcodeIdentity(user, new Date()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [user, liveDateKey]
+  );
+  const totpProfile = useMemo(
+    () => getEmployeeDedicatedAuthenticatorProfile(user),
+    [user]
   );
   const entityBranding = useMemo(
     () => resolveDocumentBranding(user, { entityCode: identity.companyCode }),
@@ -521,6 +542,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
     const timer = window.setInterval(() => {
       const nowObj = new Date();
       setRollingTickMs(nowObj.getTime());
+      setTotpSecondsRemaining(getSecondsRemainingInTotpStep(nowObj.getTime()));
       setLiveTimeStr(
         nowObj.toLocaleTimeString('ar-SA', {
           hour: '2-digit',
@@ -556,6 +578,10 @@ export const BiometricCameraAttendanceGateModal: React.FC<
     setDesktopPostScanCodeInput('');
     setScannedPhoneEntryCode('');
     setIsCameraFullWindow(false);
+    setTotpCodeInput('');
+    setShowTotpSetupQr(false);
+    setCopiedTotpSecret(false);
+    setTotpSecondsRemaining(getSecondsRemainingInTotpStep());
 
     const hasBarcodeDetector =
       typeof window !== 'undefined' && 'BarcodeDetector' in window;
@@ -566,48 +592,54 @@ export const BiometricCameraAttendanceGateModal: React.FC<
       return;
     }
 
-    let cancelled = false;
-    let autoBioTimer: number | undefined;
-    void startCameraStream(facingMode);
+    // Default to fast 6-digit Google Authenticator TOTP without popping up Windows Hello or blocking on camera!
+    setActiveTab('TOTP_AUTHENTICATOR');
+    setCameraState('blocked');
+    setStatusNoticeAr(
+      mode === 'CHECK_IN'
+        ? 'أدخل الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك لتسجيل الحضور فوراً.'
+        : 'أدخل الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك لتسجيل الانصراف فوراً.'
+    );
 
+    let cancelled = false;
     detectPlatformBiometricSupport()
       .then((supported) => {
-        if (cancelled) return;
-        setBiometricSupported(supported);
-        if (supported) {
-          setActiveTab('BIOMETRIC');
-          setStatusNoticeAr(
-            mode === 'CHECK_IN'
-              ? 'تم فتح الكاميرا العريضة (16:9) — يرجى إظهار المكتب/الكرسي في الخلفية وتأكيد البصمة الحيوية.'
-              : 'تم فتح الكاميرا العريضة (16:9) لتوثيق الانصراف بالبصمة الحيوية.'
-          );
-          autoBioTimer = window.setTimeout(() => {
-            if (!cancelled && !isCompletingRef.current) {
-              void handleBiometricVerify();
-            }
-          }, 450);
-        } else {
-          setActiveTab('BARCODE');
-          setStatusNoticeAr(
-            isDesktopPc
-              ? 'لا يتوفر مستشعر بصمة على هذا الكمبيوتر — يمكنك التحقق بالباركود أو اختيار (٣. باركود الشاشة ← مسح بالهاتف) إذا كانت كاميرا الكمبيوتر ضعيفة.'
-              : 'لم يتم رصد مستشعر بصمة حيوية مفعّل على هذا الجهاز — تم التفعيل التلقائي للتحقق عبر الباركود الوظيفي.'
-          );
+        if (!cancelled) {
+          setBiometricSupported(supported);
         }
       })
       .catch(() => {
-        if (cancelled) return;
-        setBiometricSupported(false);
-        setActiveTab('BARCODE');
+        if (!cancelled) {
+          setBiometricSupported(false);
+        }
       });
 
     return () => {
       cancelled = true;
-      if (autoBioTimer) window.clearTimeout(autoBioTimer);
       stopCameraStream();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, mode]);
+
+  // Start camera stream on demand when user switches to BIOMETRIC, BARCODE, or smartphone DESKTOP_PHONE_BRIDGE
+  useEffect(() => {
+    if (!isOpen || mode === 'BADGE_VIEW') return;
+    if (
+      (activeTab === 'BIOMETRIC' || activeTab === 'BARCODE') &&
+      !streamRef.current
+    ) {
+      void startCameraStream(facingMode);
+    }
+  }, [isOpen, mode, activeTab, facingMode, startCameraStream]);
+
+  // Auto-focus 6-digit Google Authenticator input on TOTP_AUTHENTICATOR tab
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'TOTP_AUTHENTICATOR' || mode === 'BADGE_VIEW') return;
+    const id = window.setTimeout(() => {
+      totpInputRef.current?.focus();
+    }, 80);
+    return () => window.clearTimeout(id);
+  }, [isOpen, activeTab, mode]);
 
   // When switching to DESKTOP_PHONE_BRIDGE tab:
   // - On Desktop PC: create 15s rolling QR challenge & listen for phone scan in real time!
@@ -743,7 +775,11 @@ export const BiometricCameraAttendanceGateModal: React.FC<
           setOfficeSceneResult(sceneCheck);
         }
 
-        if (sceneCheck && !sceneCheck.isOfficeEnvironment) {
+        if (
+          channel !== 'GOOGLE_AUTHENTICATOR_TOTP' &&
+          sceneCheck &&
+          !sceneCheck.isOfficeEnvironment
+        ) {
           setErrorMessageAr(
             `رفض التحقق المحلي من عناصر المكتب: (${sceneCheck.verdictAr}) — يرجى فتح عدسة الكاميرا وإظهار المكتب والعناصر المحيطة بوضوح.`
           );
@@ -986,6 +1022,62 @@ export const BiometricCameraAttendanceGateModal: React.FC<
     handlePhoneVerifyDesktopQr,
   ]);
 
+  const verifyTotpDigitsNow = useCallback(
+    async (rawDigits: string) => {
+      const digits = rawDigits.replace(/\D/g, '').slice(0, 6);
+      if (digits.length !== 6 || isProcessing || isCompletingRef.current) return;
+      setIsProcessing(true);
+      setErrorMessageAr('');
+      try {
+        const res = await verifyEmployeeSpecificTotpCode(user, digits);
+        if (!res.valid) {
+          if (res.crossEmployeeMismatch && mode !== 'BADGE_VIEW') {
+            void logCrossEmployeeGateMismatch({
+              currentUser: user,
+              attemptedInput: `TOTP:${digits}`,
+              otherEmployeeName: res.otherEmployeeName,
+              direction: mode === 'CHECK_OUT' ? 'CHECK_OUT' : 'CHECK_IN',
+            });
+          }
+          setErrorMessageAr(res.reasonAr);
+          setIsProcessing(false);
+          return;
+        }
+        setIsProcessing(false);
+        await completeGateVerification('GOOGLE_AUTHENTICATOR_TOTP');
+      } catch {
+        setErrorMessageAr('تعذر التحقق من رمز Google Authenticator حالياً. يرجى المحاولة مرة أخرى.');
+        setIsProcessing(false);
+      }
+    },
+    [completeGateVerification, isProcessing, mode, user]
+  );
+
+  const handleTotpFormSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const digits = totpCodeInput.replace(/\D/g, '');
+    if (digits.length !== 6) {
+      setErrorMessageAr('يرجى إدخال الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك.');
+      return;
+    }
+    await verifyTotpDigitsNow(digits);
+  };
+
+  const handleCopyTotpSecret = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(totpProfile.totpSecret);
+        if (!isMountedRef.current) return;
+        setCopiedTotpSecret(true);
+        window.setTimeout(() => {
+          if (isMountedRef.current) setCopiedTotpSecret(false);
+        }, 1800);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const handleBiometricVerify = async () => {
     if (isProcessing) return;
     setIsProcessing(true);
@@ -1169,14 +1261,14 @@ export const BiometricCameraAttendanceGateModal: React.FC<
   const headerTitle = isBadgeOnly
     ? 'بطاقة الباركود الوظيفي وحالة البصمة للجلسة.'
     : isCheckIn
-    ? 'بوابة البصمة والكاميرا المكتبية العريضة لتسجيل الدخول.'
-    : 'بوابة البصمة والكاميرا المكتبية العريضة لتسجيل الخروج.';
+    ? 'بوابة الحضور السريع عبر Google Authenticator (6 أرقام).'
+    : 'بوابة الانصراف السريع عبر Google Authenticator (6 أرقام).';
 
   const headerSubtitle = isBadgeOnly
     ? 'يمكنك طباعة بطاقة الباركود المعتمدة أو التحقق من IP الجهاز المسجل وحالة مطابقة شبكة المكتب.'
     : isCheckIn
-    ? 'يتم التحقق من IP المكتب الأساسي + الكاميرا العريضة (16:9) لرصد المكتب والكراسي — وللأجهزة المكتبية ضعيفة الكاميرا يظهر باركود على الكمبيوتر يُمسح من الهاتف.'
-    : 'يتطلب تسجيل الخروج التحقق بالبصمة/الكاميرا العريضة أو مسح باركود كمبيوتر المكتب من الهاتف لتوثيق الانصراف الفعلي.';
+    ? 'أدخل الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك للدخول الفوري خلال ثانيتين — أو استخدم البصمة/الباركود من التبويبات المساندة.'
+    : 'أدخل الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك لتوثيق الانصراف الفوري.';
 
   return (
     <div
@@ -1439,32 +1531,54 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                 )}
 
                 {cameraState === 'blocked' && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center text-[#ffffff] p-3.5 text-center space-y-2">
-                    <CameraOff className="w-7 h-7 text-[#adadad]" />
-                    <p className="text-[11px] text-[#e0e0e0] leading-relaxed m-0">
-                      {cameraErrorAr ||
-                        'لم يتم تفعيل الكاميرا — اضغط إعادة التشغيل أو استخدم باركود كمبيوتر الشركة الممسوح بالهاتف.'}
-                    </p>
-                    <div className="flex items-center gap-1.5 flex-wrap justify-center">
-                      <button
-                        type="button"
-                        onClick={() => void startCameraStream(facingMode)}
-                        className="h-8 px-3 rounded-full bg-[#ffffff] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>إعادة تشغيل الكاميرا</span>
-                      </button>
-                      {isDesktopPc && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-[#ffffff] p-4 text-center space-y-2.5">
+                    {activeTab === 'TOTP_AUTHENTICATOR' && !cameraErrorAr ? (
+                      <>
+                        <KeyRound className="w-8 h-8 text-[#ffffff]" />
+                        <div className="text-xs sm:text-sm font-bold text-[#ffffff]">
+                          وضع الدخول السريع بدون كاميرا إجبارية (رمز Google Authenticator)
+                        </div>
+                        <p className="text-[11.5px] text-[#e0e0e0] max-w-md leading-relaxed m-0">
+                          أدخل الـ 6 أرقام من تطبيق Google Authenticator في اللوحة الجانبية للدخول فوراً بدون الحاجة لفتح الكاميرا أو مستشعر بصمة — أو يمكنك تشغيل الكاميرا اختيارياً لتوثيق الصورة.
+                        </p>
                         <button
                           type="button"
-                          onClick={() => setActiveTab('DESKTOP_PHONE_BRIDGE')}
-                          className="h-8 px-3 rounded-full bg-[#262626] border border-[#ffffff]/30 text-[#ffffff] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          onClick={() => void startCameraStream(facingMode)}
+                          className="h-8 px-3.5 rounded-full bg-[#ffffff] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Monitor className="w-3 h-3" />
-                          <span>إظهار باركود الشاشة للهاتف</span>
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>تشغيل الكاميرا التوثيقية (اختياري)</span>
                         </button>
-                      )}
-                    </div>
+                      </>
+                    ) : (
+                      <>
+                        <CameraOff className="w-7 h-7 text-[#adadad]" />
+                        <p className="text-[11px] text-[#e0e0e0] leading-relaxed m-0">
+                          {cameraErrorAr ||
+                            'لم يتم تفعيل الكاميرا — اضغط إعادة التشغيل أو استخدم رمز Google Authenticator (6 أرقام).'}
+                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                          <button
+                            type="button"
+                            onClick={() => void startCameraStream(facingMode)}
+                            className="h-8 px-3 rounded-full bg-[#ffffff] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>إعادة تشغيل الكاميرا</span>
+                          </button>
+                          {isDesktopPc && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('DESKTOP_PHONE_BRIDGE')}
+                              className="h-8 px-3 rounded-full bg-[#262626] border border-[#ffffff]/30 text-[#ffffff] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Monitor className="w-3 h-3" />
+                              <span>إظهار باركود الشاشة للهاتف</span>
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1534,7 +1648,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
             </div>
           )}
 
-          {/* Column 2: 3-Mode Segmented Controls (Biometric / Barcode / Low-Camera Desktop-to-Phone Bridge) */}
+          {/* Column 2: 4-Mode Segmented Controls (Google Authenticator 6-Digit Primary / Biometric / Barcode / Screen QR) */}
           <div
             className={`${
               isBadgeOnly ? 'col-span-1' : 'lg:col-span-5'
@@ -1544,8 +1658,27 @@ export const BiometricCameraAttendanceGateModal: React.FC<
               <div
                 role="tablist"
                 aria-label="وسيلة التحقق من الحضور والانصراف"
-                className="p-1 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] grid grid-cols-1 sm:grid-cols-3 gap-1 no-print"
+                className="p-1 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] grid grid-cols-2 sm:grid-cols-4 gap-1 no-print"
               >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'TOTP_AUTHENTICATOR'}
+                  data-slot="gate-tab-totp"
+                  onClick={() => {
+                    setActiveTab('TOTP_AUTHENTICATOR');
+                    setErrorMessageAr('');
+                  }}
+                  className={`min-h-10 py-1.5 px-2 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    activeTab === 'TOTP_AUTHENTICATOR'
+                      ? 'bg-[#141414] text-[#ffffff]'
+                      : 'text-[#707070] hover:text-[#141414]'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                  <span>١. رمز الجوال (6 أرقام)</span>
+                </button>
+
                 <button
                   type="button"
                   role="tab"
@@ -1555,14 +1688,14 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                     setActiveTab('BIOMETRIC');
                     setErrorMessageAr('');
                   }}
-                  className={`min-h-10 py-1.5 px-2.5 rounded-xl text-[11.5px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-10 py-1.5 px-2 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     activeTab === 'BIOMETRIC'
                       ? 'bg-[#141414] text-[#ffffff]'
                       : 'text-[#707070] hover:text-[#141414]'
                   }`}
                 >
                   <Fingerprint className="w-3.5 h-3.5 shrink-0" />
-                  <span>١. البصمة + الكاميرا العريضة</span>
+                  <span>٢. البصمة</span>
                 </button>
 
                 <button
@@ -1574,14 +1707,14 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                     setActiveTab('BARCODE');
                     setErrorMessageAr('');
                   }}
-                  className={`min-h-10 py-1.5 px-2.5 rounded-xl text-[11.5px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-10 py-1.5 px-2 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     activeTab === 'BARCODE'
                       ? 'bg-[#141414] text-[#ffffff]'
                       : 'text-[#707070] hover:text-[#141414]'
                   }`}
                 >
                   <QrCode className="w-3.5 h-3.5 shrink-0" />
-                  <span>٢. عبر البطاقة والباركود</span>
+                  <span>٣. الباركود</span>
                 </button>
 
                 <button
@@ -1593,7 +1726,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                     setActiveTab('DESKTOP_PHONE_BRIDGE');
                     setErrorMessageAr('');
                   }}
-                  className={`min-h-10 py-1.5 px-2.5 rounded-xl text-[11.5px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-10 py-1.5 px-2 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     activeTab === 'DESKTOP_PHONE_BRIDGE'
                       ? 'bg-[#141414] text-[#ffffff]'
                       : 'text-[#707070] hover:text-[#141414]'
@@ -1605,9 +1738,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                     <Smartphone className="w-3.5 h-3.5 shrink-0" />
                   )}
                   <span>
-                    {isDesktopPc
-                      ? '٣. كاميرا ضعيفة (باركود الشاشة)'
-                      : '٣. مسح باركود كمبيوتر المكتب'}
+                    {isDesktopPc ? '٤. باركود الشاشة' : '٤. مسح الشاشة'}
                   </span>
                 </button>
               </div>
@@ -1630,6 +1761,154 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#141414]" />
                 <span className="leading-relaxed font-bold">{errorMessageAr}</span>
               </div>
+            )}
+
+            {/* TAB 0 (DEFAULT): FAST 6-DIGIT GOOGLE AUTHENTICATOR TOTP */}
+            {activeTab === 'TOTP_AUTHENTICATOR' && !isBadgeOnly && (
+              <form
+                onSubmit={(e) => void handleTotpFormSubmit(e)}
+                className="bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-4 sm:p-5 space-y-4 flex-1 flex flex-col justify-between no-print"
+              >
+                <div className="space-y-3.5">
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-[15px] bg-[#141414] text-[#ffffff] flex items-center justify-center shrink-0">
+                      <KeyRound className="w-5 h-5 text-[#ffffff]" data-colored-icon="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-[#141414] m-0">
+                        {isCheckIn
+                          ? 'الدخول الفوري برمز Google Authenticator (6 أرقام)'
+                          : 'الانصراف الفوري برمز Google Authenticator (6 أرقام)'}
+                      </h3>
+                      <p className="text-xs text-[#707070] mt-0.5 m-0 leading-relaxed">
+                        افتح تطبيق <strong>Google Authenticator</strong> على جوالك وأدخل الـ 6 أرقام الخاصة بحسابك الوظيفي — يتم الدخول تلقائياً بمجرد إكمال الرقم السادس.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-[20px] bg-[#f3f3f3] border border-[#e0e0e0] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <label
+                        htmlFor="employee-totp-6digit-input"
+                        className="font-bold text-[#141414]"
+                      >
+                        رمز المصادقة المكون من 6 أرقام:
+                      </label>
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-mono text-[11px] font-bold text-[#141414]">
+                        يتجدد خلال {totpSecondsRemaining} ثانية
+                      </span>
+                    </div>
+
+                    <input
+                      id="employee-totp-6digit-input"
+                      ref={totpInputRef}
+                      data-slot="totp-6digit-gate-input"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={7}
+                      dir="ltr"
+                      value={totpCodeInput}
+                      onChange={(e) => {
+                        const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 6);
+                        setTotpCodeInput(digitsOnly);
+                        if (errorMessageAr) setErrorMessageAr('');
+                        if (digitsOnly.length === 6) {
+                          void verifyTotpDigitsNow(digitsOnly);
+                        }
+                      }}
+                      placeholder="000000"
+                      className="w-full h-14 px-4 rounded-[16px] bg-[#ffffff] border border-[#e0e0e0] text-[#141414] font-mono text-2xl font-bold text-center tracking-[0.38em] outline-none focus:border-[#141414] focus:ring-2 focus:ring-[#141414] transition-all"
+                    />
+
+                    <div className="w-full h-1.5 rounded-full bg-[#e0e0e0] overflow-hidden">
+                      <div
+                        className="h-full bg-[#141414] transition-all duration-700"
+                        style={{
+                          width: `${Math.max(4, Math.round((totpSecondsRemaining / 30) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Optional First-Time Phone Pairing Drawer */}
+                  <div className="rounded-[18px] border border-[#e0e0e0] bg-[#ffffff] p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-[#525252]">
+                        لم تربط تطبيق Google Authenticator بجوالك بعد؟
+                      </span>
+                      <button
+                        type="button"
+                        data-slot="toggle-totp-setup-qr-btn"
+                        onClick={() => setShowTotpSetupQr((prev) => !prev)}
+                        className="h-8 px-3 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[11px] font-bold text-[#141414] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <QrCode className="w-3.5 h-3.5 shrink-0" />
+                        <span>{showTotpSetupQr ? 'إخفاء باركود الربط' : 'إظهار باركود الربط لأول مرة'}</span>
+                      </button>
+                    </div>
+
+                    {showTotpSetupQr && (
+                      <div className="pt-2 border-t border-[#f0f0f0] flex flex-col sm:flex-row items-center gap-3">
+                        <div
+                          className="bg-[#ffffff] p-2 rounded-[14px] border border-[#e0e0e0] shrink-0"
+                          dangerouslySetInnerHTML={{ __html: totpProfile.qrSvg }}
+                        />
+                        <div className="flex-1 space-y-2 text-xs min-w-0 w-full">
+                          <div className="font-bold text-[#141414]">
+                            امسح هذا الباركود لمرة واحدة فقط بتطبيق Google Authenticator:
+                          </div>
+                          <p className="text-[11px] text-[#707070] leading-relaxed m-0">
+                            افتح تطبيق Google Authenticator على الآيفون أو الأندرويد ← اضغط (+) ← مسح رمز QR، ثم اكتب الـ 6 أرقام التي ستظهر لك في الخانة أعلاه.
+                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <code
+                              dir="ltr"
+                              className="flex-1 px-2.5 py-1.5 rounded-[10px] bg-[#f3f3f3] border border-[#e0e0e0] font-mono text-[10.5px] font-bold text-[#141414] truncate"
+                            >
+                              {totpProfile.totpSecret}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyTotpSecret()}
+                              className="h-8 px-2.5 rounded-full bg-[#141414] text-[#ffffff] text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              {copiedTotpSecret ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedTotpSecret ? 'تم النسخ' : 'نسخ المفتاح'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="submit"
+                    data-slot="totp-verify-primary-btn"
+                    disabled={isProcessing || totpCodeInput.replace(/\D/g, '').length !== 6}
+                    className="w-full min-h-12 py-2.5 px-5 rounded-full bg-[#141414] hover:bg-[#262626] disabled:opacity-50 text-[#ffffff] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    {isCheckIn ? (
+                      <LogIn className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <LogOut className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {isProcessing
+                        ? 'جاري التحقق من الرمز...'
+                        : isCheckIn
+                        ? 'تأكيد الرمز (6 أرقام) وتسجيل الدخول فوراً'
+                        : 'تأكيد الرمز (6 أرقام) وتسجيل الخروج فوراً'}
+                    </span>
+                  </button>
+                </div>
+              </form>
             )}
 
             {/* TAB 1: HARDWARE BIOMETRIC + WIDE OFFICE CAMERA */}

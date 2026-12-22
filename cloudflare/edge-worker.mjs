@@ -1171,8 +1171,11 @@ async function handleVoiceTts(request, env, ctx, url) {
   const hasElevenLabs = Boolean(elKey && /^[A-Za-z0-9_-]{8,64}$/.test(voiceId));
   const hasSaudiEdgeNeural = typeof synthesizeSaudiNeuralOnEdge === 'function';
 
+  const prefersSilentBrowserFallback =
+    body?.preferSilentFallback === true || Boolean(request.headers.get('Sec-Fetch-Mode'));
+
   if (!hasElevenLabs && !hasSaudiEdgeNeural) {
-    if (body?.preferSilentFallback === true) {
+    if (prefersSilentBrowserFallback) {
       return jsonResponse({ ok: false, fallback: 'web_speech', error: 'tts_not_configured' }, 200, cors);
     }
     return jsonResponse({ ok: false, error: 'tts_not_configured' }, 503, cors);
@@ -1237,7 +1240,7 @@ async function handleVoiceTts(request, env, ctx, url) {
     }
   }
 
-  if (body?.preferSilentFallback === true) {
+  if (prefersSilentBrowserFallback) {
     return jsonResponse({ ok: false, fallback: 'web_speech', error: 'tts_not_configured' }, 200, cors);
   }
   return jsonResponse({ ok: false, error: 'tts_not_configured' }, 503, cors);

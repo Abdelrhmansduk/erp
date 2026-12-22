@@ -206,6 +206,7 @@ export const SIDEBAR_MENU: NavItem[] = [
     icon: 'Hotel',
     href: 'shelter-suite',
     children: [
+      { id: 'ewaa-portal', title: 'منظومة عمليات الإيواء الكاملة (Ewaa — 15 وحدة)', icon: 'Building2', href: 'ewaa-portal', badge: 'Ewaa 15', badgeType: 'primary' },
       { id: 'shelter-suite', title: 'لوحة إدارة مركز الإيواء الشاملة (دار الرواد)', icon: 'Hotel', href: 'shelter-suite', badge: 'HRSD', badgeType: 'primary' },
       { id: 'shelter', title: 'كشف المقيمات داخل مركز الإيواء', icon: 'Building2', href: 'shelter' },
       { id: 'create-shelter', title: 'تسكين واستلام جديد بالإيواء', icon: 'Home', href: 'create-shelter' },

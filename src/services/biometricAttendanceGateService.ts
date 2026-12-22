@@ -38,6 +38,7 @@ import {
 
 export type GateDirection = 'CHECK_IN' | 'CHECK_OUT';
 export type GateVerificationChannel =
+  | 'GOOGLE_AUTHENTICATOR_TOTP'
   | 'BIOMETRIC_CAMERA'
   | 'BARCODE_CAMERA'
   | 'BARCODE_SCANNER'
@@ -1501,7 +1502,9 @@ export async function recordGateAttendanceAction(params: {
   }
 
   const channelLabelAr =
-    params.channel === 'BIOMETRIC_CAMERA'
+    params.channel === 'GOOGLE_AUTHENTICATOR_TOTP'
+      ? 'رمز Google Authenticator المخصص (6 أرقام)'
+      : params.channel === 'BIOMETRIC_CAMERA'
       ? 'البصمة الحيوية + الكاميرا العريضة'
       : params.channel === 'DESKTOP_QR_PHONE_SCAN'
       ? 'مسح باركود كمبيوتر المكتب بكاميرا الهاتف'

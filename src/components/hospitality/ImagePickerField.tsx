@@ -1,5 +1,12 @@
 import { useRef, useState } from 'react';
-import { HOSP_CATALOG_GALLERY, ImagePlus, Images, Trash2, X } from '../../hospitality/shared/HospIcons';
+import {
+  HOSP_CATALOG_GALLERY,
+  HOSP_MENU_ILLUSTRATIONS_PACK,
+  ImagePlus,
+  Images,
+  Trash2,
+  X,
+} from '../../hospitality/shared/HospIcons';
 import { HospitalityLottie } from '../../hospitality/shared/HospitalityLottie';
 import { HOSP_LOTTIE_PACK_LIST } from '../../hospitality/shared/hospitalityLottiePack';
 import { hospErrorMessage } from '../../hospitality/shared/hospitalityLogic';
@@ -66,7 +73,7 @@ export function ImagePickerField({ companyId, value, iconKey, disabled, onChange
               onClick={() => setGalleryOpen(true)}
             >
               <Images className="h-4 w-4" />
-              المعرض الجاهز (24 صورة)
+              معرض الصور والرسوم التوضيحية (34 رسمة)
             </Button>
 
             {value && (
@@ -141,7 +148,31 @@ export function ImagePickerField({ companyId, value, iconKey, disabled, onChange
                 </div>
               </div>
 
-              <div className="mb-2 text-xs font-semibold text-[#707070]">صور الضيافة الثابتة (24 صورة)</div>
+              <div className="mb-4">
+                <div className="mb-2 text-xs font-semibold text-[#707070]">
+                  رسوم المنيو التوضيحية (Menu Vector Illustrations Pack — 6 رسوم)
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {HOSP_MENU_ILLUSTRATIONS_PACK.map(ill => (
+                    <button
+                      key={ill.url}
+                      type="button"
+                      onClick={() => {
+                        onChange(ill.url, ill.iconKey);
+                        setGalleryOpen(false);
+                      }}
+                      className={`overflow-hidden rounded-2xl border bg-[#fafafa] text-start transition-colors ${
+                        value === ill.url ? 'border-2 border-[#141414]' : 'border-[#e6e6e6] hover:border-[#141414]'
+                      }`}
+                    >
+                      <img src={ill.url} alt={ill.labelAr} className="aspect-[4/3] w-full object-cover" loading="lazy" />
+                      <div className="p-2.5 text-xs font-semibold">{ill.labelAr}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mb-2 text-xs font-semibold text-[#707070]">صور أصناف الضيافة الثابتة (24 صورة)</div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
                 {HOSP_CATALOG_GALLERY.map(g => (
                   <button

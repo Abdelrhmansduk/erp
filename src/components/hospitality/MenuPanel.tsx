@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   HOSP_COMPANY_IDS,
   type HospCategory,
+  type HospClientMenuConfig,
   type HospCompanySettings,
   type HospItemIngredient,
   type HospMenuItem,
@@ -10,11 +11,17 @@ import {
   type HospStation,
 } from '../../types/hospitality';
 import {
+  ArrowDown,
+  ArrowUp,
   CopyPlus,
+  Eye,
+  EyeOff,
+  GripVertical,
   HOSP_ICON_OPTIONS,
   HospGlyph,
   Layers,
   Pencil,
+  RefreshCw,
   RotateCcw,
   Search,
   SquircleIcon,
@@ -22,7 +29,13 @@ import {
   WandSparkles,
   getHospCompanyShortLabel,
 } from '../../hospitality/shared/HospIcons';
-import { hospErrorMessage } from '../../hospitality/shared/hospitalityLogic';
+import {
+  extractClientMenuConfig,
+  hospErrorMessage,
+  isCategoryVisibleToClient,
+  moveOrderableItem,
+  normalizeHospNameKey,
+} from '../../hospitality/shared/hospitalityLogic';
 import { MenuItemMedia } from '../../hospitality/shared/MenuItemMedia';
 import {
   bulkUpdateMenuItems,
@@ -30,10 +43,16 @@ import {
   deleteItemIngredient,
   deleteMenuRow,
   enableAllCompanyMenuItems,
+  listCompanySettings,
   listStations,
   loadMenu,
   reassignAndDeleteAdmin,
+  reorderCategories,
+  reorderMenuItems,
+  reorderModifierGroups,
+  reorderModifiers,
   saveCategory,
+  saveClientMenuConfig,
   saveItemIngredient,
   saveMenuItem,
   saveModifier,
@@ -44,6 +63,7 @@ import {
   setMenuItemAvailability,
   setModifierAvailability,
   setModifierDefault,
+  syncFullMenuToAllCompanies,
   type HospMenuData,
   type HospMenuItemDraft,
 } from '../../services/hospitalityService';
@@ -80,7 +100,6 @@ interface ModifierTemplate {
     name_ar: string;
     name_en: string;
     icon_key: string | null;
-    extra_cost: number;
     is_default: boolean;
   }>;
 }
@@ -91,9 +110,9 @@ const MODIFIER_TEMPLATES: ModifierTemplate[] = [
     labelAr: 'قالب الحجم (صغير / وسط / كبير)',
     group: { name_ar: 'الحجم', name_en: 'Size', min_select: 1, max_select: 1 },
     options: [
-      { name_ar: 'صغير', name_en: 'Small', icon_key: 'size_s', extra_cost: 0, is_default: false },
-      { name_ar: 'وسط', name_en: 'Medium', icon_key: 'size_m', extra_cost: 0, is_default: true },
-      { name_ar: 'كبير', name_en: 'Large', icon_key: 'size_l', extra_cost: 1, is_default: false },
+      { name_ar: 'صغير', name_en: 'Small', icon_key: 'size_s', is_default: false },
+      { name_ar: 'وسط', name_en: 'Medium', icon_key: 'size_m', is_default: true },
+      { name_ar: 'كبير', name_en: 'Large', icon_key: 'size_l', is_default: false },
     ],
   },
   {
@@ -101,10 +120,10 @@ const MODIFIER_TEMPLATES: ModifierTemplate[] = [
     labelAr: 'قالب نوع الحليب (طازج / قليل / شوفان / لوز)',
     group: { name_ar: 'نوع الحليب', name_en: 'Milk Type', min_select: 1, max_select: 1 },
     options: [
-      { name_ar: 'كامل الدسم', name_en: 'Full Cream', icon_key: 'milk_dairy', extra_cost: 0, is_default: true },
-      { name_ar: 'قليل الدسم', name_en: 'Low Fat', icon_key: 'milk_dairy', extra_cost: 0, is_default: false },
-      { name_ar: 'حليب شوفان', name_en: 'Oat Milk', icon_key: 'milk_plant', extra_cost: 1.5, is_default: false },
-      { name_ar: 'حليب لوز', name_en: 'Almond Milk', icon_key: 'milk_plant', extra_cost: 1.5, is_default: false },
+      { name_ar: 'كامل الدسم', name_en: 'Full Cream', icon_key: 'milk_dairy', is_default: true },
+      { name_ar: 'قليل الدسم', name_en: 'Low Fat', icon_key: 'milk_dairy', is_default: false },
+      { name_ar: 'حليب شوفان', name_en: 'Oat Milk', icon_key: 'milk_plant', is_default: false },
+      { name_ar: 'حليب لوز', name_en: 'Almond Milk', icon_key: 'milk_plant', is_default: false },
     ],
   },
   {
@@ -112,10 +131,10 @@ const MODIFIER_TEMPLATES: ModifierTemplate[] = [
     labelAr: 'قالب السكر (بدون / خفيف / وسط / ستيفيا)',
     group: { name_ar: 'مستوى السكر', name_en: 'Sugar Level', min_select: 1, max_select: 1 },
     options: [
-      { name_ar: 'بدون سكر', name_en: 'No Sugar', icon_key: 'sugar_none', extra_cost: 0, is_default: true },
-      { name_ar: 'سكر خفيف', name_en: 'Light Sugar', icon_key: 'sugar_level', extra_cost: 0, is_default: false },
-      { name_ar: 'سكر وسط', name_en: 'Medium Sugar', icon_key: 'sugar_level', extra_cost: 0, is_default: false },
-      { name_ar: 'بديل ستيفيا', name_en: 'Stevia', icon_key: 'sugar_level', extra_cost: 0, is_default: false },
+      { name_ar: 'بدون سكر', name_en: 'No Sugar', icon_key: 'sugar_none', is_default: true },
+      { name_ar: 'سكر خفيف', name_en: 'Light Sugar', icon_key: 'sugar_level', is_default: false },
+      { name_ar: 'سكر وسط', name_en: 'Medium Sugar', icon_key: 'sugar_level', is_default: false },
+      { name_ar: 'بديل ستيفيا', name_en: 'Stevia', icon_key: 'sugar_level', is_default: false },
     ],
   },
   {
@@ -123,10 +142,10 @@ const MODIFIER_TEMPLATES: ModifierTemplate[] = [
     labelAr: 'قالب الحرارة والثلج (ساخن / دافئ / مثلج / ثلج قليل)',
     group: { name_ar: 'درجة التقديم', name_en: 'Serving Temp', min_select: 1, max_select: 1 },
     options: [
-      { name_ar: 'ساخن', name_en: 'Hot', icon_key: 'temp_hot', extra_cost: 0, is_default: true },
-      { name_ar: 'دافئ معتدل', name_en: 'Warm', icon_key: 'temp_hot', extra_cost: 0, is_default: false },
-      { name_ar: 'بارد بالثلج', name_en: 'Iced', icon_key: 'temp_iced', extra_cost: 0, is_default: false },
-      { name_ar: 'ثلج قليل', name_en: 'Light Ice', icon_key: 'temp_iced', extra_cost: 0, is_default: false },
+      { name_ar: 'ساخن', name_en: 'Hot', icon_key: 'temp_hot', is_default: true },
+      { name_ar: 'دافئ معتدل', name_en: 'Warm', icon_key: 'temp_hot', is_default: false },
+      { name_ar: 'بارد بالثلج', name_en: 'Iced', icon_key: 'temp_iced', is_default: false },
+      { name_ar: 'ثلج قليل', name_en: 'Light Ice', icon_key: 'temp_iced', is_default: false },
     ],
   },
   {
@@ -134,9 +153,9 @@ const MODIFIER_TEMPLATES: ModifierTemplate[] = [
     labelAr: 'قالب إضافات اختيارية (شوت إضافي / فانيلا / كراميل)',
     group: { name_ar: 'إضافات اختيارية', name_en: 'Optional Extras', min_select: 0, max_select: 3 },
     options: [
-      { name_ar: 'شوت إسبريسو إضافي', name_en: 'Extra Espresso Shot', icon_key: 'extra_shot', extra_cost: 2, is_default: false },
-      { name_ar: 'نكهة فانيلا', name_en: 'Vanilla Syrup', icon_key: 'sugar_level', extra_cost: 1.5, is_default: false },
-      { name_ar: 'نكهة كراميل', name_en: 'Caramel Syrup', icon_key: 'sugar_level', extra_cost: 1.5, is_default: false },
+      { name_ar: 'شوت إسبريسو إضافي', name_en: 'Extra Espresso Shot', icon_key: 'extra_shot', is_default: false },
+      { name_ar: 'نكهة فانيلا', name_en: 'Vanilla Syrup', icon_key: 'sugar_level', is_default: false },
+      { name_ar: 'نكهة كراميل', name_en: 'Caramel Syrup', icon_key: 'sugar_level', is_default: false },
     ],
   },
 ];
@@ -159,10 +178,14 @@ export function MenuPanel({
   companyId,
   canManage = true,
   allCompanies,
+  settings,
+  onSettingsSaved,
 }: {
   companyId: string;
   canManage?: boolean;
   allCompanies?: HospCompanySettings[];
+  settings?: HospCompanySettings | null;
+  onSettingsSaved?: (updated: HospCompanySettings) => void;
 }) {
   const cloneSourceOptions = useMemo(() => {
     if (allCompanies && allCompanies.length > 0) {
@@ -180,8 +203,13 @@ export function MenuPanel({
       label: COMPANY_NAMES_AR[c] ?? c,
     }));
   }, [allCompanies, companyId]);
+
   const [menu, setMenu] = useState<HospMenuData>({ categories: [], items: [], groups: [], modifiers: [], ingredients: [] });
   const [stations, setStations] = useState<HospStation[]>([]);
+  const [localSettings, setLocalSettings] = useState<HospCompanySettings | null>(settings ?? null);
+  const [syncAllCompanies, setSyncAllCompanies] = useState(true);
+  const [syncingAllNow, setSyncingAllNow] = useState(false);
+
   const [categoryId, setCategoryId] = useState<string>('ALL');
   const [categoryDraft, setCategoryDraft] = useState({ id: '', name_ar: '', name_en: '', icon_key: 'hot_coffee', sort_order: 0 });
   const [itemDraft, setItemDraft] = useState<HospMenuItemDraft | null>(null);
@@ -191,10 +219,13 @@ export function MenuPanel({
   const [showArchived, setShowArchived] = useState(false);
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'available' | 'unavailable'>('all');
   const [stationFilter, setStationFilter] = useState<string>('');
-  const [qualityFilter, setQualityFilter] = useState<'all' | 'no_recipe' | 'zero_cost' | 'no_mods' | 'no_image'>('all');
-  const [sortBy, setSortBy] = useState<'order' | 'cost_desc' | 'prep_asc' | 'name'>('order');
+  const [qualityFilter, setQualityFilter] = useState<'all' | 'no_recipe' | 'no_mods' | 'no_image'>('all');
+  const [sortBy, setSortBy] = useState<'order' | 'prep_asc' | 'name'>('order');
   const [itemSearch, setItemSearch] = useState('');
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [draggingCatId, setDraggingCatId] = useState<string | null>(null);
+  const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
+
   const [seeding, setSeeding] = useState(false);
   const [seedingRecipes, setSeedingRecipes] = useState(false);
   const [cloneModal, setCloneModal] = useState<{
@@ -202,7 +233,7 @@ export function MenuPanel({
     includeMenu: boolean;
     includeIngredients: boolean;
     includePromos: boolean;
-    overwritePrices: boolean;
+    overwriteDetails: boolean;
   } | null>(null);
   const [reassignModal, setReassignModal] = useState<{
     entity: 'category' | 'menu_item';
@@ -212,11 +243,22 @@ export function MenuPanel({
   } | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
 
+  useEffect(() => {
+    if (settings) setLocalSettings(settings);
+  }, [settings]);
+
   const load = useCallback(async () => {
     try {
-      const [m, s] = await Promise.all([loadMenu(companyId), listStations(companyId)]);
+      const [m, s, allSet] = await Promise.all([
+        loadMenu(companyId),
+        listStations(companyId),
+        settings ? Promise.resolve(null) : listCompanySettings().catch(() => null),
+      ]);
       setMenu(m);
       setStations(s.filter(x => !x.archived_at));
+      if (allSet) {
+        setLocalSettings(allSet.find(x => x.company_id === companyId) ?? null);
+      }
       setCategoryId(prev =>
         prev === 'ALL' || (prev && m.categories.some(c => c.id === prev))
           ? prev
@@ -226,11 +268,17 @@ export function MenuPanel({
     } catch (e) {
       setFeedback({ tone: 'error', text: hospErrorMessage(e) });
     }
-  }, [companyId]);
+  }, [companyId, settings]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const activeSettings = settings ?? localSettings;
+  const clientMenuCfg = useMemo(
+    () => extractClientMenuConfig(activeSettings?.promo_slides),
+    [activeSettings?.promo_slides]
+  );
 
   const run = async (fn: () => Promise<void>, success?: string) => {
     setFeedback(null);
@@ -243,17 +291,34 @@ export function MenuPanel({
     }
   };
 
+  const handleSyncFullCatalogNow = async () => {
+    setSyncingAllNow(true);
+    setFeedback(null);
+    try {
+      const res = await syncFullMenuToAllCompanies(companyId);
+      await load();
+      setFeedback({
+        tone: 'success',
+        text: `تم توحيد ومزامنة المنيو والترتيب والتصنيفات وأوقات العمل بالكامل عبر (${res.syncedCompanies + 1}) شركات.`,
+      });
+    } catch (e) {
+      setFeedback({ tone: 'error', text: hospErrorMessage(e) });
+    } finally {
+      setSyncingAllNow(false);
+    }
+  };
+
   const handleSeedSaudiMenu = async () => {
     setSeeding(true);
     setFeedback(null);
     try {
-      const res = await seedDefaultSaudiMenu(companyId);
+      const res = await seedDefaultSaudiMenu(companyId, { syncAllCompanies });
       await load();
       setFeedback({
         tone: 'success',
         text:
           res.added_items > 0
-            ? `تم تجهيز قائمة الضيافة السعودية الافتراضية (${res.added_items} صنفا بالصور والأيقونات والتخصيصات والأقسام).`
+            ? `تم تجهيز قائمة الضيافة السعودية الافتراضية (${res.added_items} صنفا بالصور والأيقونات والتخصيصات)${syncAllCompanies ? ' لجميع الشركات' : ''}.`
             : 'جميع أصناف القائمة السعودية الافتراضية موجودة بالفعل.',
       });
     } catch (e) {
@@ -267,13 +332,13 @@ export function MenuPanel({
     setSeedingRecipes(true);
     setFeedback(null);
     try {
-      const res = await seedDefaultIngredients(companyId, overwrite);
+      const res = await seedDefaultIngredients(companyId, overwrite, { syncAllCompanies });
       await load();
       setFeedback({
         tone: 'success',
         text:
           res.added_items > 0
-            ? `تم تجهيز مقادير المواد الخام تلقائيا لعدد (${res.added_items}) صنفا (${res.added_rows} مكون خام).`
+            ? `تم تجهيز مقادير المواد الخام تلقائيا لعدد (${res.added_items}) صنفا${syncAllCompanies ? ' في كافة الشركات' : ''}.`
             : 'جميع الأصناف النشطة تحتوي على مقادير مواد خام بالفعل.',
       });
     } catch (e) {
@@ -292,7 +357,7 @@ export function MenuPanel({
         includeMenu: cloneModal.includeMenu,
         includeIngredients: cloneModal.includeIngredients,
         includePromos: cloneModal.includePromos,
-        overwritePrices: cloneModal.overwritePrices,
+        overwritePrices: cloneModal.overwriteDetails,
       });
       setCloneModal(null);
       setFeedback({
@@ -302,7 +367,97 @@ export function MenuPanel({
     });
   };
 
-  const categories = menu.categories.filter(c => showArchived || !c.archived_at);
+  const categories = useMemo(
+    () =>
+      [...menu.categories]
+        .filter(c => showArchived || !c.archived_at)
+        .sort((a, b) => a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar')),
+    [menu.categories, showArchived]
+  );
+
+  const activeCategories = useMemo(
+    () =>
+      [...menu.categories]
+        .filter(c => !c.archived_at)
+        .sort((a, b) => a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar')),
+    [menu.categories]
+  );
+
+  const visibleToClientCount = useMemo(
+    () => activeCategories.filter(c => isCategoryVisibleToClient(c, clientMenuCfg)).length,
+    [activeCategories, clientMenuCfg]
+  );
+
+  const updateClientConfig = async (nextConfig: HospClientMenuConfig, successText?: string) => {
+    setFeedback(null);
+    try {
+      const saved = await saveClientMenuConfig(companyId, nextConfig, { syncAllCompanies });
+      setLocalSettings(saved);
+      onSettingsSaved?.(saved);
+      if (successText) setFeedback({ tone: 'success', text: successText });
+    } catch (e) {
+      setFeedback({ tone: 'error', text: hospErrorMessage(e) });
+    }
+  };
+
+  const toggleCategoryClientVisibility = (cat: HospCategory) => {
+    const currentlyVisible = isCategoryVisibleToClient(cat, clientMenuCfg);
+    const catKey = normalizeHospNameKey(cat.name_ar);
+    const nextHiddenNames = currentlyVisible
+      ? Array.from(new Set([...clientMenuCfg.hidden_category_names_ar, catKey]))
+      : clientMenuCfg.hidden_category_names_ar.filter(n => n !== catKey);
+    const nextHiddenIds = currentlyVisible
+      ? Array.from(new Set([...clientMenuCfg.hidden_category_ids, cat.id]))
+      : clientMenuCfg.hidden_category_ids.filter(id => id !== cat.id);
+
+    const nextDefault =
+      currentlyVisible &&
+      clientMenuCfg.default_category_name_ar &&
+      normalizeHospNameKey(clientMenuCfg.default_category_name_ar) === catKey
+        ? null
+        : clientMenuCfg.default_category_name_ar;
+
+    void updateClientConfig(
+      {
+        ...clientMenuCfg,
+        hidden_category_names_ar: nextHiddenNames,
+        hidden_category_ids: nextHiddenIds,
+        default_category_name_ar: nextDefault,
+      },
+      currentlyVisible
+        ? `تم إخفاء تصنيف "${cat.name_ar}" عن تابلت العميل${syncAllCompanies ? ' في كافة الشركات' : ''}.`
+        : `تم إظهار تصنيف "${cat.name_ar}" على تابلت العميل${syncAllCompanies ? ' في كافة الشركات' : ''}.`
+    );
+  };
+
+  const showAllCategoriesToClient = () => {
+    void updateClientConfig(
+      {
+        ...clientMenuCfg,
+        hidden_category_names_ar: [],
+        hidden_category_ids: [],
+      },
+      `تم إظهار جميع التصنيفات على تابلت العميل${syncAllCompanies ? ' في كافة الشركات' : ''}.`
+    );
+  };
+
+  const handleMoveCategory = async (targetCatId: string, target: 'up' | 'down' | number) => {
+    const reordered = moveOrderableItem(activeCategories, targetCatId, target);
+    const orderMap = new Map(reordered.map((c, idx) => [c.id, idx]));
+    setMenu(prev => ({
+      ...prev,
+      categories: prev.categories.map(c =>
+        orderMap.has(c.id) ? { ...c, sort_order: orderMap.get(c.id)! } : c
+      ),
+    }));
+    try {
+      await reorderCategories(companyId, reordered.map(c => c.id), { syncAllCompanies });
+    } catch (e) {
+      setFeedback({ tone: 'error', text: hospErrorMessage(e) });
+      await load();
+    }
+  };
+
   const ingredientsList = menu.ingredients ?? [];
   const unavailableTotalCount = useMemo(
     () => menu.items.filter(i => !i.archived_at && !i.is_available).length,
@@ -319,7 +474,6 @@ export function MenuPanel({
       if (availabilityFilter === 'available' && !i.is_available) return false;
       if (availabilityFilter === 'unavailable' && i.is_available) return false;
       if (stationFilter && i.station_id !== stationFilter) return false;
-      if (qualityFilter === 'zero_cost' && i.unit_cost > 0) return false;
       if (qualityFilter === 'no_image' && Boolean(i.image_url?.trim())) return false;
       if (qualityFilter === 'no_mods' && menu.groups.some(g => g.menu_item_id === i.id)) return false;
       if (qualityFilter === 'no_recipe' && ingredientsList.some(ing => ing.menu_item_id === i.id)) return false;
@@ -334,7 +488,6 @@ export function MenuPanel({
     });
 
     return [...filtered].sort((a, b) => {
-      if (sortBy === 'cost_desc') return b.unit_cost - a.unit_cost;
       if (sortBy === 'prep_asc') return (a.prep_minutes ?? 5) - (b.prep_minutes ?? 5);
       if (sortBy === 'name') return a.name_ar.localeCompare(b.name_ar, 'ar');
       return a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar');
@@ -351,6 +504,57 @@ export function MenuPanel({
     sortBy,
     itemSearch,
   ]);
+
+  const handleMoveMenuItem = async (targetItemId: string, target: 'up' | 'down' | string) => {
+    if (sortBy !== 'order') {
+      setSortBy('order');
+    }
+    const visibleIdx = items.findIndex(i => i.id === targetItemId);
+    if (visibleIdx < 0) return;
+
+    let neighborId: string | undefined;
+    let placeAfter = false;
+    if (target === 'up') {
+      if (visibleIdx === 0) return;
+      neighborId = items[visibleIdx - 1]?.id;
+      placeAfter = false;
+    } else if (target === 'down') {
+      if (visibleIdx >= items.length - 1) return;
+      neighborId = items[visibleIdx + 1]?.id;
+      placeAfter = true;
+    } else {
+      if (target === targetItemId) return;
+      const dstVisibleIdx = items.findIndex(i => i.id === target);
+      if (dstVisibleIdx < 0) return;
+      neighborId = target;
+      placeAfter = dstVisibleIdx > visibleIdx;
+    }
+    if (!neighborId) return;
+
+    const allActiveSorted = [...menu.items]
+      .filter(i => !i.archived_at)
+      .sort((a, b) => a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar'));
+    const srcGlobalIdx = allActiveSorted.findIndex(i => i.id === targetItemId);
+    if (srcGlobalIdx < 0) return;
+    const [moved] = allActiveSorted.splice(srcGlobalIdx, 1);
+    const neighborGlobalIdx = allActiveSorted.findIndex(i => i.id === neighborId);
+    if (neighborGlobalIdx < 0) return;
+    allActiveSorted.splice(placeAfter ? neighborGlobalIdx + 1 : neighborGlobalIdx, 0, moved);
+
+    const normalized = allActiveSorted.map((it, idx) => ({ ...it, sort_order: idx }));
+    const orderMap = new Map(normalized.map(it => [it.id, it.sort_order]));
+    setMenu(prev => ({
+      ...prev,
+      items: prev.items.map(it => (orderMap.has(it.id) ? { ...it, sort_order: orderMap.get(it.id)! } : it)),
+    }));
+
+    try {
+      await reorderMenuItems(companyId, normalized.map(it => it.id), { syncAllCompanies });
+    } catch (e) {
+      setFeedback({ tone: 'error', text: hospErrorMessage(e) });
+      await load();
+    }
+  };
 
   const hasActiveFilters =
     Boolean(itemSearch.trim()) ||
@@ -376,7 +580,7 @@ export function MenuPanel({
     setFeedback(null);
     try {
       if (!window.confirm(`حذف التصنيف "${cat.name_ar}" نهائيا؟`)) return;
-      await reassignAndDeleteAdmin(companyId, 'category', cat.id, null);
+      await reassignAndDeleteAdmin(companyId, 'category', cat.id, null, { syncAllCompanies });
       setCategoryId('ALL');
       setFeedback({ tone: 'success', text: `تم حذف التصنيف "${cat.name_ar}" نهائيا.` });
       await load();
@@ -395,7 +599,7 @@ export function MenuPanel({
     setFeedback(null);
     try {
       if (!window.confirm(`حذف الصنف "${item.name_ar}" نهائيا؟`)) return;
-      await reassignAndDeleteAdmin(companyId, 'menu_item', item.id, null);
+      await reassignAndDeleteAdmin(companyId, 'menu_item', item.id, null, { syncAllCompanies });
       setFeedback({ tone: 'success', text: `تم حذف الصنف "${item.name_ar}" نهائيا.` });
       await load();
     } catch {
@@ -416,7 +620,8 @@ export function MenuPanel({
         companyId,
         reassignModal.entity,
         reassignModal.sourceId,
-        reassignModal.targetId || null
+        reassignModal.targetId || null,
+        { syncAllCompanies }
       );
       if (reassignModal.entity === 'category' && categoryId === reassignModal.sourceId) {
         setCategoryId(reassignModal.targetId || 'ALL');
@@ -433,7 +638,7 @@ export function MenuPanel({
     if (selectedItemIds.length === 0) return;
     if (
       !window.confirm(
-        `حذف (${selectedItemIds.length}) صنف محدد نهائيا؟ (الأصناف المرتبطة بطلبات تاريخية ستؤرشف تلقائيا للحفاظ على سجل التكلفة)`
+        `حذف (${selectedItemIds.length}) صنف محدد نهائيا؟ (الأصناف المرتبطة بطلبات تاريخية ستؤرشف تلقائيا للحفاظ على سجل الطلبات)`
       )
     ) {
       return;
@@ -443,10 +648,10 @@ export function MenuPanel({
       let archived = 0;
       for (const id of selectedItemIds) {
         try {
-          await reassignAndDeleteAdmin(companyId, 'menu_item', id, null);
+          await reassignAndDeleteAdmin(companyId, 'menu_item', id, null, { syncAllCompanies });
           deleted += 1;
         } catch {
-          await setArchived('hosp_menu_items', id, true);
+          await setArchived('hosp_menu_items', id, true, { syncAllCompanies });
           archived += 1;
         }
       }
@@ -461,7 +666,7 @@ export function MenuPanel({
   const handleBulkMoveStation = (targetStationId: string) => {
     if (!targetStationId || selectedItemIds.length === 0) return;
     void run(async () => {
-      await bulkUpdateMenuItems(selectedItemIds, { station_id: targetStationId });
+      await bulkUpdateMenuItems(selectedItemIds, { station_id: targetStationId }, { syncAllCompanies });
       setSelectedItemIds([]);
     }, `تم نقل (${selectedItemIds.length}) صنف إلى القسم المحدد.`);
   };
@@ -469,21 +674,9 @@ export function MenuPanel({
   const handleBulkMoveCategory = (targetCatId: string) => {
     if (!targetCatId || selectedItemIds.length === 0) return;
     void run(async () => {
-      await bulkUpdateMenuItems(selectedItemIds, { category_id: targetCatId });
+      await bulkUpdateMenuItems(selectedItemIds, { category_id: targetCatId }, { syncAllCompanies });
       setSelectedItemIds([]);
     }, `تم نقل (${selectedItemIds.length}) صنف إلى التصنيف المحدد.`);
-  };
-
-  const handleBulkCost = () => {
-    if (selectedItemIds.length === 0) return;
-    const raw = window.prompt(`أدخل تكلفة الوحدة الجديدة (⃁) لعدد (${selectedItemIds.length}) صنف محدد:`, '3.50');
-    if (raw === null) return;
-    const val = Number(raw);
-    if (Number.isNaN(val) || val < 0) return;
-    void run(async () => {
-      await bulkUpdateMenuItems(selectedItemIds, { unit_cost: val });
-      setSelectedItemIds([]);
-    }, `تم تحديث التكلفة لعدد (${selectedItemIds.length}) صنف.`);
   };
 
   const submitCategory = () => {
@@ -492,10 +685,12 @@ export function MenuPanel({
       return;
     }
     void run(async () => {
-      const saved = await saveCategory(companyId, categoryDraft, categoryDraft.id || undefined);
+      const saved = await saveCategory(companyId, categoryDraft, categoryDraft.id || undefined, {
+        syncAllCompanies,
+      });
       setCategoryId(saved.id);
       setCategoryDraft({ id: '', name_ar: '', name_en: '', icon_key: 'hot_coffee', sort_order: 0 });
-    }, 'تم حفظ التصنيف.');
+    }, syncAllCompanies ? 'تم حفظ التصنيف وتعميمه على كافة الشركات.' : 'تم حفظ التصنيف.');
   };
 
   const submitItem = () => {
@@ -505,10 +700,18 @@ export function MenuPanel({
       return;
     }
     void run(async () => {
-      await saveMenuItem(companyId, itemDraft, itemEditingId ?? undefined);
+      await saveMenuItem(
+        companyId,
+        {
+          ...itemDraft,
+          unit_cost: 0,
+        },
+        itemEditingId ?? undefined,
+        { syncAllCompanies }
+      );
       setItemDraft(null);
       setItemEditingId(null);
-    }, 'تم حفظ الصنف.');
+    }, syncAllCompanies ? 'تم حفظ الصنف ومزامنته على كافة الشركات.' : 'تم حفظ الصنف.');
   };
 
   const editItem = (item: HospMenuItem) => {
@@ -522,7 +725,7 @@ export function MenuPanel({
       image_url: item.image_url ?? '',
       icon_key: item.icon_key ?? 'hot_coffee',
       prep_minutes: item.prep_minutes ?? 5,
-      unit_cost: item.unit_cost,
+      unit_cost: 0,
       is_available: item.is_available,
       sort_order: item.sort_order,
     });
@@ -533,50 +736,83 @@ export function MenuPanel({
       {feedback && <Notice tone={feedback.tone}>{feedback.text}</Notice>}
 
       {canManage && (
-        <Card className="flex flex-wrap items-center justify-between gap-3 bg-[#fafafa]">
-          <div>
-            <div className="text-sm font-semibold">تجهيز المنيو السعودي، مقادير المواد الخام، والنسخ بين شركات المجموعة</div>
-            <div className="text-xs text-[#707070]">
-              توليد القائمة الافتراضية (24 صنفا)، تعبئة مقادير استهلاك البن والحليب والتمر للتقارير، أو نسخ المنيو والعروض من شركة شقيقة بضغطة واحدة.
+        <Card className="flex flex-col gap-3 bg-[#fafafa]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <img
+                src="/hospitality/illustrations/digital-tablet-menu.svg"
+                alt="قائمة الضيافة الرقمية"
+                className="hidden h-14 w-20 shrink-0 rounded-2xl border border-[#e6e6e6] bg-white object-cover sm:block"
+              />
+              <div>
+                <div className="text-sm font-semibold text-[#141414]">
+                  إدارة المنيو الموحد، الترتيب، والتحكم بتصنيفات العميل عبر كافة الشركات
+                </div>
+                <div className="text-xs text-[#707070]">
+                  عند تفعيل التعديل الموحد، أي تعديل على الأصناف أو الترتيب أو إظهار/إخفاء التصنيفات للعميل يطبق على كل الشركات مرة واحدة.
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#e0e0e0] bg-white px-4 py-2 text-xs font-semibold text-[#141414]">
+                <input
+                  type="checkbox"
+                  checked={syncAllCompanies}
+                  onChange={e => setSyncAllCompanies(e.target.checked)}
+                />
+                <span>{syncAllCompanies ? 'التعديل الموحد مفعل لكل الشركات' : 'تعديل الشركة الحالية فقط'}</span>
+              </label>
+
+              <Button variant="outline" disabled={syncingAllNow} onClick={() => void handleSyncFullCatalogNow()}>
+                <RefreshCw className={`h-4 w-4 ${syncingAllNow ? 'animate-spin' : ''}`} />
+                {syncingAllNow ? 'جار توحيد كافة الشركات...' : 'مزامنة المنيو والأوقات لكل الشركات الآن'}
+              </Button>
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {unavailableTotalCount > 0 && (
-              <Button
-                onClick={() =>
-                  void run(
-                    () => enableAllCompanyMenuItems(companyId),
-                    `تمت إعادة إتاحة جميع الأصناف المتوقفة (${unavailableTotalCount}).`
-                  )
-                }
-              >
-                إعادة إتاحة الأصناف المتوقفة ({unavailableTotalCount})
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#ececec] pt-3">
+            <span className="text-xs text-[#707070]">
+              أدوات التجهيز السريع للقائمة والصور ومقادير استهلاك المواد الخام:
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {unavailableTotalCount > 0 && (
+                <Button
+                  onClick={() =>
+                    void run(
+                      () => enableAllCompanyMenuItems(companyId, { syncAllCompanies }),
+                      `تمت إعادة إتاحة جميع الأصناف المتوقفة (${unavailableTotalCount}).`
+                    )
+                  }
+                >
+                  إعادة إتاحة الأصناف المتوقفة ({unavailableTotalCount})
+                </Button>
+              )}
+              <Button variant="outline" disabled={seedingRecipes} onClick={() => void handleSeedRecipes(false)}>
+                <Layers className="h-4 w-4" />
+                {seedingRecipes ? 'جار تجهيز المقادير...' : 'تعبئة مقادير المواد الخام تلقائيا'}
               </Button>
-            )}
-            <Button variant="outline" disabled={seedingRecipes} onClick={() => void handleSeedRecipes(false)}>
-              <Layers className="h-4 w-4" />
-              {seedingRecipes ? 'جار تجهيز المقادير...' : 'تعبئة مقادير المواد الخام تلقائيا'}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => {
-                const other = cloneSourceOptions[0]?.id ?? HOSP_COMPANY_IDS.find(c => c !== companyId) ?? 'SAF';
-                setCloneModal({
-                  sourceCompanyId: other,
-                  includeMenu: true,
-                  includeIngredients: true,
-                  includePromos: true,
-                  overwritePrices: false,
-                });
-              }}
-            >
-              <CopyPlus className="h-4 w-4" />
-              نسخ المنيو والعروض من شركة شقيقة
-            </Button>
-            <Button variant="outline" disabled={seeding} onClick={() => void handleSeedSaudiMenu()}>
-              <WandSparkles className="h-4 w-4" />
-              {seeding ? 'جار التجهيز...' : 'القائمة السعودية الافتراضية (24 صنفا)'}
-            </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const other = cloneSourceOptions[0]?.id ?? HOSP_COMPANY_IDS.find(c => c !== companyId) ?? 'SAF';
+                  setCloneModal({
+                    sourceCompanyId: other,
+                    includeMenu: true,
+                    includeIngredients: true,
+                    includePromos: true,
+                    overwriteDetails: true,
+                  });
+                }}
+              >
+                <CopyPlus className="h-4 w-4" />
+                نسخ من شركة شقيقة
+              </Button>
+              <Button variant="outline" disabled={seeding} onClick={() => void handleSeedSaudiMenu()}>
+                <WandSparkles className="h-4 w-4" />
+                {seeding ? 'جار التجهيز...' : 'القائمة السعودية الافتراضية (24 صنفا)'}
+              </Button>
+            </div>
           </div>
         </Card>
       )}
@@ -585,16 +821,93 @@ export function MenuPanel({
         <Notice>أضف قسما واحدا على الأقل (بار أو مطبخ) أو اضغط زر القائمة السعودية الافتراضية أعلاه.</Notice>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[290px_1fr]">
+      <div className="grid gap-4 lg:grid-cols-[340px_1fr]">
         <Card>
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-base font-semibold">التصنيفات</h3>
+          <div className="mb-2 flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-semibold">التصنيفات وعرض العميل</h3>
+              <p className="text-[11px] text-[#707070]">
+                اسحب أو استخدم الأسهم للترتيب، وأيقونة العين لإظهار/إخفاء التصنيف للعميل.
+              </p>
+            </div>
             <label className="flex items-center gap-1.5 text-xs text-[#707070]">
               <input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />
               المؤرشف
             </label>
           </div>
-          <ul className="mb-4 flex flex-col gap-1">
+
+          {/* Supervisor Client Category Display Preferences */}
+          <div className="mb-3 flex flex-col gap-2 rounded-2xl bg-[#f3f3f3] p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#141414]">
+                التصنيفات الظاهرة للعميل ({visibleToClientCount} من {activeCategories.length})
+              </span>
+              {canManage && visibleToClientCount < activeCategories.length && (
+                <button
+                  type="button"
+                  onClick={showAllCategoriesToClient}
+                  className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-[#141414] hover:bg-[#141414] hover:text-white"
+                >
+                  إظهار الكل
+                </button>
+              )}
+            </div>
+
+            {canManage && (
+              <>
+                <label className="flex cursor-pointer items-center gap-2 font-medium text-[#141414]">
+                  <input
+                    type="checkbox"
+                    checked={clientMenuCfg.show_all_tab}
+                    onChange={e =>
+                      void updateClientConfig(
+                        {
+                          ...clientMenuCfg,
+                          show_all_tab: e.target.checked,
+                        },
+                        e.target.checked
+                          ? 'تم تفعيل تبويب (الكل) على شاشة العميل.'
+                          : 'تم إخفاء تبويب (الكل) بحيث يختار العميل مباشرة من التصنيفات المعروضة.'
+                      )
+                    }
+                  />
+                  <span>إظهار تبويب "الكل" على تابلت العميل</span>
+                </label>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#707070]">يفتح للعميل على:</span>
+                  <select
+                    value={clientMenuCfg.default_category_name_ar ?? ''}
+                    onChange={e =>
+                      void updateClientConfig(
+                        {
+                          ...clientMenuCfg,
+                          default_category_name_ar: e.target.value || null,
+                        },
+                        'تم حفظ التصنيف الافتراضي عند فتح تابلت العميل.'
+                      )
+                    }
+                    className="max-w-[185px] flex-1 rounded-xl bg-white px-2.5 py-1 text-xs font-semibold text-[#141414] outline-none"
+                  >
+                    {clientMenuCfg.show_all_tab ? (
+                      <option value="">تبويب (الكل)</option>
+                    ) : (
+                      <option value="">أول تصنيف ظاهر بالترتيب</option>
+                    )}
+                    {activeCategories
+                      .filter(c => isCategoryVisibleToClient(c, clientMenuCfg))
+                      .map(c => (
+                        <option key={c.id} value={c.name_ar}>
+                          {c.name_ar}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </>
+            )}
+          </div>
+
+          <ul className="mb-4 flex flex-col gap-1.5">
             <li>
               <button
                 type="button"
@@ -607,32 +920,122 @@ export function MenuPanel({
                 <span className="text-xs opacity-80">{menu.items.filter(i => showArchived || !i.archived_at).length}</span>
               </button>
             </li>
-            {categories.map(c => (
-              <li key={c.id}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCategoryId(c.id);
-                    if (availabilityFilter === 'unavailable') setAvailabilityFilter('all');
+            {categories.map(c => {
+              const activeIdx = activeCategories.findIndex(ac => ac.id === c.id);
+              const visibleForClient = !c.archived_at && isCategoryVisibleToClient(c, clientMenuCfg);
+              const isSelected = categoryId === c.id && availabilityFilter !== 'unavailable';
+              return (
+                <li
+                  key={c.id}
+                  draggable={canManage && !c.archived_at}
+                  onDragStart={() => setDraggingCatId(c.id)}
+                  onDragOver={e => {
+                    if (canManage && draggingCatId && draggingCatId !== c.id && !c.archived_at) {
+                      e.preventDefault();
+                    }
                   }}
-                  className={`flex w-full items-center justify-between rounded-2xl px-3 py-2.5 text-right text-sm font-semibold ${
-                    categoryId === c.id && availabilityFilter !== 'unavailable' ? 'bg-[#141414] text-white' : 'hover:bg-[#f3f3f3]'
+                  onDrop={e => {
+                    e.preventDefault();
+                    if (canManage && draggingCatId && draggingCatId !== c.id && activeIdx >= 0) {
+                      void handleMoveCategory(draggingCatId, activeIdx);
+                    }
+                    setDraggingCatId(null);
+                  }}
+                  onDragEnd={() => setDraggingCatId(null)}
+                  className={`flex items-center gap-1 rounded-2xl p-1 transition ${
+                    isSelected
+                      ? 'bg-[#141414] text-white'
+                      : !visibleForClient && !c.archived_at
+                        ? 'border border-dashed border-[#d8d8d8] bg-[#fafafa] text-[#707070]'
+                        : 'bg-[#f8f8f8] hover:bg-[#f0f0f0]'
                   }`}
                 >
-                  <span className="flex items-center gap-2">
-                    <HospGlyph icon={c.icon_key} className="h-4 w-4" />
-                    <span>{c.name_ar}</span>
-                  </span>
-                  {c.archived_at ? (
-                    <span className="text-xs opacity-70">مؤرشف</span>
-                  ) : (
-                    <span className="text-xs opacity-70">
-                      {menu.items.filter(i => i.category_id === c.id && !i.archived_at).length}
-                    </span>
+                  {canManage && !c.archived_at && (
+                    <div className="flex flex-col items-center">
+                      <button
+                        type="button"
+                        disabled={activeIdx <= 0}
+                        onClick={() => void handleMoveCategory(c.id, 'up')}
+                        title="تحريك لأعلى"
+                        aria-label={`تحريك تصنيف ${c.name_ar} لأعلى`}
+                        className="rounded-md p-0.5 opacity-75 hover:opacity-100 disabled:opacity-25"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={activeIdx < 0 || activeIdx >= activeCategories.length - 1}
+                        onClick={() => void handleMoveCategory(c.id, 'down')}
+                        title="تحريك لأسفل"
+                        aria-label={`تحريك تصنيف ${c.name_ar} لأسفل`}
+                        className="rounded-md p-0.5 opacity-75 hover:opacity-100 disabled:opacity-25"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   )}
-                </button>
-              </li>
-            ))}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategoryId(c.id);
+                      if (availabilityFilter === 'unavailable') setAvailabilityFilter('all');
+                    }}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2 py-2 text-right text-sm font-semibold"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {activeIdx >= 0 && (
+                        <span
+                          className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1 text-[10px] font-bold ${
+                            isSelected ? 'bg-white/20 text-white' : 'bg-[#e6e6e6] text-[#141414]'
+                          }`}
+                        >
+                          {activeIdx + 1}
+                        </span>
+                      )}
+                      <HospGlyph icon={c.icon_key} className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{c.name_ar}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {!visibleForClient && !c.archived_at && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            isSelected ? 'bg-white/20 text-white' : 'bg-[#fff4e5] text-[#8a4b00]'
+                          }`}
+                        >
+                          مخفي
+                        </span>
+                      )}
+                      {c.archived_at ? (
+                        <span className="text-xs opacity-70">مؤرشف</span>
+                      ) : (
+                        <span className="text-xs opacity-75">
+                          {menu.items.filter(i => i.category_id === c.id && !i.archived_at).length}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+
+                  {canManage && !c.archived_at && (
+                    <button
+                      type="button"
+                      onClick={() => toggleCategoryClientVisibility(c)}
+                      title={visibleForClient ? 'ظاهر للعميل (اضغط لإخفائه عن تابلت العميل)' : 'مخفي عن العميل (اضغط لإظهاره للعميل)'}
+                      aria-label={visibleForClient ? `إخفاء ${c.name_ar} عن العميل` : `إظهار ${c.name_ar} للعميل`}
+                      className={`shrink-0 rounded-xl p-2 transition ${
+                        isSelected
+                          ? 'hover:bg-white/15'
+                          : visibleForClient
+                            ? 'text-[#141414] hover:bg-white'
+                            : 'text-[#8a4b00] hover:bg-white'
+                      }`}
+                    >
+                      {visibleForClient ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
             {categories.length === 0 && <EmptyRow>لا توجد تصنيفات.</EmptyRow>}
           </ul>
 
@@ -691,11 +1094,17 @@ export function MenuPanel({
               {categoryId && categoryId !== 'ALL' && (
                 <div className="flex flex-wrap gap-2">
                   {menu.categories.find(c => c.id === categoryId)?.archived_at ? (
-                    <Button variant="outline" onClick={() => void run(() => setArchived('hosp_categories', categoryId, false), 'تمت الاستعادة.')}>
+                    <Button
+                      variant="outline"
+                      onClick={() => void run(() => setArchived('hosp_categories', categoryId, false, { syncAllCompanies }), 'تمت الاستعادة.')}
+                    >
                       استعادة التصنيف
                     </Button>
                   ) : (
-                    <Button variant="outline" onClick={() => void run(() => setArchived('hosp_categories', categoryId, true), 'تمت أرشفة التصنيف.')}>
+                    <Button
+                      variant="outline"
+                      onClick={() => void run(() => setArchived('hosp_categories', categoryId, true, { syncAllCompanies }), 'تمت أرشفة التصنيف.')}
+                    >
                       أرشفة التصنيف
                     </Button>
                   )}
@@ -761,15 +1170,16 @@ export function MenuPanel({
               )}
               {canManage && (
                 <Button
-                  disabled={menu.categories.filter(c => !c.archived_at).length === 0 || stations.length === 0}
+                  disabled={activeCategories.length === 0 || stations.length === 0}
                   onClick={() => {
                     setItemEditingId(null);
                     const targetCatId =
-                      categoryId && categoryId !== 'ALL'
-                        ? categoryId
-                        : menu.categories.find(c => !c.archived_at)?.id ?? '';
+                      categoryId && categoryId !== 'ALL' ? categoryId : activeCategories[0]?.id ?? '';
                     const cat = menu.categories.find(c => c.id === targetCatId);
-                    setItemDraft({ ...emptyItem(targetCatId, stations[0]?.id ?? ''), icon_key: cat?.icon_key ?? 'hot_coffee' });
+                    setItemDraft({
+                      ...emptyItem(targetCatId, stations[0]?.id ?? ''),
+                      icon_key: cat?.icon_key ?? 'hot_coffee',
+                    });
                   }}
                 >
                   إضافة صنف
@@ -799,9 +1209,6 @@ export function MenuPanel({
                 <FilterChip active={qualityFilter === 'no_recipe'} onClick={() => setQualityFilter('no_recipe')}>
                   بدون مقادير خام
                 </FilterChip>
-                <FilterChip active={qualityFilter === 'zero_cost'} onClick={() => setQualityFilter('zero_cost')}>
-                  بتكلفة صفرية
-                </FilterChip>
                 <FilterChip active={qualityFilter === 'no_mods'} onClick={() => setQualityFilter('no_mods')}>
                   بدون تخصيصات
                 </FilterChip>
@@ -811,7 +1218,7 @@ export function MenuPanel({
               </div>
             </div>
 
-            <div className="grid gap-2 md:grid-cols-[1fr_220px]">
+            <div className="grid gap-2 md:grid-cols-[1fr_240px]">
               <div className="relative">
                 <Search className="pointer-events-none absolute right-3.5 top-3 h-4 w-4 text-[#707070]" />
                 <TextInput
@@ -826,8 +1233,7 @@ export function MenuPanel({
                 onChange={e => setSortBy(e.target.value as typeof sortBy)}
                 className="bg-white"
               >
-                <option value="order">الترتيب: العرض الافتراضي</option>
-                <option value="cost_desc">الترتيب: الأعلى تكلفة</option>
+                <option value="order">الترتيب: ترتيب المنيو المخصص للعميل</option>
                 <option value="prep_asc">الترتيب: الأسرع تحضيرا</option>
                 <option value="name">الترتيب: الأبجدية</option>
               </SelectInput>
@@ -866,20 +1272,18 @@ export function MenuPanel({
                   className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-[#141414]"
                 >
                   <option value="">نقل لتصنيف...</option>
-                  {menu.categories
-                    .filter(c => !c.archived_at)
-                    .map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.name_ar}
-                      </option>
-                    ))}
+                  {activeCategories.map(c => (
+                    <option key={c.id} value={c.id}>
+                      {c.name_ar}
+                    </option>
+                  ))}
                 </select>
                 <Button
                   variant="soft"
                   className="px-3 py-1 text-xs"
                   onClick={() =>
                     void run(async () => {
-                      await bulkUpdateMenuItems(selectedItemIds, { is_available: true });
+                      await bulkUpdateMenuItems(selectedItemIds, { is_available: true }, { syncAllCompanies });
                       setSelectedItemIds([]);
                     }, 'تمت إتاحة الأصناف المحددة.')
                   }
@@ -891,22 +1295,19 @@ export function MenuPanel({
                   className="px-3 py-1 text-xs"
                   onClick={() =>
                     void run(async () => {
-                      await bulkUpdateMenuItems(selectedItemIds, { is_available: false });
+                      await bulkUpdateMenuItems(selectedItemIds, { is_available: false }, { syncAllCompanies });
                       setSelectedItemIds([]);
                     }, 'تم إيقاف الأصناف المحددة.')
                   }
                 >
                   إيقاف (نفد)
                 </Button>
-                <Button variant="soft" className="px-3 py-1 text-xs" onClick={handleBulkCost}>
-                  تعديل التكلفة
-                </Button>
                 <Button
                   variant="soft"
                   className="px-3 py-1 text-xs"
                   onClick={() =>
                     void run(async () => {
-                      await bulkUpdateMenuItems(selectedItemIds, { archived: true });
+                      await bulkUpdateMenuItems(selectedItemIds, { archived: true }, { syncAllCompanies });
                       setSelectedItemIds([]);
                     }, 'تمت أرشفة الأصناف المحددة.')
                   }
@@ -941,13 +1342,11 @@ export function MenuPanel({
                 </Field>
                 <Field label="التصنيف">
                   <SelectInput value={itemDraft.category_id} onChange={e => setItemDraft({ ...itemDraft, category_id: e.target.value })}>
-                    {menu.categories
-                      .filter(c => !c.archived_at)
-                      .map(c => (
-                        <option key={c.id} value={c.id}>
-                          {c.name_ar}
-                        </option>
-                      ))}
+                    {activeCategories.map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.name_ar}
+                      </option>
+                    ))}
                   </SelectInput>
                 </Field>
                 <Field label="الأيقونة الاحتياطية والرمزية">
@@ -962,21 +1361,6 @@ export function MenuPanel({
                     ))}
                   </SelectInput>
                 </Field>
-                <Field label="التكلفة للوحدة (للقيد الشهري)">
-                  <TextInput
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    dir="ltr"
-                    value={itemDraft.unit_cost}
-                    onChange={e => setItemDraft({ ...itemDraft, unit_cost: Number(e.target.value) })}
-                  />
-                </Field>
-                <div className="md:col-span-2">
-                  <Field label="الوصف المختصر (اختياري)">
-                    <TextInput value={itemDraft.description ?? ''} onChange={e => setItemDraft({ ...itemDraft, description: e.target.value })} />
-                  </Field>
-                </div>
                 <Field label="وقت التحضير التقديري (دقيقة)">
                   <TextInput
                     type="number"
@@ -987,6 +1371,11 @@ export function MenuPanel({
                     onChange={e => setItemDraft({ ...itemDraft, prep_minutes: Number(e.target.value) })}
                   />
                 </Field>
+                <div className="md:col-span-3">
+                  <Field label="الوصف المختصر (اختياري)">
+                    <TextInput value={itemDraft.description ?? ''} onChange={e => setItemDraft({ ...itemDraft, description: e.target.value })} />
+                  </Field>
+                </div>
                 <div className="md:col-span-3">
                   <Field label="حالة الظهور والتوفر عند الحفظ">
                     <label className="inline-flex items-center gap-2 text-sm font-normal text-[#141414]">
@@ -1000,7 +1389,7 @@ export function MenuPanel({
                   </Field>
                 </div>
                 <div className="md:col-span-3">
-                  <Field label="صورة الصنف أو رسم Lottie المتحرك">
+                  <Field label="صورة الصنف أو الرسم التوضيحي أو رسم Lottie المتحرك">
                     <ImagePickerField
                       companyId={companyId}
                       value={itemDraft.image_url}
@@ -1032,23 +1421,81 @@ export function MenuPanel({
           )}
 
           {items.length === 0 ? (
-            <EmptyRow>
-              {availabilityFilter === 'unavailable'
-                ? 'جميع الأصناف متوفرة حاليا (لا يوجد أي صنف متوقف).'
-                : categoryId
-                  ? 'لا توجد أصناف مطابقة في هذا العرض.'
-                  : 'أضف تصنيفا أو حمّل القائمة السعودية الافتراضية.'}
-            </EmptyRow>
+            <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
+              <img
+                src="/hospitality/illustrations/empty-menu-selection.svg"
+                alt="قائمة الأصناف"
+                className="h-28 w-40 rounded-2xl object-cover"
+              />
+              <p className="text-sm text-[#707070]">
+                {availabilityFilter === 'unavailable'
+                  ? 'جميع الأصناف متوفرة حاليا (لا يوجد أي صنف متوقف).'
+                  : categoryId
+                    ? 'لا توجد أصناف مطابقة في هذا العرض.'
+                    : 'أضف تصنيفا أو حمّل القائمة السعودية الافتراضية.'}
+              </p>
+            </div>
           ) : (
             <ul className="divide-y divide-[#f0f0f0]">
-              {items.map(item => {
+              {items.map((item, idx) => {
                 const itemGroupsCount = menu.groups.filter(g => g.menu_item_id === item.id).length;
                 const itemIngredients = ingredientsList.filter(ing => ing.menu_item_id === item.id);
                 const checked = selectedItemIds.includes(item.id);
+                const catObj = menu.categories.find(c => c.id === item.category_id);
+                const catHiddenFromClient = catObj ? !isCategoryVisibleToClient(catObj, clientMenuCfg) : false;
                 return (
-                  <li key={item.id} className={`py-3.5 ${checked ? 'rounded-2xl bg-[#fafafa] px-2' : ''}`}>
+                  <li
+                    key={item.id}
+                    draggable={canManage && sortBy === 'order' && !item.archived_at}
+                    onDragStart={() => setDraggingItemId(item.id)}
+                    onDragOver={e => {
+                      if (canManage && sortBy === 'order' && draggingItemId && draggingItemId !== item.id && !item.archived_at) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onDrop={e => {
+                      e.preventDefault();
+                      if (canManage && sortBy === 'order' && draggingItemId && draggingItemId !== item.id) {
+                        void handleMoveMenuItem(draggingItemId, item.id);
+                      }
+                      setDraggingItemId(null);
+                    }}
+                    onDragEnd={() => setDraggingItemId(null)}
+                    className={`py-3.5 ${checked ? 'rounded-2xl bg-[#fafafa] px-2' : ''}`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2.5">
+                        {canManage && !item.archived_at && (
+                          <div className="flex items-center gap-1">
+                            {sortBy === 'order' && (
+                              <span className="cursor-grab text-[#a0a0a0]" title="اسحب لإعادة الترتيب">
+                                <GripVertical className="h-4 w-4" />
+                              </span>
+                            )}
+                            <div className="flex flex-col items-center">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => void handleMoveMenuItem(item.id, 'up')}
+                                title="تحريك الصنف لأعلى"
+                                aria-label={`تحريك ${item.name_ar} لأعلى`}
+                                className="rounded p-0.5 text-[#141414] hover:bg-[#f0f0f0] disabled:opacity-25"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx >= items.length - 1}
+                                onClick={() => void handleMoveMenuItem(item.id, 'down')}
+                                title="تحريك الصنف لأسفل"
+                                aria-label={`تحريك ${item.name_ar} لأسفل`}
+                                className="rounded p-0.5 text-[#141414] hover:bg-[#f0f0f0] disabled:opacity-25"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         {canManage && (
                           <input
                             type="checkbox"
@@ -1066,6 +1513,9 @@ export function MenuPanel({
                         </div>
                         <div>
                           <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                            <span className="inline-flex h-5 min-w-[22px] items-center justify-center rounded-full bg-[#f0f0f0] px-1.5 text-[11px] font-bold text-[#141414]">
+                              #{idx + 1}
+                            </span>
                             <span>{item.name_ar}</span>
                             {item.name_en && <span className="text-sm font-normal text-[#707070]">/ {item.name_en}</span>}
                             {item.archived_at ? (
@@ -1075,13 +1525,14 @@ export function MenuPanel({
                             ) : (
                               <Pill tone="ok">متوفر</Pill>
                             )}
+                            {catHiddenFromClient && <Pill tone="warn">تصنيفه مخفي عن العميل</Pill>}
                             {itemGroupsCount > 0 && <Pill>{itemGroupsCount} تخصيص</Pill>}
                             {itemIngredients.length > 0 && <Pill>{itemIngredients.length} مقادير خام</Pill>}
                           </div>
                           {item.description && <div className="text-xs text-[#707070]">{item.description}</div>}
                           <div className="mt-0.5 text-xs text-[#707070]">
                             {categoryId === 'ALL' ? `${categoryName(item.category_id)} - ` : ''}
-                            {stationName(item.station_id)} - التكلفة {item.unit_cost.toFixed(2)} ⃁ - تحضير {item.prep_minutes ?? 5} د
+                            {stationName(item.station_id)} - تحضير {item.prep_minutes ?? 5} د
                           </div>
                           {item.created_at && (
                             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#707070]">
@@ -1107,7 +1558,7 @@ export function MenuPanel({
                                 className="px-3 py-1.5 text-xs"
                                 onClick={() =>
                                   void run(
-                                    () => setMenuItemAvailability(item.id, !item.is_available),
+                                    () => setMenuItemAvailability(item.id, !item.is_available, { syncAllCompanies }),
                                     item.is_available ? `تم إيقاف "${item.name_ar}" مؤقتا.` : `تمت إعادة إتاحة "${item.name_ar}".`
                                   )
                                 }
@@ -1144,7 +1595,7 @@ export function MenuPanel({
                             className="px-3 py-1.5 text-xs"
                             onClick={() =>
                               void run(
-                                () => setArchived('hosp_menu_items', item.id, !item.archived_at),
+                                () => setArchived('hosp_menu_items', item.id, !item.archived_at, { syncAllCompanies }),
                                 item.archived_at ? 'تمت الاستعادة.' : 'تمت الأرشفة.'
                               )
                             }
@@ -1162,9 +1613,23 @@ export function MenuPanel({
                         </div>
                       )}
                     </div>
-                    {expanded === item.id && <ModifierEditor companyId={companyId} item={item} menu={menu} run={run} />}
+                    {expanded === item.id && (
+                      <ModifierEditor
+                        companyId={companyId}
+                        item={item}
+                        menu={menu}
+                        syncAllCompanies={syncAllCompanies}
+                        run={run}
+                      />
+                    )}
                     {recipeExpandedId === item.id && (
-                      <RecipeEditor companyId={companyId} item={item} ingredients={itemIngredients} run={run} />
+                      <RecipeEditor
+                        companyId={companyId}
+                        item={item}
+                        ingredients={itemIngredients}
+                        syncAllCompanies={syncAllCompanies}
+                        run={run}
+                      />
                     )}
                   </li>
                 );
@@ -1221,10 +1686,10 @@ export function MenuPanel({
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
-                  checked={cloneModal.overwritePrices}
-                  onChange={e => setCloneModal({ ...cloneModal, overwritePrices: e.target.checked })}
+                  checked={cloneModal.overwriteDetails}
+                  onChange={e => setCloneModal({ ...cloneModal, overwriteDetails: e.target.checked })}
                 />
-                تحديث التكلفة والصور للأصناف المتطابقة بالاسم
+                تحديث الصور والتفاصيل للأصناف المتطابقة بالاسم
               </label>
             </div>
             <div className="mt-2 flex justify-end gap-2">
@@ -1280,7 +1745,7 @@ export function MenuPanel({
                   const table = reassignModal.entity === 'category' ? 'hosp_categories' : 'hosp_menu_items';
                   const id = reassignModal.sourceId;
                   setReassignModal(null);
-                  void run(() => setArchived(table, id, true), 'تمت الأرشفة بنجاح.');
+                  void run(() => setArchived(table, id, true, { syncAllCompanies }), 'تمت الأرشفة بنجاح.');
                 }}
               >
                 أرشفة بدلا من الحذف
@@ -1314,11 +1779,13 @@ function RecipeEditor({
   companyId,
   item,
   ingredients,
+  syncAllCompanies,
   run,
 }: {
   companyId: string;
   item: HospMenuItem;
   ingredients: HospItemIngredient[];
+  syncAllCompanies: boolean;
   run: (fn: () => Promise<void>, success?: string) => Promise<void>;
 }) {
   const [nameAr, setNameAr] = useState('');
@@ -1328,12 +1795,17 @@ function RecipeEditor({
   const addIngredient = (materialName: string, u: string, q: number) => {
     if (!materialName.trim() || q <= 0) return;
     void run(async () => {
-      await saveItemIngredient(companyId, {
-        menu_item_id: item.id,
-        material_name_ar: materialName.trim(),
-        unit: u.trim() || 'جم',
-        qty_per_unit: q,
-      });
+      await saveItemIngredient(
+        companyId,
+        {
+          menu_item_id: item.id,
+          material_name_ar: materialName.trim(),
+          unit: u.trim() || 'جم',
+          qty_per_unit: q,
+        },
+        undefined,
+        { syncAllCompanies }
+      );
       setNameAr('');
     }, 'تمت إضافة المكون الخام لمقادير الصنف.');
   };
@@ -1375,7 +1847,7 @@ function RecipeEditor({
               </span>
               <button
                 type="button"
-                onClick={() => void run(() => deleteItemIngredient(ing.id), 'تم حذف المكون الخام.')}
+                onClick={() => void run(() => deleteItemIngredient(ing.id, { syncAllCompanies }), 'تم حذف المكون الخام.')}
                 className="text-[#b42318]"
                 title="حذف المكون"
               >
@@ -1420,7 +1892,6 @@ interface ModDraftState {
   name_ar: string;
   name_en: string;
   icon_key: string;
-  extra_cost: number;
   is_default: boolean;
 }
 
@@ -1428,7 +1899,6 @@ const EMPTY_MOD_DRAFT: ModDraftState = {
   name_ar: '',
   name_en: '',
   icon_key: '',
-  extra_cost: 0,
   is_default: false,
 };
 
@@ -1436,14 +1906,22 @@ function ModifierEditor({
   companyId,
   item,
   menu,
+  syncAllCompanies,
   run,
 }: {
   companyId: string;
   item: HospMenuItem;
   menu: HospMenuData;
+  syncAllCompanies: boolean;
   run: (fn: () => Promise<void>, success?: string) => Promise<void>;
 }) {
-  const groups = menu.groups.filter(g => g.menu_item_id === item.id);
+  const groups = useMemo(
+    () =>
+      [...menu.groups]
+        .filter(g => g.menu_item_id === item.id)
+        .sort((a, b) => a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar')),
+    [menu.groups, item.id]
+  );
   const [groupDraft, setGroupDraft] = useState({ id: '', name_ar: '', name_en: '', min_select: 1, max_select: 1 });
   const [modDrafts, setModDrafts] = useState<Record<string, ModDraftState>>({});
   const [showArchivedMods, setShowArchivedMods] = useState(false);
@@ -1456,26 +1934,36 @@ function ModifierEditor({
       return;
     }
     void run(async () => {
-      const createdGroup = await saveModifierGroup(companyId, {
-        menu_item_id: item.id,
-        name_ar: tpl.group.name_ar,
-        name_en: tpl.group.name_en,
-        min_select: tpl.group.min_select,
-        max_select: tpl.group.max_select,
-        sort_order: groups.length,
-      });
+      const createdGroup = await saveModifierGroup(
+        companyId,
+        {
+          menu_item_id: item.id,
+          name_ar: tpl.group.name_ar,
+          name_en: tpl.group.name_en,
+          min_select: tpl.group.min_select,
+          max_select: tpl.group.max_select,
+          sort_order: groups.length,
+        },
+        undefined,
+        { syncAllCompanies }
+      );
       for (let idx = 0; idx < tpl.options.length; idx++) {
         const opt = tpl.options[idx];
-        await saveModifier(companyId, {
-          group_id: createdGroup.id,
-          name_ar: opt.name_ar,
-          name_en: opt.name_en,
-          icon_key: opt.icon_key,
-          extra_cost: opt.extra_cost,
-          is_default: opt.is_default,
-          is_available: true,
-          sort_order: idx,
-        });
+        await saveModifier(
+          companyId,
+          {
+            group_id: createdGroup.id,
+            name_ar: opt.name_ar,
+            name_en: opt.name_en,
+            icon_key: opt.icon_key,
+            extra_cost: 0,
+            is_default: opt.is_default,
+            is_available: true,
+            sort_order: idx,
+          },
+          undefined,
+          { syncAllCompanies }
+        );
       }
     }, `تمت إضافة قالب "${tpl.group.name_ar}" وجميع خياراته للصنف.`);
   };
@@ -1496,11 +1984,28 @@ function ModifierEditor({
             max_select: safeMax,
             sort_order: existingSort,
           },
-          groupDraft.id || undefined
+          groupDraft.id || undefined,
+          { syncAllCompanies }
         );
         setGroupDraft({ id: '', name_ar: '', name_en: '', min_select: 1, max_select: 1 });
       },
       groupDraft.id ? 'تم تحديث مجموعة التخصيص.' : 'تمت إضافة مجموعة التخصيص.'
+    );
+  };
+
+  const moveGroup = (groupId: string, dir: 'up' | 'down') => {
+    const reordered = moveOrderableItem(groups, groupId, dir);
+    void run(
+      () => reorderModifierGroups(companyId, item.id, reordered.map(g => g.id), { syncAllCompanies }),
+      'تم تحديث ترتيب مجموعات التخصيص.'
+    );
+  };
+
+  const moveModOption = (groupId: string, activeGroupMods: HospModifier[], modId: string, dir: 'up' | 'down') => {
+    const reordered = moveOrderableItem(activeGroupMods, modId, dir);
+    void run(
+      () => reorderModifiers(companyId, groupId, reordered.map(m => m.id), { syncAllCompanies }),
+      'تم تحديث ترتيب خيارات التخصيص.'
     );
   };
 
@@ -1519,7 +2024,8 @@ function ModifierEditor({
             max_select: nextMax,
             sort_order: g.sort_order,
           },
-          g.id
+          g.id,
+          { syncAllCompanies }
         ).then(() => {}),
       nextMin >= 1 ? `أصبحت مجموعة "${g.name_ar}" إلزامية.` : `أصبحت مجموعة "${g.name_ar}" اختيارية.`
     );
@@ -1537,7 +2043,7 @@ function ModifierEditor({
       async () => {
         if (isDefault && group.max_select === 1) {
           for (const other of groupMods.filter(m => m.is_default && m.id !== draft.id)) {
-            await setModifierDefault(group.id, other.id, false, 1);
+            await setModifierDefault(group.id, other.id, false, 1, { syncAllCompanies });
           }
         }
         await saveModifier(
@@ -1547,12 +2053,13 @@ function ModifierEditor({
             name_ar: name,
             name_en: draft.name_en.trim() || null,
             icon_key: draft.icon_key || null,
-            extra_cost: Number(draft.extra_cost) || 0,
+            extra_cost: 0,
             is_default: isDefault,
             is_available: existing ? existing.is_available !== false : true,
             sort_order: existing?.sort_order ?? groupMods.length,
           },
-          draft.id
+          draft.id,
+          { syncAllCompanies }
         );
         setModDrafts(d => ({ ...d, [group.id]: EMPTY_MOD_DRAFT }));
       },
@@ -1568,7 +2075,6 @@ function ModifierEditor({
         name_ar: m.name_ar,
         name_en: m.name_en ?? '',
         icon_key: m.icon_key ?? '',
-        extra_cost: m.extra_cost,
         is_default: m.is_default,
       },
     }));
@@ -1605,13 +2111,36 @@ function ModifierEditor({
         </p>
       )}
 
-      {groups.map(g => {
-        const mods = menu.modifiers.filter(m => m.group_id === g.id && (showArchivedMods || !m.archived_at));
+      {groups.map((g, gIdx) => {
+        const mods = [...menu.modifiers]
+          .filter(m => m.group_id === g.id && (showArchivedMods || !m.archived_at))
+          .sort((a, b) => a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar'));
+        const activeMods = mods.filter(m => !m.archived_at);
         const curDraft = modDrafts[g.id] ?? EMPTY_MOD_DRAFT;
         return (
           <div key={g.id} className="mb-3 rounded-2xl bg-white p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                <div className="inline-flex items-center gap-0.5 rounded-full bg-[#f3f3f3] px-1.5 py-0.5">
+                  <button
+                    type="button"
+                    disabled={gIdx === 0}
+                    onClick={() => moveGroup(g.id, 'up')}
+                    title="تقديم المجموعة"
+                    className="p-0.5 disabled:opacity-25"
+                  >
+                    <ArrowUp className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={gIdx >= groups.length - 1}
+                    onClick={() => moveGroup(g.id, 'down')}
+                    title="تأخير المجموعة"
+                    className="p-0.5 disabled:opacity-25"
+                  >
+                    <ArrowDown className="h-3 w-3" />
+                  </button>
+                </div>
                 <span>{g.name_ar}</span>
                 {g.name_en && <span className="text-xs font-normal text-[#707070]">/ {g.name_en}</span>}
                 <Pill tone={g.min_select >= 1 ? 'ok' : 'neutral'}>
@@ -1643,7 +2172,7 @@ function ModifierEditor({
                   className="py-1 text-xs"
                   onClick={() => {
                     if (window.confirm(`حذف مجموعة "${g.name_ar}" وجميع خياراتها؟`)) {
-                      void run(() => deleteMenuRow('hosp_modifier_groups', g.id), 'تم حذف المجموعة.');
+                      void run(() => deleteMenuRow('hosp_modifier_groups', g.id, { syncAllCompanies }), 'تم حذف المجموعة.');
                     }
                   }}
                 >
@@ -1655,6 +2184,7 @@ function ModifierEditor({
             <div className="mt-2.5 flex flex-wrap gap-2">
               {mods.map(m => {
                 const isAvail = m.is_available !== false && !m.archived_at;
+                const activeMIdx = activeMods.findIndex(am => am.id === m.id);
                 return (
                   <div
                     key={m.id}
@@ -1668,16 +2198,37 @@ function ModifierEditor({
                             : 'bg-[#f3f3f3] text-[#141414]'
                     }`}
                   >
+                    {!m.archived_at && activeMods.length > 1 && (
+                      <span className="inline-flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          disabled={activeMIdx <= 0}
+                          onClick={() => moveModOption(g.id, activeMods, m.id, 'up')}
+                          title="تقديم الخيار"
+                          className="rounded-full bg-white p-0.5 disabled:opacity-25"
+                        >
+                          <ArrowUp className="h-2.5 w-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeMIdx < 0 || activeMIdx >= activeMods.length - 1}
+                          onClick={() => moveModOption(g.id, activeMods, m.id, 'down')}
+                          title="تأخير الخيار"
+                          className="rounded-full bg-white p-0.5 disabled:opacity-25"
+                        >
+                          <ArrowDown className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    )}
                     {m.icon_key && <SquircleIcon icon={m.icon_key} size="sm" />}
                     <span className={!isAvail ? 'line-through' : ''}>{m.name_ar}</span>
                     {m.name_en && <span className="font-normal text-[#707070]">({m.name_en})</span>}
-                    {m.extra_cost > 0 && <span className="text-[#707070]">+{m.extra_cost.toFixed(2)} ⃁</span>}
                     {m.is_default && <span className="rounded-full bg-[#141414] px-2 py-0.5 text-[10px] text-white">افتراضي</span>}
 
                     {m.archived_at ? (
                       <button
                         type="button"
-                        onClick={() => void run(() => setArchived('hosp_modifiers', m.id, false), `تمت استعادة "${m.name_ar}".`)}
+                        onClick={() => void run(() => setArchived('hosp_modifiers', m.id, false, { syncAllCompanies }), `تمت استعادة "${m.name_ar}".`)}
                         className="ms-1 rounded-full bg-white px-2 py-0.5 text-[11px] text-[#141414]"
                       >
                         استعادة
@@ -1688,7 +2239,7 @@ function ModifierEditor({
                           type="button"
                           onClick={() =>
                             void run(
-                              () => setModifierAvailability(m.id, !isAvail),
+                              () => setModifierAvailability(m.id, !isAvail, { syncAllCompanies }),
                               isAvail ? `تم إيقاف "${m.name_ar}" مؤقتا.` : `تمت إتاحة "${m.name_ar}".`
                             )
                           }
@@ -1703,7 +2254,7 @@ function ModifierEditor({
                             type="button"
                             onClick={() =>
                               void run(
-                                () => setModifierDefault(g.id, m.id, true, g.max_select),
+                                () => setModifierDefault(g.id, m.id, true, g.max_select, { syncAllCompanies }),
                                 `تم تعيين "${m.name_ar}" كخيار افتراضي.`
                               )
                             }
@@ -1724,7 +2275,7 @@ function ModifierEditor({
                           type="button"
                           aria-label={`أرشفة ${m.name_ar}`}
                           className="rounded-full bg-white px-2 py-0.5 text-[11px] text-[#b42318]"
-                          onClick={() => void run(() => setArchived('hosp_modifiers', m.id, true), `تمت أرشفة "${m.name_ar}".`)}
+                          onClick={() => void run(() => setArchived('hosp_modifiers', m.id, true, { syncAllCompanies }), `تمت أرشفة "${m.name_ar}".`)}
                         >
                           أرشفة
                         </button>
@@ -1735,7 +2286,7 @@ function ModifierEditor({
               })}
             </div>
 
-            <div className="mt-3 grid gap-2 md:grid-cols-6">
+            <div className="mt-3 grid gap-2 md:grid-cols-5">
               <TextInput
                 placeholder="اسم الخيار (عربي)"
                 value={curDraft.name_ar}
@@ -1758,15 +2309,6 @@ function ModifierEditor({
                   </option>
                 ))}
               </SelectInput>
-              <TextInput
-                type="number"
-                min={0}
-                step="0.25"
-                dir="ltr"
-                placeholder="تكلفة إضافية"
-                value={curDraft.extra_cost}
-                onChange={e => setModDrafts(d => ({ ...d, [g.id]: { ...curDraft, extra_cost: Number(e.target.value) } }))}
-              />
               <label className="flex items-center gap-1.5 px-2 text-xs font-semibold">
                 <input
                   type="checkbox"

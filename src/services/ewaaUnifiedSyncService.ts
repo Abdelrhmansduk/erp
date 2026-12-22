@@ -800,6 +800,11 @@ export function subscribeToEwaaBiDirectionalRealtime(
     'ewaa_belongings_and_sla_ledger',
     'ewaa_azhelha_cases',
     'ewaa_audit_logs',
+    'ewaa_housing_exit_register',
+    'ewaa_work_assignments',
+    'ewaa_escalations',
+    'ewaa_system_settings',
+    'ewaa_system_health_runs',
   ];
 
   let unsubscribed = false;

@@ -217,6 +217,15 @@ export function clearStaleSupabaseAuthStorage(emitExpiredEvent = true): void {
 }
 
 const resilientSupabaseFetch: typeof fetch = async (input, init) => {
+  if (
+    typeof window !== 'undefined' &&
+    (window as unknown as { __KAS_PAGE_UNLOADING__?: boolean }).__KAS_PAGE_UNLOADING__
+  ) {
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
   if (!isSupabaseConfigured || isSupabaseCircuitOpen()) {
     return new Response(
       JSON.stringify({ code: 'SUPABASE_STANDBY', message: 'Database in offline standby mode' }),

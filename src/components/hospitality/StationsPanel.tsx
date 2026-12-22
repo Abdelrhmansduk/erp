@@ -211,6 +211,7 @@ export function StationsPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [stateFilter, setStateFilter] = useState<'all' | 'open' | 'closed' | HospStationKind>('all');
   const [deleteModal, setDeleteModal] = useState<{ source: HospStation; targetId: string } | null>(null);
+  const [syncAllCompanies, setSyncAllCompanies] = useState(true);
   const [feedback, setFeedback] = useState<Feedback>(null);
 
   const load = useCallback(async () => {
@@ -330,11 +331,12 @@ export function StationsPanel({
           late_minutes: draft.late_minutes,
           opening_hours: opening,
         },
-        editingId ?? undefined
+        editingId ?? undefined,
+        { syncAllCompanies }
       );
       setDraft(createEmptyDraft());
       setEditingId(null);
-    }, editingId ? 'تم تعديل القسم وحفظ جدول أوقات العمل.' : 'تمت إضافة القسم.');
+    }, editingId ? (syncAllCompanies ? 'تم تعديل القسم وتوحيد جدول أوقات العمل على كافة الشركات.' : 'تم تعديل القسم وحفظ جدول أوقات العمل.') : (syncAllCompanies ? 'تمت إضافة القسم وتعميمه على كافة الشركات.' : 'تمت إضافة القسم.'));
   };
 
   const edit = (row: HospStation) => {
@@ -365,15 +367,16 @@ export function StationsPanel({
           late_minutes: row.late_minutes,
           opening_hours: cloneSchedule(preset),
         },
-        row.id
+        row.id,
+        { syncAllCompanies }
       );
-    }, `تم ضبط دوام "${row.name}" إلى: ${labelAr}.`);
+    }, `تم ضبط دوام "${row.name}" إلى: ${labelAr}${syncAllCompanies ? ' على كافة الشركات' : ''}.`);
   };
 
   const archive = (row: HospStation) => {
     if (!window.confirm(`أرشفة "${row.name}"؟ سيتم إلغاء تابلتات هذا القسم.`)) return;
     void run(async () => {
-      const result = await archiveStation(row.id);
+      const result = await archiveStation(row.id, { syncAllCompanies });
       if (!result.ok) {
         if (result.active_menu_items) {
           throw new Error(`لا يمكن الأرشفة: يوجد ${result.active_menu_items} صنف نشط مرتبط بهذا القسم. انقلها لقسم آخر أو أرشفها أولا.`);
@@ -412,7 +415,7 @@ export function StationsPanel({
     setFeedback(null);
     try {
       if (!window.confirm(`حذف القسم "${row.name}" نهائيا؟`)) return;
-      await reassignAndDeleteAdmin(companyId, 'station', row.id, null);
+      await reassignAndDeleteAdmin(companyId, 'station', row.id, null, { syncAllCompanies });
       setFeedback({ tone: 'success', text: `تم حذف القسم "${row.name}" نهائيا.` });
       await load();
     } catch {
@@ -428,7 +431,8 @@ export function StationsPanel({
         companyId,
         'station',
         deleteModal.source.id,
-        deleteModal.targetId || null
+        deleteModal.targetId || null,
+        { syncAllCompanies }
       );
       setDeleteModal(null);
       setFeedback({
@@ -441,7 +445,9 @@ export function StationsPanel({
   const openAllClosedNow = () => {
     if (closedStations.length === 0) return;
     void run(async () => {
-      await Promise.all(closedStations.map(st => setStationOpenModeAdmin(st, 'force_open', timezone)));
+      await Promise.all(
+        closedStations.map(st => setStationOpenModeAdmin(st, 'force_open', timezone, { syncAllCompanies }))
+      );
     }, 'تم فتح جميع الأقسام المغلقة لاستقبال طلبات الضيافة فورا.');
   };
 
@@ -449,9 +455,26 @@ export function StationsPanel({
     <div className="flex flex-col gap-4">
       {feedback && <Notice tone={feedback.tone}>{feedback.text}</Notice>}
 
-      <Notice>
-        المطبخ الرئيسي والكوفي بار موحّد لجميع شركات المجموعة — أي تعديل على حالة الفتح أو الإغلاق أو جدول أوقات العمل يتم تطبيقه ومزامنته تلقائيا عبر جميع الشركات.
-      </Notice>
+      <Card className="flex flex-wrap items-center justify-between gap-3 bg-[#fafafa]">
+        <div>
+          <div className="text-sm font-semibold text-[#141414]">
+            توحيد أوقات العمل والفتح والإغلاق عبر كافة الشركات
+          </div>
+          <div className="text-xs text-[#707070]">
+            عند التفعيل، أي تعديل على ساعات الدوام أو الفتح/الإغلاق الفوري للكوفي بار والمطبخ يطبق تلقائيا على جميع الشركات مرة واحدة.
+          </div>
+        </div>
+        {canManage && (
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#141414] border border-[#e0e0e0]">
+            <input
+              type="checkbox"
+              checked={syncAllCompanies}
+              onChange={e => setSyncAllCompanies(e.target.checked)}
+            />
+            <span>{syncAllCompanies ? 'مفعل: تطبيق الأوقات على كل الشركات' : 'الشركة الحالية فقط'}</span>
+          </label>
+        )}
+      </Card>
 
       {closedStations.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#fff4e5] px-4 py-3 text-sm text-[#8a4b00]">
@@ -901,7 +924,7 @@ export function StationsPanel({
                     <div className="flex flex-col items-end gap-1.5">
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
                         {row.archived_at ? (
-                          <Button variant="soft" onClick={() => void run(() => restoreStation(row.id), 'تمت استعادة القسم.')}>
+                          <Button variant="soft" onClick={() => void run(() => restoreStation(row.id, { syncAllCompanies }), 'تمت استعادة القسم.')}>
                             استعادة القسم
                           </Button>
                         ) : (
@@ -911,8 +934,8 @@ export function StationsPanel({
                                 <Button
                                   onClick={() =>
                                     void run(
-                                      () => setStationOpenModeAdmin(row, 'force_open', timezone).then(() => {}),
-                                      `تم فتح "${row.name}" لاستقبال الطلبات فورا.`
+                                      () => setStationOpenModeAdmin(row, 'force_open', timezone, { syncAllCompanies }).then(() => {}),
+                                      `تم فتح "${row.name}" لاستقبال الطلبات فورا${syncAllCompanies ? ' في كافة الشركات' : ''}.`
                                     )
                                   }
                                 >
@@ -923,8 +946,8 @@ export function StationsPanel({
                                   variant="soft"
                                   onClick={() =>
                                     void run(
-                                      () => setStationOpenModeAdmin(row, 'open_today', timezone).then(() => {}),
-                                      `تم تمديد دوام "${row.name}" اليوم حتى منتصف الليل.`
+                                      () => setStationOpenModeAdmin(row, 'open_today', timezone, { syncAllCompanies }).then(() => {}),
+                                      `تم تمديد دوام "${row.name}" اليوم حتى منتصف الليل${syncAllCompanies ? ' في كافة الشركات' : ''}.`
                                     )
                                   }
                                 >
@@ -936,8 +959,8 @@ export function StationsPanel({
                                 variant="outline"
                                 onClick={() =>
                                   void run(
-                                    () => setStationOpenModeAdmin(row, 'force_closed', timezone).then(() => {}),
-                                    `تم إغلاق "${row.name}" مؤقتا مع حفظ جدول الدوام.`
+                                    () => setStationOpenModeAdmin(row, 'force_closed', timezone, { syncAllCompanies }).then(() => {}),
+                                    `تم إغلاق "${row.name}" مؤقتا مع حفظ جدول الدوام${syncAllCompanies ? ' في كافة الشركات' : ''}.`
                                   )
                                 }
                               >
@@ -951,8 +974,8 @@ export function StationsPanel({
                                 variant="soft"
                                 onClick={() =>
                                   void run(
-                                    () => setStationOpenModeAdmin(row, 'schedule', timezone).then(() => {}),
-                                    `تمت إعادة "${row.name}" إلى جدول أوقات العمل التلقائي.`
+                                    () => setStationOpenModeAdmin(row, 'schedule', timezone, { syncAllCompanies }).then(() => {}),
+                                    `تمت إعادة "${row.name}" إلى جدول أوقات العمل التلقائي${syncAllCompanies ? ' في كافة الشركات' : ''}.`
                                   )
                                 }
                               >

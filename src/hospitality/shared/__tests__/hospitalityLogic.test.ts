@@ -3,14 +3,18 @@ import { handleDeviceClaimAction } from '../../../../cloudflare/hospitality/work
 import { buildAdminRpc, handleApproveDeviceClaim } from '../../../services/hospitalityGatewayServer.mjs';
 import {
   DEVICE_ONLINE_WINDOW_MS,
+  HOSP_CLIENT_MENU_CONFIG_SLIDE_ID,
   buildClaimQrPayload,
   buildPairingUrl,
   buildStationHoursWithMode,
   classifyHospError,
   extractClaimCode,
   extractCleanSchedule,
+  extractClientMenuConfig,
   extractPairingCodeFromInput,
   extractPairingCodeFromUrl,
+  filterAndSortClientCategories,
+  filterAndSortClientItems,
   findNextCommonOpenSlot,
   formatClaimCode,
   formatPairingCode,
@@ -21,10 +25,14 @@ import {
   isStationOpen,
   isValidClaimCode,
   isValidPairingCode,
+  mergeClientMenuConfigIntoPromoSlides,
+  moveOrderableItem,
   normalizeClaimCode,
   normalizePairingCode,
   parseEmailList,
   parseHoursText,
+  resolveInitialClientCategoryId,
+  stripInternalPromoConfigSlides,
   suggestHospitalityCompanyCode,
   toDeviceInsert,
   validateDeviceDraft,
@@ -37,6 +45,7 @@ import {
 import {
   HOSP_CATALOG_GALLERY,
   HOSP_COMPANY_BRANDING,
+  HOSP_MENU_ILLUSTRATIONS_PACK,
   getHospCompanyBranding,
   getHospCompanyShortLabel,
   registerDynamicHospCompanies,
@@ -530,5 +539,112 @@ describe('dynamic hospitality companies & add/delete company gateway RPCs', () =
         ...actor,
       },
     });
+  });
+});
+
+describe('menu reordering, client category visibility & menu illustrations pack', () => {
+  it('registers all 6 editorial Menu vector illustrations', () => {
+    expect(HOSP_MENU_ILLUSTRATIONS_PACK).toHaveLength(6);
+    expect(HOSP_MENU_ILLUSTRATIONS_PACK.every(i => i.url.startsWith('/hospitality/illustrations/'))).toBe(true);
+  });
+
+  it('reorders categories, items, and modifiers up/down or by drag index with normalized sort_order', () => {
+    const initial = [
+      { id: 'c1', name_ar: 'قهوة ساخنة', sort_order: 10 },
+      { id: 'c2', name_ar: 'مشروبات باردة', sort_order: 20 },
+      { id: 'c3', name_ar: 'الشاي والأعشاب', sort_order: 30 },
+    ];
+
+    const movedDown = moveOrderableItem(initial, 'c1', 'down');
+    expect(movedDown.map(c => [c.id, c.sort_order])).toEqual([
+      ['c2', 0],
+      ['c1', 1],
+      ['c3', 2],
+    ]);
+
+    const draggedToTop = moveOrderableItem(movedDown, 'c3', 0);
+    expect(draggedToTop.map(c => [c.id, c.sort_order])).toEqual([
+      ['c3', 0],
+      ['c2', 1],
+      ['c1', 2],
+    ]);
+  });
+
+  it('stores and extracts supervisor client category config inside promo_slides without leaking into visible promos', () => {
+    const realPromo = {
+      id: 'promo-1',
+      badge_ar: 'ضيافة الأصالة',
+      title_ar: 'القهوة السعودية الشقراء',
+      placement: 'both' as const,
+      is_active: true,
+    };
+
+    const merged = mergeClientMenuConfigIntoPromoSlides([realPromo], {
+      hidden_category_names_ar: ['  المأكولات الخفيفة  '],
+      hidden_category_ids: ['cat-food'],
+      show_all_tab: false,
+      default_category_name_ar: 'القهوة المختصة',
+      location_allowed_categories: { 'loc-vip': ['cat-coffee', 'cat-sweets'] },
+    });
+
+    expect(merged).toHaveLength(2);
+    expect(merged.some(s => s.id === HOSP_CLIENT_MENU_CONFIG_SLIDE_ID && s.is_active === false)).toBe(true);
+    expect(stripInternalPromoConfigSlides(merged)).toEqual([realPromo]);
+
+    const extracted = extractClientMenuConfig(merged);
+    expect(extracted).toEqual({
+      hidden_category_names_ar: ['المأكولات الخفيفة'],
+      hidden_category_ids: ['cat-food'],
+      show_all_tab: false,
+      default_category_name_ar: 'القهوة المختصة',
+      location_allowed_categories: { 'loc-vip': ['cat-coffee', 'cat-sweets'] },
+    });
+
+    // Resetting back to default removes the internal sentinel cleanly
+    const resetSlides = mergeClientMenuConfigIntoPromoSlides(merged, {
+      hidden_category_names_ar: [],
+      hidden_category_ids: [],
+      show_all_tab: true,
+      default_category_name_ar: null,
+      location_allowed_categories: {},
+    });
+    expect(resetSlides).toEqual([realPromo]);
+  });
+
+  it('filters and sorts client categories & items according to supervisor and per-location selections', () => {
+    const cats = [
+      { id: 'cat-sweets', name_ar: 'التمور والحلويات', sort_order: 2 },
+      { id: 'cat-food', name_ar: 'المأكولات الخفيفة', sort_order: 1 },
+      { id: 'cat-coffee', name_ar: 'القهوة المختصة', sort_order: 0 },
+    ];
+    const items = [
+      { id: 'i-sandwich', category_id: 'cat-food', name_ar: 'ميني ساندوتش', sort_order: 0 },
+      { id: 'i-latte', category_id: 'cat-coffee', name_ar: 'لاتيه', sort_order: 1 },
+      { id: 'i-dallah', category_id: 'cat-coffee', name_ar: 'قهوة سعودية', sort_order: 0 },
+      { id: 'i-dates', category_id: 'cat-sweets', name_ar: 'تمر خلاص', sort_order: 0 },
+    ];
+
+    const cfg = extractClientMenuConfig(
+      mergeClientMenuConfigIntoPromoSlides([], {
+        hidden_category_names_ar: ['المأكولات الخفيفة'],
+        show_all_tab: false,
+        default_category_name_ar: 'التمور والحلويات',
+        location_allowed_categories: { 'loc-coffee-only': ['cat-coffee'] },
+      })
+    );
+
+    const visibleCompanyWide = filterAndSortClientCategories(cats, cfg, 'loc-general');
+    expect(visibleCompanyWide.map(c => c.id)).toEqual(['cat-coffee', 'cat-sweets']);
+
+    const visibleItems = filterAndSortClientItems(items, visibleCompanyWide);
+    expect(visibleItems.map(i => i.id)).toEqual(['i-dallah', 'i-latte', 'i-dates']);
+
+    // Supervisor default category honored
+    expect(resolveInitialClientCategoryId(visibleCompanyWide, cfg)).toBe('cat-sweets');
+
+    // Location with coffee-only override hides sweets and falls back to first visible category ('cat-coffee')
+    const visibleCoffeeOnly = filterAndSortClientCategories(cats, cfg, 'loc-coffee-only');
+    expect(visibleCoffeeOnly.map(c => c.id)).toEqual(['cat-coffee']);
+    expect(resolveInitialClientCategoryId(visibleCoffeeOnly, cfg)).toBe('cat-coffee');
   });
 });

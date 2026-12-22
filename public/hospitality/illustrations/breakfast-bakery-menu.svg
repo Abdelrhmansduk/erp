@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <rect width="800" height="600" fill="#f8f6f1"/>
+  <ellipse cx="400" cy="512" rx="260" ry="22" fill="#141414" fill-opacity="0.08"/>
+  <!-- Clipboard Menu -->
+  <rect x="190" y="96" width="280" height="404" rx="24" fill="#ffffff" stroke="#141414" stroke-width="4"/>
+  <rect x="282" y="78" width="96" height="32" rx="12" fill="#141414"/>
+  <circle cx="330" cy="94" r="5" fill="#d9b760"/>
+  <rect x="224" y="140" width="212" height="90" rx="16" fill="#f5efe3"/>
+  <!-- Croissant Illustration inside card -->
+  <path d="M276 196 C288 160, 372 160, 384 196 C366 208, 294 208, 276 196 Z" fill="#d49b4b" stroke="#8c5a1b" stroke-width="3.5"/>
+  <path d="M306 169 C310 186, 310 196, 304 204" stroke="#8c5a1b" stroke-width="3" fill="none"/>
+  <path d="M354 169 C350 186, 350 196, 356 204" stroke="#8c5a1b" stroke-width="3" fill="none"/>
+  <!-- Menu Checklist Rows -->
+  <rect x="224" y="256" width="24" height="24" rx="7" fill="#141414"/>
+  <path d="M230 268 L235 273 L243 263" stroke="#ffffff" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+  <rect x="262" y="260" width="154" height="10" rx="5" fill="#141414"/>
+  <rect x="262" y="276" width="104" height="7" rx="3.5" fill="#8c8c8c"/>
+
+  <rect x="224" y="312" width="24" height="24" rx="7" fill="#141414"/>
+  <path d="M230 324 L235 329 L243 319" stroke="#ffffff" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+  <rect x="262" y="316" width="164" height="10" rx="5" fill="#141414"/>
+  <rect x="262" y="332" width="114" height="7" rx="3.5" fill="#8c8c8c"/>
+
+  <rect x="224" y="368" width="24" height="24" rx="7" fill="#f0ede6" stroke="#141414" stroke-width="2"/>
+  <rect x="262" y="372" width="138" height="10" rx="5" fill="#141414"/>
+  <rect x="262" y="388" width="94" height="7" rx="3.5" fill="#8c8c8c"/>
+
+  <!-- Side Cloche / Hospitality Platter -->
+  <ellipse cx="566" cy="458" rx="92" ry="16" fill="#d9d4c8"/>
+  <path d="M484 452 C484 378, 648 378, 648 452 Z" fill="#c9a44c" stroke="#141414" stroke-width="4"/>
+  <circle cx="566" cy="382" r="12" fill="#141414"/>
+  <rect x="468" y="450" width="196" height="12" rx="6" fill="#141414"/>
+</svg>

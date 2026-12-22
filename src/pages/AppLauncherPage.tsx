@@ -336,6 +336,20 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     metricBadge: 'منظومة الإيواء'
   },
   {
+    id: 'ewaa-portal',
+    titleKey: 'ewaa-portal',
+    defaultTitle: '١٠أ. منظومة عمليات الإيواء الكاملة (Ewaa — 16 وحدة)',
+    subKey: 'ewaaPortalSub',
+    defaultSubtitle: 'مركز العمل والوقائع، المراحل الـ 28، نقل الخدمات والتجربة، طوابير الخروج النهائي، وسجل الخروج الفعلي.',
+    icon: Building2,
+    emoji: '',
+    href: 'ewaa-portal',
+    category: 'operations',
+    categoryLabel: 'منظومة إيواء المتكاملة • Ewaa',
+    smaccCode: 'SHL-02',
+    metricBadge: '16 وحدة متزامنة'
+  },
+  {
     id: 'agent-imports',
     titleKey: 'agent-imports',
     defaultTitle: '١١. استيراد دفعات السير الذاتية من الوكلاء',

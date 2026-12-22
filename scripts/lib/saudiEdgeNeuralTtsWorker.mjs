@@ -350,8 +350,11 @@ export async function synthesizeSaudiNeuralOnEdge(text, persona = 'faris', env =
           }
           finish(merged.buffer);
         }
-      } else if (data instanceof ArrayBuffer) {
-        const u8 = new Uint8Array(data);
+      } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+        const u8 =
+          data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         if (u8.byteLength >= 2) {
           const hLen = (u8[0] << 8) | u8[1];
           if (2 + hLen <= u8.byteLength) {

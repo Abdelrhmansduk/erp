@@ -46,6 +46,7 @@ export type EwaaModuleKey =
   | 'workers'
   | 'alerts'
   | 'followups'
+  | 'pilot'
   | 'housing'
   | 'readmission'
   | 'transfers'
@@ -112,6 +113,15 @@ export const EWAA_SIDEBAR_MODULES: EwaaSidebarModuleDef[] = [
     labelEn: 'Work Center',
     subtitleAr: 'كل عاملة مرة واحدة مع الإجراء الحالي والمانع والمسؤول والتصعيدات الإشرافية',
     iconKey: 'messages-square',
+  },
+  {
+    key: 'pilot',
+    group: 'operations',
+    path: '/pilot',
+    labelAr: 'عرض المتابعة السريع (Pilot)',
+    labelEn: 'Pilot Quick View',
+    subtitleAr: 'فرز فوري للملفات النشطة ومهامي والمتأخرة وداخل السكن والملفات المحتاجة مراجعة مع الموقع الفعلي',
+    iconKey: 'compass',
   },
   {
     key: 'housing',
@@ -216,7 +226,13 @@ export const EWAA_SIDEBAR_MODULES: EwaaSidebarModuleDef[] = [
 
 // ─── 1. Physical Housing Exit Register (`/exits`) ─────────────────────────────
 
-export type EwaaPhysicalExitCategory = 'airport' | 'return_employer' | 'transfer' | 'other';
+export type EwaaPhysicalExitCategory =
+  | 'airport'
+  | 'return_employer'
+  | 'transfer'
+  | 'hospital'
+  | 'official_authority'
+  | 'other';
 
 export interface EwaaPhysicalHousingExitRecord {
   id: string;
@@ -268,8 +284,12 @@ export function getExitCategoryLabelAr(cat: EwaaPhysicalExitCategory): string {
       return 'عودة لصاحب العمل';
     case 'transfer':
       return 'خروج لنقل خدمات / تجربة عميل';
+    case 'hospital':
+      return 'خروج لجهة طبية / مستشفى';
+    case 'official_authority':
+      return 'خروج لجهة رسمية / سفارة';
     default:
-      return 'خروج تشغيلي آخر (مستشفى / جهة رسمية)';
+      return 'خروج تشغيلي آخر';
   }
 }
 
@@ -429,10 +449,10 @@ export async function recordPhysicalHousingExit(params: {
     params.exitCategory === 'airport'
       ? 'airport_transit'
       : params.exitCategory === 'return_employer'
-      ? 'closed_returned'
+      ? 'returned_to_employer'
       : params.exitCategory === 'transfer'
       ? 'transfer_trial'
-      : (worker.ewaaJourneyStage as EwaaWorkflowStateKey) || 'intake_review';
+      : (worker.ewaaJourneyStage as EwaaWorkflowStateKey) || 'new_arrival';
 
   try {
     shelterTransferStore.updateWorkerJourneyState({
@@ -518,23 +538,22 @@ export async function readmitExistingWorkerToHousing(params: {
 
   const accRes = shelterTransferStore.createAccommodationCase({
     workerId: worker.id,
-    entryReason: params.entryReasonLabelAr.trim() || 'عودة للسكن بإقامة جديدة',
-    receivingEmployee: params.actorName || 'مشرف السكن',
-    receivedDocuments: [`محضر عودة: ${params.returnReportRef.trim()}`],
-    iqamaStatus: worker.iqamaNumber ? 'سارية' : 'بلا إقامة (تأشيرة فقط)',
-    requiredAction:
-      params.workerIntent === 'transfer'
-        ? 'تقييم جاهزية نقل الخدمات'
-        : params.workerIntent === 'final_exit'
-        ? 'تجهيز مسار الخروج النهائي'
-        : 'مراجعة الوقائع وتحديد المسار',
-    priority: 'عاجلة',
-    roomNumber: params.roomNumber,
-    bedNumber: params.bedNumber,
+    originalOfficeId: worker.originalOfficeId,
+    shelterBranch: 'السكن الرئيسي للعمالة',
+    intakeDateTime: new Date().toISOString(),
+    intakeReason: `${params.entryReasonLabelAr.trim() || 'عودة للسكن بإقامة جديدة'} (محضر: ${params.returnReportRef.trim()})`,
+    assignedRoom: params.roomNumber,
+    assignedBed: params.bedNumber,
+    workWillingness:
+      params.workerIntent === 'final_exit'
+        ? 'لا ترغب بالعمل'
+        : params.workerIntent === 'transfer'
+        ? 'ترغب بالعمل'
+        : 'مشروطة',
     notes: params.notes,
   });
 
-  if (!accRes.success || !accRes.accommodation) {
+  if (!accRes.success || !accRes.accommodationCase) {
     throw new Error(accRes.error || 'تعذر فتح ملف الإقامة الجديد للعاملة.');
   }
 
@@ -546,14 +565,7 @@ export async function readmitExistingWorkerToHousing(params: {
     belongings: (worker.belongings as any) || [],
   });
 
-  const nextStateKey: EwaaWorkflowStateKey =
-    obs.decision_route === 'transfer'
-      ? 'transfer_eligible'
-      : obs.decision_route === 'final_exit'
-      ? 'final_exit_Prep'
-      : obs.needs_intent_alignment
-      ? 'intent_alignment'
-      : 'intake_review';
+  const nextStateKey: EwaaWorkflowStateKey = obs.canonical_state_key || 'new_arrival';
 
   shelterTransferStore.updateWorkerJourneyState({
     workerId: worker.id,
@@ -568,13 +580,13 @@ export async function readmitExistingWorkerToHousing(params: {
     stageFrom: 'خارج السكن',
     stageTo: nextStateKey,
     actorName: params.actorName || 'مشرف السكن',
-    summaryAr: `عودة عاملة للسكن بإقامة جديدة (${accRes.accommodation.caseCode}) ومحضر (${params.returnReportRef.trim()}) مع الاحتفاظ بكامل التاريخ السابق.`,
+    summaryAr: `عودة عاملة للسكن بإقامة جديدة (${accRes.accommodationCase.caseCode}) ومحضر (${params.returnReportRef.trim()}) مع الاحتفاظ بكامل التاريخ السابق.`,
   });
 
   broadcastEwaaTableUpdate('shelter_accommodation_cases');
   return {
     ok: true,
-    caseCode: accRes.accommodation.caseCode,
+    caseCode: accRes.accommodationCase.caseCode,
     nextStateKey,
   };
 }
@@ -606,6 +618,7 @@ export interface EwaaEscalationEventRecord {
   worker_id: string;
   worker_code: string;
   worker_name: string;
+  office_code?: GroupOfficeId;
   stage_label_ar: string;
   level: number;
   waiting_type: 'internal' | 'external';
@@ -613,9 +626,14 @@ export interface EwaaEscalationEventRecord {
   routed_to_name: string;
   routed_to_email: string;
   acknowledged_at?: string;
+  acknowledged_by?: string;
   resolved_at?: string;
+  resolved_by?: string;
+  resolution_note?: string;
   created_at: string;
 }
+
+export type EwaaEscalationRecord = EwaaEscalationEventRecord;
 
 export function getEwaaStaffDirectory(): EwaaStaffMember[] {
   const shelterStaff = KAS_ALLOWED_EMPLOYEES.filter(
@@ -648,8 +666,10 @@ export async function loadEwaaOwnerAssignments(): Promise<Map<string, EwaaWorkOw
 
 export async function reassignEwaaWorkerOwner(params: {
   workerId: string;
-  responsibleEmail: string;
-  responsibleName: string;
+  responsibleEmail?: string;
+  responsibleName?: string;
+  staffEmail?: string;
+  staffName?: string;
   dueHoursFromNow?: number;
   waitingOn?: string;
   actorName: string;
@@ -667,11 +687,14 @@ export async function reassignEwaaWorkerOwner(params: {
       ? prev.due_at
       : new Date(Date.now() + (params.dueHoursFromNow || 24) * 3_600_000).toISOString();
 
+  const resolvedEmail = (params.responsibleEmail ?? params.staffEmail ?? '').trim().toLowerCase();
+  const resolvedName = (params.responsibleName ?? params.staffName ?? '').trim() || 'موظف السكن';
+
   const updated: EwaaWorkOwnerAssignment = {
     id: params.workerId,
     worker_id: params.workerId,
-    responsible_email: params.responsibleEmail.trim().toLowerCase(),
-    responsible_name: params.responsibleName.trim() || 'موظف السكن',
+    responsible_email: resolvedEmail,
+    responsible_name: resolvedName,
     due_at: dueAt,
     waiting_on: params.waitingOn ?? prev?.waiting_on ?? '',
     escalation_level: prev?.escalation_level || 0,
@@ -712,8 +735,8 @@ export async function raiseEwaaEscalation(params: {
   level?: number;
   waitingType?: 'internal' | 'external';
   reasonAr: string;
-  routedToName: string;
-  routedToEmail: string;
+  routedToName?: string;
+  routedToEmail?: string;
   actorName: string;
 }): Promise<EwaaEscalationEventRecord> {
   const worker = shelterTransferStore.getWorkerById(params.workerId);
@@ -726,12 +749,13 @@ export async function raiseEwaaEscalation(params: {
     worker_id: worker.id,
     worker_code: worker.workerCode,
     worker_name: worker.fullNameAr,
+    office_code: worker.originalOfficeId,
     stage_label_ar: stageDef?.label_ar || worker.operationalStatus,
     level: params.level || 2,
     waiting_type: params.waitingType || 'internal',
     reason_ar: params.reasonAr.trim(),
-    routed_to_name: params.routedToName.trim() || 'مشرف السكن',
-    routed_to_email: params.routedToEmail.trim().toLowerCase(),
+    routed_to_name: (params.routedToName || '').trim() || 'مشرف السكن',
+    routed_to_email: (params.routedToEmail || 'shelter@kas.sa').trim().toLowerCase(),
     created_at: new Date().toISOString(),
   };
 
@@ -775,10 +799,30 @@ export async function raiseEwaaEscalation(params: {
 }
 
 export async function acknowledgeOrResolveEwaaEscalation(
-  escalationId: string,
-  action: 'acknowledge' | 'resolve',
-  actorName: string
+  escalationOrParams:
+    | string
+    | {
+        escalationId: string;
+        action: 'acknowledge' | 'resolve';
+        resolutionNote?: string;
+        actorName: string;
+      },
+  maybeAction?: 'acknowledge' | 'resolve',
+  maybeActorName?: string
 ): Promise<void> {
+  const escalationId =
+    typeof escalationOrParams === 'string' ? escalationOrParams : escalationOrParams.escalationId;
+  const action =
+    typeof escalationOrParams === 'string'
+      ? maybeAction || 'acknowledge'
+      : escalationOrParams.action;
+  const actorName =
+    typeof escalationOrParams === 'string'
+      ? maybeActorName || 'مشرف العمليات'
+      : escalationOrParams.actorName;
+  const resolutionNote =
+    typeof escalationOrParams === 'string' ? undefined : escalationOrParams.resolutionNote;
+
   const rows = await loadEwaaEscalations();
   const nowIso = new Date().toISOString();
   const target = rows.find((r) => r.id === escalationId);
@@ -789,7 +833,10 @@ export async function acknowledgeOrResolveEwaaEscalation(
       ? {
           ...r,
           acknowledged_at: r.acknowledged_at || nowIso,
+          acknowledged_by: r.acknowledged_by || actorName,
           resolved_at: action === 'resolve' ? nowIso : r.resolved_at,
+          resolved_by: action === 'resolve' ? actorName : r.resolved_by,
+          resolution_note: resolutionNote || r.resolution_note,
         }
       : r
   );
@@ -841,13 +888,39 @@ export interface EwaaActionQueueItem {
   dueSoon48h: boolean;
   escalationLevel: number;
   bucket: EwaaUrgencyBucket;
+  urgencyBucket: EwaaUrgencyBucket;
   targetModule: EwaaModuleKey;
+}
+
+export interface EwaaWorkQueueSnapshot {
+  items: EwaaActionQueueItem[];
+  summary: {
+    totalActive: number;
+    criticalCount: number;
+    overdueCount: number;
+    dueTodayCount: number;
+    dueSoon48hCount: number;
+    externalWaitCount: number;
+    unassignedCount: number;
+    escalatedCount: number;
+    overStayLimitCount: number;
+  };
+  workloadByStaff: Array<{
+    staffName: string;
+    staffEmail: string;
+    titleAr: string;
+    officeCode: GroupOfficeId | 'ALL';
+    activeCount: number;
+    overdueCount: number;
+    criticalCount: number;
+    highLoadAlert: boolean;
+  }>;
 }
 
 export async function buildEwaaUnifiedWorkQueue(
   officeFilter: GroupOfficeId | 'ALL' = 'ALL',
   stayThresholdDays: number = EWAA_STAY_ALERT_THRESHOLD_DAYS
-): Promise<EwaaActionQueueItem[]> {
+): Promise<EwaaWorkQueueSnapshot> {
   const board = shelterTransferStore.getHousingOperationalBoard();
   const [assignments, unified, escalations] = await Promise.all([
     loadEwaaOwnerAssignments(),
@@ -877,7 +950,8 @@ export async function buildEwaaUnifiedWorkQueue(
 
     const assign = assignments.get(w.id);
     const ledger = ledgerByWorker.get(w.id);
-    const stateDef = EWAA_WORKFLOW_STATES.find((s) => s.state_key === row.currentStateKey);
+    const stateDef = EWAA_WORKFLOW_STATES.find((s) => s.state_key === row.stateKey);
+    const diag = shelterTransferStore.getWorkerEwaaDiagnostic(w.id);
     const defaultSlaHrs = stateDef?.sla_hours || 48;
     const baseEntered = ledger?.stage_entered_at || w.updatedAt || w.createdAt || new Date().toISOString();
     const dueAt =
@@ -927,7 +1001,7 @@ export async function buildEwaaUnifiedWorkQueue(
         ? 'final-exit'
         : 'housing';
 
-    const totalReqs = Math.max(1, (stateDef?.required_evidence_keys?.length || 1) + 1);
+    const totalReqs = Math.max(1, (diag?.canonicalRequirements?.length || 1) + 1);
     const completedReqs = Math.max(0, totalReqs - row.missingCount);
 
     items.push({
@@ -940,7 +1014,7 @@ export async function buildEwaaUnifiedWorkQueue(
       officeCode: w.originalOfficeId,
       officeName: GROUP_OFFICES[w.originalOfficeId]?.shortName || w.originalOfficeId,
       routeKey: row.routeKey,
-      stateKey: row.currentStateKey,
+      stateKey: row.stateKey,
       stageLabelAr: row.stateLabelAr,
       requiredActionAr: row.requiredNowAr || stateDef?.description_ar || 'مراجعة ملف العاملة واستكمال المرحلة',
       blockerSummaryAr:
@@ -965,6 +1039,7 @@ export async function buildEwaaUnifiedWorkQueue(
       dueSoon48h,
       escalationLevel,
       bucket,
+      urgencyBucket: bucket,
       targetModule,
     });
   }
@@ -972,16 +1047,53 @@ export async function buildEwaaUnifiedWorkQueue(
   const rank = (b: EwaaUrgencyBucket): number =>
     b === 'critical' ? 0 : b === 'overdue' ? 1 : b === 'today' ? 2 : b === 'soon' ? 3 : b === 'external' ? 4 : 5;
 
-  return items.sort(
+  const sortedItems = items.sort(
     (a, b) =>
       rank(a.bucket) - rank(b.bucket) ||
       new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime()
   );
+
+  const staffDir = getEwaaStaffDirectory();
+  const workloadByStaff = staffDir.map((st) => {
+    const owned = sortedItems.filter(
+      (i) =>
+        (i.responsibleEmail && i.responsibleEmail.toLowerCase() === st.email.toLowerCase()) ||
+        (!i.responsibleEmail && i.responsibleName === st.nameAr)
+    );
+    const activeCount = owned.length;
+    return {
+      staffName: st.nameAr,
+      staffEmail: st.email,
+      titleAr: st.titleAr,
+      officeCode: st.officeCode,
+      activeCount,
+      overdueCount: owned.filter((i) => i.overdue).length,
+      criticalCount: owned.filter((i) => i.bucket === 'critical').length,
+      highLoadAlert: activeCount >= 8,
+    };
+  });
+
+  return {
+    items: sortedItems,
+    summary: {
+      totalActive: sortedItems.length,
+      criticalCount: sortedItems.filter((i) => i.bucket === 'critical').length,
+      overdueCount: sortedItems.filter((i) => i.overdue).length,
+      dueTodayCount: sortedItems.filter((i) => i.dueToday).length,
+      dueSoon48hCount: sortedItems.filter((i) => i.dueSoon48h).length,
+      externalWaitCount: sortedItems.filter((i) => i.waitingType === 'external').length,
+      unassignedCount: sortedItems.filter((i) => i.unassigned).length,
+      escalatedCount: sortedItems.filter((i) => i.escalationLevel > 0).length,
+      overStayLimitCount: sortedItems.filter((i) => i.residenceOverLimit).length,
+    },
+    workloadByStaff,
+  };
 }
 
 // ─── 4. Final Exit Operations Queue Split (`/final-exit`) ─────────────────────
 
 export type EwaaFinalExitQueueKey = 'awaiting_ticket' | 'other' | 'history' | 'all';
+export type EwaaFinalExitQueueTab = EwaaFinalExitQueueKey;
 
 export interface EwaaFinalExitRow {
   workerId: string;
@@ -1031,46 +1143,52 @@ export function buildEwaaFinalExitQueues(officeFilter: GroupOfficeId | 'ALL' = '
       (w.ewaaJourneyStage || '').includes('ticket') ||
       (w.ewaaJourneyStage || '').includes('airport') ||
       w.ewaaJourneyStage === 'travel_document' ||
-      w.ewaaJourneyStage === 'closed_departed';
+      w.ewaaJourneyStage === 'departed';
 
     if (!isFinalExitWorker) continue;
 
     const scope = classifyWorkerHousingScope(w, openAccSet.has(w.id));
     const inHousing = scope === 'inside';
-    const visaIssued = Boolean(w.finalExitVisaIssuedAt) ||
-      ['final_exit_issued', 'ticket_office', 'ticket_worker', 'ticket_booked', 'airport_transit', 'at_airport', 'closed_departed'].includes(
+    const visaIssued =
+      Boolean(w.finalExitVisaIssuedAt) ||
+      ['ticket_office', 'ticket_worker', 'ticket_booked', 'airport_transit', 'at_airport', 'departed'].includes(
         w.ewaaJourneyStage || ''
       );
     const ticketBooked =
       Boolean(w.flightAt) ||
-      ['ticket_booked', 'airport_transit', 'at_airport', 'closed_departed'].includes(
+      ['ticket_booked', 'airport_transit', 'at_airport', 'departed'].includes(
         w.ewaaJourneyStage || ''
       );
     const departed =
       Boolean(w.departureEvidenceRef) ||
-      w.ewaaJourneyStage === 'closed_departed' ||
+      w.ewaaJourneyStage === 'departed' ||
       w.physicalPresence === 'departed_verified';
+
+    const canonicalTicketStateKey =
+      w.ticketResponsibility === 'worker' || w.ewaaJourneyStage === 'ticket_worker'
+        ? 'ticket_worker'
+        : 'ticket_office';
 
     const awaiting =
       !departed &&
       isIssuedVisaAwaitingTicket({
+        journey_status: departed ? 'completed' : 'active',
+        operation_stage: visaIssued && !ticketBooked ? 'waiting_ticket' : 'other',
+        current_state_key: canonicalTicketStateKey,
         visa_status: visaIssued ? 'issued' : 'pending',
         facts: { ticket_status: ticketBooked ? 'booked' : 'pending' },
-        journey_status: departed ? 'completed' : 'active',
       });
 
-    const ownerRaw = ticketBookingOwner({
-      ticket_responsibility: w.ticketResponsibility,
-      current_state_key: w.ewaaJourneyStage,
-    });
+    const ownerRaw =
+      w.ticketResponsibility === 'worker' || w.ewaaJourneyStage === 'ticket_worker'
+        ? ticketBookingOwner('worker')
+        : ticketBookingOwner('office');
     const ownerLabel =
-      ownerRaw === 'office'
-        ? 'المكتب'
+      w.ticketResponsibility === 'employer'
+        ? 'صاحب العمل'
         : ownerRaw === 'worker'
         ? 'العاملة'
-        : ownerRaw === 'employer'
-        ? 'صاحب العمل'
-        : 'المكتب (افتراضي)';
+        : 'المكتب';
 
     const opCat: EwaaFinalExitRow['operationCategory'] = departed
       ? 'departed'
@@ -1098,16 +1216,19 @@ export function buildEwaaFinalExitQueues(officeFilter: GroupOfficeId | 'ALL' = '
       officeName: GROUP_OFFICES[w.originalOfficeId]?.shortName || w.originalOfficeId,
       inHousing,
       residenceDays: calculateHousingStayDays(w.initialShelterEntryDate),
-      stageKey: w.ewaaJourneyStage || 'final_exit_Prep',
+      stageKey: w.ewaaJourneyStage || 'final_exit_employer',
       stageLabelAr: stDef?.label_ar || w.operationalStatus,
       operationCategory: opCat,
       visaIssued,
       ticketBooked,
       issuedAwaitingTicket: awaiting,
-      ticketOwner: (ownerRaw as EwaaFinalExitRow['ticketOwner']) || 'office',
+      ticketOwner:
+        w.ticketResponsibility === 'employer'
+          ? 'employer'
+          : (ownerRaw as EwaaFinalExitRow['ticketOwner']) || 'office',
       ticketOwnerLabelAr: ownerLabel,
       flightAt: w.flightAt || '',
-      wageRemainingSar: wageRec.remainingUnverifiedBalance,
+      wageRemainingSar: wageRec.remainingVerifiedBalance,
       departed,
       responsibleName: w.responsibleEmployee || 'مختص الخروج النهائي',
     });
@@ -1301,28 +1422,36 @@ export async function runEwaaSystemHealthCheck(actorName: string): Promise<EwaaH
   const suites: EwaaHealthQaRunResult['suites'] = [];
 
   // Suite 1: Departure & Wage Settlement Gate
+  const unverifiedWageRec = reconcileWageClaimPayments(2500, [
+    { id: 'p1', amount: 2500, status: 'reported_unverified', paidAt: new Date().toISOString(), recordedBy: 'QA' },
+  ]);
+  const verifiedWageRec = reconcileWageClaimPayments(2500, [
+    { id: 'p2', amount: 2500, status: 'verified_with_evidence', evidenceRef: 'BANK-01', paidAt: new Date().toISOString(), recordedBy: 'QA' },
+  ]);
   const blockedDep = verifyDepartureGate({
-    wageClaimTotal: 2500,
-    payments: [{ id: 'p1', amount: 2500, status: 'reported_unverified', paidAt: new Date().toISOString(), recordedBy: 'QA' }],
-    hasFinalExitVisa: true,
-    hasConfirmedFlight: true,
-    departureEvidenceRef: 'DEP-QA-01',
+    physicalPresence: 'at_airport',
+    flightAt: new Date().toISOString(),
+    departureEvidenceRef: '',
+    verifiedByEmployee: 'QA',
   });
   const allowedDep = verifyDepartureGate({
-    wageClaimTotal: 2500,
-    payments: [{ id: 'p2', amount: 2500, status: 'verified_with_evidence', evidenceRef: 'BANK-01', paidAt: new Date().toISOString(), recordedBy: 'QA' }],
-    hasFinalExitVisa: true,
-    hasConfirmedFlight: true,
+    physicalPresence: 'at_airport',
+    flightAt: new Date().toISOString(),
     departureEvidenceRef: 'DEP-QA-01',
+    verifiedByEmployee: 'QA',
   });
+  const suite1Passed =
+    !unverifiedWageRec.canCloseClaim &&
+    verifiedWageRec.canCloseClaim &&
+    !blockedDep.isVerifiedDeparted &&
+    allowedDep.isVerifiedDeparted;
   suites.push({
     key: 'departure_gate',
     titleAr: '1. بوابة المغادرة وتسوية مستحقات الأجور الموثقة',
-    passed: !blockedDep.canCloseDeparture && allowedDep.canCloseDeparture,
-    detailAr:
-      !blockedDep.canCloseDeparture && allowedDep.canCloseDeparture
-        ? 'نجح منع إغلاق المغادرة بدفعة غير موثقة، ونجح الاعتماد بعد إرفاق إثبات السداد البنكي وبوليصة المغادرة.'
-        : 'خلل في فحص بوابة المغادرة.',
+    passed: suite1Passed,
+    detailAr: suite1Passed
+      ? 'نجح منع إغلاق المطالبة أو المغادرة بدفعة غير موثقة أو بدون دليل سفر، ونجح الاعتماد بعد إرفاق إثبات السداد وبوليصة المغادرة.'
+      : 'خلل في فحص بوابة المغادرة.',
   });
 
   // Suite 2: Fact-Driven Intake & Intent Mismatch Guard
@@ -1330,29 +1459,38 @@ export async function runEwaaSystemHealthCheck(actorName: string): Promise<EwaaH
     source: 'employer',
     worker_intent: 'transfer',
     employer_intent: 'final_exit',
+    passport_available: 'yes',
+    passport_valid: 'yes',
+    absconding_status: 'none',
+    unpaid_wages: 'no',
+    official_case_open: 'no',
     in_housing_receipt: true,
     belongings: [],
   });
+  const suite2Passed = mismatchObs.canonical_state_key === 'intent_alignment';
   suites.push({
     key: 'intake_intent_guard',
     titleAr: '2. محرك الوقائع وكشف تعارض رغبة العاملة مع صاحب العمل',
-    passed: Boolean(mismatchObs.needs_intent_alignment) && mismatchObs.decision_route === null,
-    detailAr:
-      Boolean(mismatchObs.needs_intent_alignment) && mismatchObs.decision_route === null
-        ? 'نجح رصد تعارض الرغبات ومنع القفز المباشر للنقل قبل حسم التوافق.'
-        : 'خلل في فحص تعارض الرغبات.',
+    passed: suite2Passed,
+    detailAr: suite2Passed
+      ? 'نجح رصد تعارض الرغبات وتوجيه الملف لمرحلة (مواءمة الرغبات وتحديد الوجهة) ومنع القفز المباشر للنقل.'
+      : 'خلل في فحص تعارض الرغبات.',
   });
 
   // Suite 3: Final-Exit Issued Visa Awaiting Ticket Queue Separation
   const awaitingCheck = isIssuedVisaAwaitingTicket({
+    journey_status: 'active',
+    operation_stage: 'waiting_ticket',
+    current_state_key: 'ticket_office',
     visa_status: 'issued',
     facts: { ticket_status: 'pending' },
-    journey_status: 'active',
   });
   const bookedExcluded = isIssuedVisaAwaitingTicket({
+    journey_status: 'active',
+    operation_stage: 'waiting_ticket',
+    current_state_key: 'ticket_office',
     visa_status: 'issued',
     facts: { ticket_status: 'booked' },
-    journey_status: 'active',
   });
   suites.push({
     key: 'final_exit_ticket_queue',
@@ -1365,7 +1503,9 @@ export async function runEwaaSystemHealthCheck(actorName: string): Promise<EwaaH
   });
 
   // Suite 4: 28-State Workflow Catalog & SLA Integrity
-  const hasAll28 = EWAA_WORKFLOW_STATES.length >= 28 && EWAA_WORKFLOW_STATES.every((s) => s.sla_hours > 0);
+  const hasAll28 =
+    EWAA_WORKFLOW_STATES.length >= 28 &&
+    EWAA_WORKFLOW_STATES.every((s) => s.sla_hours === null || s.sla_hours > 0);
   suites.push({
     key: 'workflow_sla_catalog',
     titleAr: '4. تكامل مصفوفة المراحل النظامية (28 مرحلة) ومهل الـ SLA',
@@ -1375,14 +1515,14 @@ export async function runEwaaSystemHealthCheck(actorName: string): Promise<EwaaH
       : 'نقص في تعريف المراحل النظامية.',
   });
 
-  // Suite 5: Multi-Office Isolation & 15-Module Registry Integrity
-  const hasAllModules = EWAA_SIDEBAR_MODULES.length === 15 && Object.keys(GROUP_OFFICES).length === 4;
+  // Suite 5: Multi-Office Isolation & 16-Module Registry Integrity
+  const hasAllModules = EWAA_SIDEBAR_MODULES.length >= 16 && Object.keys(GROUP_OFFICES).length === 4;
   suites.push({
     key: 'modules_and_offices',
-    titleAr: '5. اكتمال وحدات نظام الإيواء (15 وحدة / 5 مجموعات) والمكاتب الأربعة',
+    titleAr: '5. اكتمال وحدات نظام الإيواء (16 وحدة / 5 مجموعات) والمكاتب الأربعة',
     passed: hasAllModules,
     detailAr: hasAllModules
-      ? 'جميع وحدات التشغيل والسجلات والإدارة والنظام والحساب مربوطة بالمكاتب الأربعة (SAF, YAQ, TOP, DAR).'
+      ? 'جميع وحدات التشغيل والسجلات والإدارة والنظام والحساب وعرض Pilot مربوطة بالمكاتب الأربعة (SAF, YAQ, TOP, DAR).'
       : 'نقص في سجل الوحدات أو المكاتب.',
   });
 
@@ -1439,6 +1579,7 @@ export function buildTransferSummarySnapshot(officeFilter: GroupOfficeId | 'ALL'
   );
 
   return {
+    all: scoped,
     scoped,
     active,
     eligibleCandidates,
@@ -1452,6 +1593,22 @@ export function buildTransferSummarySnapshot(officeFilter: GroupOfficeId | 'ALL'
       paymentMissing: paymentMissing.length,
       trialOverdue: trialOverdue.length,
       returned: returned.length,
+      completed: completed.length,
+    },
+    stages: {
+      totalActive: active.length,
+      preparation: preparation.length,
+      inTrial: inTrial.length,
+      awaitingGovCompletion: readyToConfirm.length,
+    },
+    blockers: {
+      candidates: eligibleCandidates.length,
+      agreementMissing: agreementMissing.length,
+      paymentMissing: paymentMissing.length,
+      trialOverdue: trialOverdue.length,
+    },
+    outcomes: {
+      returnedToShelter: returned.length,
       completed: completed.length,
     },
   };

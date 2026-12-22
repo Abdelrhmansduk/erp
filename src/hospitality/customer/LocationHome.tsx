@@ -35,7 +35,14 @@ import {
   Users,
   getHospCompanyBranding,
 } from '../shared/HospIcons';
-import { hospErrorMessage, isStationOpen } from '../shared/hospitalityLogic';
+import {
+  extractClientMenuConfig,
+  filterAndSortClientCategories,
+  filterAndSortClientItems,
+  hospErrorMessage,
+  isStationOpen,
+  resolveInitialClientCategoryId,
+} from '../shared/hospitalityLogic';
 import { HospitalityLottie } from '../shared/HospitalityLottie';
 import { MenuItemMedia } from '../shared/MenuItemMedia';
 import { CartDrawer } from './CartDrawer';
@@ -136,7 +143,28 @@ export function LocationHome({ data, syncSeq }: Props) {
 
   const [view, setView] = useState<'welcome' | 'menu' | 'track'>('welcome');
   const [meetingMode, setMeetingMode] = useState(data.location?.kind === 'meeting_room');
-  const [categoryId, setCategoryId] = useState<string>('all');
+  const clientMenuConfig = useMemo(
+    () => extractClientMenuConfig(data.company.promo_slides),
+    [data.company.promo_slides]
+  );
+  const visibleCategories = useMemo(
+    () => filterAndSortClientCategories(data.menu.categories, clientMenuConfig, data.location?.id),
+    [data.menu.categories, clientMenuConfig, data.location?.id]
+  );
+  const visibleCategoryIds = useMemo(
+    () => new Set(visibleCategories.map(c => c.id)),
+    [visibleCategories]
+  );
+  const visibleMenuItems = useMemo(
+    () => filterAndSortClientItems(data.menu.items, visibleCategories),
+    [data.menu.items, visibleCategories]
+  );
+  const defaultCategoryId = useMemo(() => {
+    const resolved = resolveInitialClientCategoryId(visibleCategories, clientMenuConfig);
+    return resolved === 'ALL' ? 'all' : resolved;
+  }, [visibleCategories, clientMenuConfig]);
+
+  const [categoryId, setCategoryId] = useState<string>(() => defaultCategoryId);
   const [search, setSearch] = useState('');
   const [onlyAvailableNow, setOnlyAvailableNow] = useState(false);
   const [customizing, setCustomizing] = useState<HospBootstrapItem | null>(null);
@@ -227,25 +255,35 @@ export function LocationHome({ data, syncSeq }: Props) {
 
   const nameOf = (row: { name_ar: string; name_en: string | null }) => (!isAr && row.name_en ? row.name_en : row.name_ar);
 
+  useEffect(() => {
+    if (categoryId === 'all' && !clientMenuConfig.show_all_tab) {
+      setCategoryId(defaultCategoryId);
+      return;
+    }
+    if (categoryId !== 'all' && !visibleCategoryIds.has(categoryId)) {
+      setCategoryId(defaultCategoryId);
+    }
+  }, [categoryId, clientMenuConfig.show_all_tab, visibleCategoryIds, defaultCategoryId]);
+
   const favoriteItems = useMemo(
     () =>
       locState.favorite_item_ids
-        .map(id => data.menu.items.find(i => i.id === id))
+        .map(id => visibleMenuItems.find(i => i.id === id))
         .filter((x): x is HospBootstrapItem => Boolean(x)),
-    [locState.favorite_item_ids, data.menu.items]
+    [locState.favorite_item_ids, visibleMenuItems]
   );
 
   const popularItems = useMemo(
     () =>
       locState.popular_item_ids
-        .map(id => data.menu.items.find(i => i.id === id))
+        .map(id => visibleMenuItems.find(i => i.id === id))
         .filter((x): x is HospBootstrapItem => Boolean(x)),
-    [locState.popular_item_ids, data.menu.items]
+    [locState.popular_item_ids, visibleMenuItems]
   );
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return data.menu.items.filter(i => {
+    return visibleMenuItems.filter(i => {
       if (categoryId !== 'all' && i.category_id !== categoryId) return false;
       if (onlyAvailableNow && (!i.is_available || !openStations.has(i.station_id))) return false;
       if (!q) return true;
@@ -255,7 +293,7 @@ export function LocationHome({ data, syncSeq }: Props) {
         (i.description ?? '').toLowerCase().includes(q)
       );
     });
-  }, [data.menu.items, categoryId, search, onlyAvailableNow, openStations]);
+  }, [visibleMenuItems, categoryId, search, onlyAvailableNow, openStations]);
 
   const totalCartQty = cart.reduce((sum, c) => sum + c.qty, 0);
 
@@ -540,6 +578,7 @@ export function LocationHome({ data, syncSeq }: Props) {
               type="button"
               onClick={() => {
                 setMeetingMode(data.location?.kind === 'meeting_room');
+                setCategoryId(defaultCategoryId);
                 setView('menu');
               }}
               className="hosp-btn-primary inline-flex items-center gap-3 px-9 py-4 text-xl md:text-2xl landscape:px-7 landscape:py-3.5 landscape:text-lg"
@@ -553,6 +592,7 @@ export function LocationHome({ data, syncSeq }: Props) {
                 type="button"
                 onClick={() => {
                   setMeetingMode(true);
+                  setCategoryId(defaultCategoryId);
                   setView('menu');
                 }}
                 className="hosp-btn-soft inline-flex items-center gap-2.5 px-7 py-4 text-lg landscape:px-5 landscape:py-3 landscape:text-base"
@@ -600,7 +640,7 @@ export function LocationHome({ data, syncSeq }: Props) {
           <div className="flex w-full justify-center landscape:col-span-5">
             <PromoBannerCarousel
               slides={data.company.promo_slides ?? []}
-              items={data.menu.items}
+              items={visibleMenuItems}
               placement="welcome"
               lang={lang}
               onSelectLinkedItem={item => {
@@ -608,6 +648,7 @@ export function LocationHome({ data, syncSeq }: Props) {
                   showToast(t.unavailable);
                   return;
                 }
+                setCategoryId(defaultCategoryId);
                 setView('menu');
                 openItemForOrder(item);
               }}
@@ -824,17 +865,19 @@ export function LocationHome({ data, syncSeq }: Props) {
         </div>
 
         <div className="mt-3 flex gap-2 overflow-x-auto pb-1 landscape:mt-2">
-          <button
-            type="button"
-            onClick={() => setCategoryId('all')}
-            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-5 py-2.5 text-base font-semibold landscape:px-4 landscape:py-1.5 landscape:text-sm ${
-              categoryId === 'all' ? 'bg-[#141414] text-white' : 'bg-[#f3f3f3]'
-            }`}
-          >
-            <Coffee className="h-4 w-4" />
-            <span>{t.all}</span>
-          </button>
-          {data.menu.categories.map(c => (
+          {clientMenuConfig.show_all_tab && (
+            <button
+              type="button"
+              onClick={() => setCategoryId('all')}
+              className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-5 py-2.5 text-base font-semibold landscape:px-4 landscape:py-1.5 landscape:text-sm ${
+                categoryId === 'all' ? 'bg-[#141414] text-white' : 'bg-[#f3f3f3]'
+              }`}
+            >
+              <Coffee className="h-4 w-4" />
+              <span>{t.all}</span>
+            </button>
+          )}
+          {visibleCategories.map(c => (
             <button
               key={c.id}
               type="button"
@@ -853,7 +896,7 @@ export function LocationHome({ data, syncSeq }: Props) {
       <div className="p-6 landscape:px-5 landscape:py-4">
         <PromoBannerCarousel
           slides={data.company.promo_slides ?? []}
-          items={data.menu.items}
+          items={visibleMenuItems}
           placement="menu"
           lang={lang}
           onSelectLinkedItem={item => openItemForOrder(item)}
@@ -885,7 +928,11 @@ export function LocationHome({ data, syncSeq }: Props) {
 
         {filteredItems.length === 0 ? (
           <div className="hosp-card flex flex-col items-center justify-center py-12 text-center">
-            <HospitalityLottie scene="filter_v60" className="h-36 w-52" />
+            <img
+              src="/hospitality/illustrations/empty-menu-selection.svg"
+              alt={t.empty}
+              className="h-36 w-52 rounded-2xl object-cover"
+            />
             <p className="mt-3 text-xl text-[#707070]">{t.empty}</p>
             {onlyAvailableNow && (
               <button

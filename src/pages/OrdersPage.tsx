@@ -38,6 +38,247 @@ export interface OrderRecord {
   created_at: string;
 }
 
+export type OrderFilterKey =
+  | 'all'
+  | 'new'
+  | 'in_progress'
+  | 'contracted'
+  | 'cancelled'
+  | 'incomplete'
+  | 'urgent'
+  | 'professional'
+  | 'special'
+  | 'renew'
+  | 'known'
+  | 'contact';
+
+export interface OrderSlaEvaluation {
+  timerStatus: OrderRecord['timer_status'];
+  displayLabel: string;
+  remainingMs: number | null;
+  isBreachedOrCritical: boolean;
+}
+
+const DEFAULT_SLA_HOURS = 24;
+
+export function getMappedOrderFilter(tabKey: string): OrderFilterKey {
+  switch (tabKey) {
+    case 'new-orders':
+      return 'new';
+    case 'in-progress-orders':
+      return 'in_progress';
+    case 'completed-orders':
+    case 'contracted-orders':
+      return 'contracted';
+    case 'cancelled-orders':
+      return 'cancelled';
+    case 'incomplete-orders':
+      return 'incomplete';
+    case 'urgent-orders':
+      return 'urgent';
+    case 'professional-requests':
+      return 'professional';
+    case 'special-requests':
+      return 'special';
+    case 'renew-contracts':
+      return 'renew';
+    case 'known-service':
+      return 'known';
+    case 'contact-requests':
+      return 'contact';
+    default:
+      return 'all';
+  }
+}
+
+export function generateNextOrderId(
+  existingOrders: ReadonlyArray<Pick<OrderRecord, 'id'>>,
+  year = new Date().getFullYear()
+): string {
+  const prefix = `ORD-${year}-`;
+  const existingIds = new Set<string>();
+  let maxSeq = 0;
+
+  for (const ord of existingOrders) {
+    const rawId = String(ord?.id || '').trim();
+    if (!rawId) continue;
+    existingIds.add(rawId.toUpperCase());
+
+    const yearMatch = rawId.match(/^ORD-(\d{4})-(\d+)$/i);
+    if (yearMatch) {
+      const parsedYear = Number(yearMatch[1]);
+      const seq = Number(yearMatch[2]);
+      if (parsedYear === year && Number.isFinite(seq) && seq > maxSeq) {
+        maxSeq = seq;
+      }
+      continue;
+    }
+
+    const trailingDigits = rawId.match(/(\d+)$/);
+    if (trailingDigits) {
+      const seq = Number(trailingDigits[1]);
+      if (Number.isFinite(seq) && seq < 1_000_000 && seq > maxSeq) {
+        maxSeq = seq;
+      }
+    }
+  }
+
+  let nextSeq = maxSeq + 1;
+  let candidate = `${prefix}${String(nextSeq).padStart(3, '0')}`;
+  while (existingIds.has(candidate.toUpperCase())) {
+    nextSeq += 1;
+    candidate = `${prefix}${String(nextSeq).padStart(3, '0')}`;
+  }
+  return candidate;
+}
+
+function parseSlaWindowMs(deadlineRaw: string | undefined, createdAtMs: number): number {
+  const text = String(deadlineRaw || '').trim();
+  if (!text) return DEFAULT_SLA_HOURS * 3_600_000;
+
+  // Explicit ISO date/datetime deadline
+  if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
+    const parsedTarget = Date.parse(text);
+    if (Number.isFinite(parsedTarget) && parsedTarget > createdAtMs) {
+      return parsedTarget - createdAtMs;
+    }
+  }
+
+  const normalizedDigits = text.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+  const numMatch = normalizedDigits.match(/(\d+(?:\.\d+)?)/);
+  if (!numMatch) return DEFAULT_SLA_HOURS * 3_600_000;
+
+  const val = Number(numMatch[1]);
+  if (!Number.isFinite(val) || val <= 0) return DEFAULT_SLA_HOURS * 3_600_000;
+
+  if (/دقيق|دقائق|min/i.test(normalizedDigits)) {
+    return val * 60_000;
+  }
+  if (/يوم|أيام|ايام|day/i.test(normalizedDigits)) {
+    return val * 24 * 3_600_000;
+  }
+  return val * 3_600_000;
+}
+
+function formatDurationArabic(ms: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(Math.abs(ms) / 60_000));
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const mins = totalMinutes % 60;
+
+  if (days > 0) {
+    return hours > 0 ? `${days}ي ${hours}س` : `${days} يوم`;
+  }
+  if (hours > 0) {
+    return mins > 0 ? `${hours}س ${mins}د` : `${hours} ساعة`;
+  }
+  return `${mins} دقيقة`;
+}
+
+export function evaluateOrderSla(order: OrderRecord, nowMs = Date.now()): OrderSlaEvaluation {
+  const isCompleted = order.contract_status === 'تم التعاقد' || order.status === 'تم التعاقد';
+  if (isCompleted) {
+    return {
+      timerStatus: 'عادي',
+      displayLabel: 'مكتمل (تم التعاقد)',
+      remainingMs: null,
+      isBreachedOrCritical: false,
+    };
+  }
+
+  if (order.status === 'ملغي') {
+    return {
+      timerStatus: 'عادي',
+      displayLabel: 'ملغي',
+      remainingMs: null,
+      isBreachedOrCritical: false,
+    };
+  }
+
+  const createdAtMs = Date.parse(order.created_at || '');
+  if (!Number.isFinite(createdAtMs)) {
+    const fallbackStatus = order.timer_status || 'عادي';
+    return {
+      timerStatus: fallbackStatus,
+      displayLabel: order.deadline || '24 ساعة',
+      remainingMs: null,
+      isBreachedOrCritical: fallbackStatus === 'حرج' || fallbackStatus === 'منتهي',
+    };
+  }
+
+  const windowMs = parseSlaWindowMs(order.deadline, createdAtMs);
+  const dueAtMs = createdAtMs + windowMs;
+  const remainingMs = dueAtMs - nowMs;
+  const criticalThresholdMs = Math.min(4 * 3_600_000, Math.max(30 * 60_000, windowMs * 0.25));
+
+  if (remainingMs <= 0) {
+    return {
+      timerStatus: 'منتهي',
+      displayLabel: `منتهي منذ ${formatDurationArabic(remainingMs)}`,
+      remainingMs,
+      isBreachedOrCritical: true,
+    };
+  }
+
+  if (remainingMs <= criticalThresholdMs || order.timer_status === 'حرج') {
+    return {
+      timerStatus: 'حرج',
+      displayLabel: `متبقي ${formatDurationArabic(remainingMs)}`,
+      remainingMs,
+      isBreachedOrCritical: true,
+    };
+  }
+
+  return {
+    timerStatus: 'عادي',
+    displayLabel: `متبقي ${formatDurationArabic(remainingMs)}`,
+    remainingMs,
+    isBreachedOrCritical: false,
+  };
+}
+
+export function matchesOrderFilter(
+  ord: OrderRecord,
+  activeFilter: OrderFilterKey,
+  sla: OrderSlaEvaluation
+): boolean {
+  const isContracted = ord.contract_status === 'تم التعاقد' || ord.status === 'تم التعاقد';
+  const isCancelled = ord.status === 'ملغي';
+
+  switch (activeFilter) {
+    case 'all':
+      return true;
+    case 'new':
+      return ord.status === 'جديد';
+    case 'in_progress':
+      return ord.status === 'تحت الإجراء';
+    case 'contracted':
+      return isContracted;
+    case 'cancelled':
+      return isCancelled;
+    case 'incomplete':
+      return !isContracted && !isCancelled && (ord.status === 'تحت الإجراء' || sla.isBreachedOrCritical);
+    case 'urgent':
+      return !isContracted && !isCancelled && sla.isBreachedOrCritical;
+    case 'renew':
+      return Boolean(
+        ord.request_type?.includes('تجديد') ||
+          ord.notes?.includes('تجديد') ||
+          ord.status === 'تحت الإجراء'
+      );
+    case 'professional':
+      return ord.request_type === 'معينة';
+    case 'special':
+      return ord.request_type === 'حسب المواصفات';
+    case 'known':
+      return ord.request_type === 'معروفة';
+    case 'contact':
+      return !isContracted && !isCancelled && Boolean(ord.client_phone?.trim());
+    default:
+      return true;
+  }
+}
+
 const DEFAULT_MOCK_ORDERS: OrderRecord[] = [];
 
 export const OrdersPage: React.FC = () => {
@@ -55,31 +296,24 @@ export const OrdersPage: React.FC = () => {
 
   const storeActiveTab = useAppStore(state => state.activeTab);
 
-  const getMappedFilter = (tabKey: string) => {
-    switch (tabKey) {
-      case 'new-orders': return 'new';
-      case 'completed-orders':
-      case 'contracted-orders': return 'contracted';
-      case 'cancelled-orders': return 'cancelled';
-      case 'incomplete-orders': return 'incomplete';
-      case 'urgent-orders': return 'urgent';
-      case 'professional-requests': return 'professional';
-      case 'special-requests': return 'special';
-      case 'renew-contracts': return 'renew';
-      case 'known-service': return 'known';
-      case 'contact-requests': return 'contact';
-      default: return 'all';
-    }
-  };
-
-  const [activeFilter, setActiveFilter] = useState(() => getMappedFilter(storeActiveTab));
+  const [activeFilter, setActiveFilter] = useState<OrderFilterKey>(() =>
+    getMappedOrderFilter(storeActiveTab)
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    setActiveFilter(getMappedFilter(storeActiveTab));
+    setActiveFilter(getMappedOrderFilter(storeActiveTab));
     if (storeActiveTab === 'create-order') {
       setShowAddModal(true);
     }
   }, [storeActiveTab]);
+
+  useEffect(() => {
+    const timerId = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timerId);
+  }, []);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddModal, setShowAddModal] = useState(() => storeActiveTab === 'create-order');
@@ -99,7 +333,10 @@ export const OrdersPage: React.FC = () => {
     if (!clientName || !clientPhone) return;
 
     const companyCode = activeCompanyId !== 'all' ? activeCompanyId : 'SAF';
-    const id = `ORD-2026-${String(orders.length + 1).padStart(3, '0')}`;
+    const allKnownOrders = await realErpDataStore
+      .getRecords<OrderRecord>('orders', orders, 'all')
+      .catch(() => orders);
+    const id = generateNextOrderId([...orders, ...allKnownOrders]);
 
     const newRecord = {
       id,
@@ -295,26 +532,25 @@ export const OrdersPage: React.FC = () => {
     }
   };
 
+  const slaByOrderId = new Map<string, OrderSlaEvaluation>();
+  for (const ord of orders) {
+    slaByOrderId.set(ord.id, evaluateOrderSla(ord, nowMs));
+  }
+
+  const urgentOrdersCount = orders.filter((o) => slaByOrderId.get(o.id)?.isBreachedOrCritical).length;
+  const expiredOrdersCount = orders.filter((o) => slaByOrderId.get(o.id)?.timerStatus === 'منتهي').length;
+
   const filteredOrders = orders.filter((ord) => {
+    const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
-      ord.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      ord.client_name.includes(searchQuery) ||
-      ord.client_phone.includes(searchQuery) ||
-      (ord.maid_name && ord.maid_name.includes(searchQuery));
+      !q ||
+      ord.id.toLowerCase().includes(q) ||
+      ord.client_name.toLowerCase().includes(q) ||
+      ord.client_phone.toLowerCase().includes(q) ||
+      Boolean(ord.maid_name && ord.maid_name.toLowerCase().includes(q));
 
-    const matchesFilter =
-      activeFilter === 'all' ||
-      (activeFilter === 'new' && ord.status === 'جديد') ||
-      (activeFilter === 'contracted' && (ord.contract_status === 'تم التعاقد' || ord.status === 'تم التعاقد')) ||
-      (activeFilter === 'cancelled' && ord.status === 'ملغي') ||
-      (activeFilter === 'incomplete' && (ord.timer_status === 'حرج' || ord.status === 'تحت الإجراء')) ||
-      (activeFilter === 'urgent' && ord.timer_status === 'حرج') ||
-      (activeFilter === 'renew' && (ord.request_type?.includes('تجديد') || ord.notes?.includes('تجديد') || ord.status === 'تحت الإجراء')) ||
-      (activeFilter === 'professional' && ord.request_type === 'معينة') ||
-      (activeFilter === 'special' && ord.request_type === 'حسب المواصفات') ||
-      (activeFilter === 'known' && ord.request_type === 'معروفة');
-
-    return matchesSearch && matchesFilter;
+    const sla = slaByOrderId.get(ord.id) ?? evaluateOrderSla(ord, nowMs);
+    return matchesSearch && matchesOrderFilter(ord, activeFilter, sla);
   });
 
   return (
@@ -392,11 +628,13 @@ export const OrdersPage: React.FC = () => {
         </div>
 
         <div className="card-pricing" style={{ padding: '24px', borderRadius: '16px', background: '#ffffff' }}>
-          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>طلبات حرجة (مهلة قريبة)</span>
+          <span style={{ fontSize: '13px', color: '#707070', fontWeight: 550 }}>طلبات حرجة / متجاوزة SLA</span>
           <div className="display-sm" style={{ fontSize: '32px', fontWeight: 330, color: '#141414', marginTop: '6px', letterSpacing: '-0.02em' }}>
-            {orders.filter(o => o.timer_status === 'حرج').length} طلب
+            {urgentOrdersCount} طلب
           </div>
-          <span className="pill-tag-shade text-[#141414]" style={{ fontSize: '11px', marginTop: '10px' }}>تنبيه SLA</span>
+          <span className="pill-tag-shade text-[#141414]" style={{ fontSize: '11px', marginTop: '10px' }}>
+            {expiredOrdersCount > 0 ? `منها ${expiredOrdersCount} متجاوز للمهلة` : 'تنبيه SLA مباشر'}
+          </span>
         </div>
       </div>
 
@@ -423,12 +661,30 @@ export const OrdersPage: React.FC = () => {
             </button>
 
             <button
+              onClick={() => setActiveFilter('in_progress')}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-all ${
+                activeFilter === 'in_progress' ? 'bg-[#141414] text-white' : 'bg-[#f3f3f3] text-[#707070] hover:bg-[#e0e0e0]'
+              }`}
+            >
+              تحت الإجراء ({orders.filter(o => o.status === 'تحت الإجراء').length})
+            </button>
+
+            <button
               onClick={() => setActiveFilter('urgent')}
               className={`px-3 py-1 rounded-full text-xs font-semibold transition-all ${
                 activeFilter === 'urgent' ? 'bg-[#141414] text-white' : 'bg-[#f3f3f3] text-[#707070] hover:bg-[#e0e0e0]'
               }`}
             >
-              طلبات عاجلة SLA ({orders.filter(o => o.timer_status === 'حرج').length})
+              طلبات عاجلة SLA ({urgentOrdersCount})
+            </button>
+
+            <button
+              onClick={() => setActiveFilter('contact')}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-all ${
+                activeFilter === 'contact' ? 'bg-[#141414] text-white' : 'bg-[#f3f3f3] text-[#707070] hover:bg-[#e0e0e0]'
+              }`}
+            >
+              بانتظار التواصل ({orders.filter(o => o.contract_status !== 'تم التعاقد' && o.status !== 'تم التعاقد' && o.status !== 'ملغي' && Boolean(o.client_phone?.trim())).length})
             </button>
 
             <button
@@ -465,6 +721,15 @@ export const OrdersPage: React.FC = () => {
               }`}
             >
               معينة بالاسم
+            </button>
+
+            <button
+              onClick={() => setActiveFilter('special')}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-all ${
+                activeFilter === 'special' ? 'bg-[#141414] text-white' : 'bg-[#f3f3f3] text-[#707070] hover:bg-[#e0e0e0]'
+              }`}
+            >
+              حسب المواصفات
             </button>
           </div>
 
@@ -535,10 +800,35 @@ export const OrdersPage: React.FC = () => {
                       <Badge text={ord.request_type} type="purple" />
                     </td>
                     <td className="p-3.5">
-                      <span className="font-mono font-bold text-[#141414] flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-[#141414]" />
-                        {ord.deadline}
-                      </span>
+                      {(() => {
+                        const sla = slaByOrderId.get(ord.id) ?? evaluateOrderSla(ord, nowMs);
+                        return (
+                          <div className="flex flex-col gap-1">
+                            <span className="font-mono font-bold text-[#141414] flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-[#141414]" />
+                              {sla.displayLabel}
+                            </span>
+                            <div>
+                              <Badge
+                                text={
+                                  sla.timerStatus === 'منتهي'
+                                    ? 'تجاوز SLA'
+                                    : sla.timerStatus === 'حرج'
+                                      ? 'حرج SLA'
+                                      : 'ضمن المهلة'
+                                }
+                                type={
+                                  sla.timerStatus === 'منتهي'
+                                    ? 'danger'
+                                    : sla.timerStatus === 'حرج'
+                                      ? 'warning'
+                                      : 'success'
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="p-3.5">
                       <Badge
@@ -611,7 +901,7 @@ export const OrdersPage: React.FC = () => {
               </h3>
               <button
                 onClick={() => setShowAddModal(false)}
-                className="p-1.5 rounded-full text-[#707070] hover:text-[#141414] hover:bg-[#262626] transition-colors"
+                className="p-1.5 rounded-full text-[#707070] hover:text-[#141414] hover:bg-[#e0e0e0] transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -733,7 +1023,7 @@ export const OrdersPage: React.FC = () => {
               </h3>
               <button
                 onClick={() => setEditingOrder(null)}
-                className="p-1.5 rounded-full text-[#707070] hover:text-[#141414] hover:bg-[#262626] transition-colors"
+                className="p-1.5 rounded-full text-[#707070] hover:text-[#141414] hover:bg-[#e0e0e0] transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>

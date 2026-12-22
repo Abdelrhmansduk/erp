@@ -197,7 +197,7 @@ export function HospitalityAuditLogPanel({
           <div>
             <h3 className="text-base font-semibold">سجل الرقابة والعمليات التفصيلي ({filtered.length})</h3>
             <p className="text-xs text-[#707070]">
-              توثيق رقابي كامل بالتاريخ والوقت بالثانية لكل عملية طلب، تحضير، ربط جهاز، فتح/إغلاق دوام، حذف، أو ترحيل محاسبي.
+              توثيق رقابي كامل بالتاريخ والوقت بالثانية لكل عملية طلب، تحضير، ربط جهاز، فتح/إغلاق دوام، تعديل منيو، أو حذف.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -233,9 +233,6 @@ export function HospitalityAuditLogPanel({
           </FilterChip>
           <FilterChip active={entityGroup === 'places'} onClick={() => setEntityGroup('places')}>
             الأماكن والأقسام
-          </FilterChip>
-          <FilterChip active={entityGroup === 'accounting'} onClick={() => setEntityGroup('accounting')}>
-            القيود الشهرية
           </FilterChip>
         </div>
 

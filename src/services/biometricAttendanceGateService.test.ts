@@ -14,6 +14,11 @@ import {
   resetEmployeeBiometricEnrollment,
 } from './biometricAttendanceGateService';
 import { realErpDataStore } from './realErpDataStore';
+import {
+  generateTotpCodeAtTime,
+  getEmployeeDedicatedAuthenticatorProfile,
+  verifyEmployeeSpecificTotpCode,
+} from './googleTwoFactorService';
 
 describe('Biometric, Live Camera & Barcode Gate — Individual Per-Employee Verification', () => {
   beforeEach(async () => {
@@ -255,5 +260,71 @@ describe('Biometric, Live Camera & Barcode Gate — Individual Per-Employee Veri
     expect(seenDay1.size).toBe(KAS_ALLOWED_EMPLOYEES.length);
     expect(seenDay2.size).toBe(KAS_ALLOWED_EMPLOYEES.length);
     expect(seenDay3.size).toBe(KAS_ALLOWED_EMPLOYEES.length);
+  });
+
+  it('verifies 6-digit Google Authenticator TOTP check-in/check-out for official and HR-onboarded staff across fresh browsers while blocking cross-employee codes', async () => {
+    const abdulrahman = KAS_ALLOWED_EMPLOYEES.find(
+      (e) => e.email.toLowerCase() === 'a.salif.dev@kas.sa'
+    )!;
+    const khalid = KAS_ALLOWED_EMPLOYEES.find(
+      (e) => e.email.toLowerCase() === 'khalid@kas.sa'
+    )!;
+
+    const abdulProf = getEmployeeDedicatedAuthenticatorProfile(abdulrahman);
+    const khalidProf = getEmployeeDedicatedAuthenticatorProfile(khalid);
+    const abdulLiveCode = await generateTotpCodeAtTime(abdulProf.totpSecret);
+    const khalidLiveCode = await generateTotpCodeAtTime(khalidProf.totpSecret);
+
+    const selfCheck = await verifyEmployeeSpecificTotpCode(abdulrahman, abdulLiveCode);
+    expect(selfCheck.valid).toBe(true);
+
+    if (khalidLiveCode !== abdulLiveCode) {
+      const spoofCheck = await verifyEmployeeSpecificTotpCode(abdulrahman, khalidLiveCode);
+      expect(spoofCheck.valid).toBe(false);
+      expect(spoofCheck.crossEmployeeMismatch).toBe(true);
+    }
+
+    // HR-onboarded employee (`mlak.002.topaz@kas.sa`) whose QR was generated in HR 360° with `EMP-TOP-002`
+    const hrViewMalak = {
+      id: 'EMP-TOP-002',
+      employee_code: 'EMP-TOP-002',
+      email: 'mlak.002.topaz@kas.sa',
+      full_name: 'ملاك',
+      company_id: 'TOP',
+    };
+    const freshBrowserMalakWithSupabaseUuid = {
+      id: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+      email: 'mlak.002.topaz@kas.sa',
+      full_name: 'ملاك',
+      company_id: 'TOP',
+    };
+
+    const hrQrProfile = getEmployeeDedicatedAuthenticatorProfile(hrViewMalak);
+    const freshBrowserProfile = getEmployeeDedicatedAuthenticatorProfile(
+      freshBrowserMalakWithSupabaseUuid
+    );
+    expect(freshBrowserProfile.totpSecret).toBe(hrQrProfile.totpSecret);
+
+    const malak6Digits = await generateTotpCodeAtTime(hrQrProfile.totpSecret);
+    const verifyOnFreshBrowser = await verifyEmployeeSpecificTotpCode(
+      freshBrowserMalakWithSupabaseUuid,
+      malak6Digits
+    );
+    expect(verifyOnFreshBrowser.valid).toBe(true);
+
+    const checkInRes = await recordGateAttendanceAction({
+      user: freshBrowserMalakWithSupabaseUuid,
+      direction: 'CHECK_IN',
+      channel: 'GOOGLE_AUTHENTICATOR_TOTP',
+      cameraCaptured: false,
+      now: new Date('2026-12-22T08:05:00'),
+    });
+    expect(checkInRes.timeHHMM).toBe('08:05');
+    expect(
+      hasCompletedSessionCheckIn(
+        freshBrowserMalakWithSupabaseUuid,
+        new Date('2026-12-22T08:05:00')
+      )
+    ).toBe(true);
   });
 });

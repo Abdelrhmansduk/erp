@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f9f7f3"/>
+      <stop offset="100%" stop-color="#ede8de"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg2)"/>
+  <ellipse cx="400" cy="518" rx="250" ry="22" fill="#141414" fill-opacity="0.08"/>
+  <!-- Menu Board Stand -->
+  <rect x="170" y="102" width="250" height="388" rx="26" fill="#ffffff" stroke="#141414" stroke-width="5"/>
+  <rect x="196" y="132" width="198" height="44" rx="12" fill="#141414"/>
+  <rect x="246" y="149" width="98" height="10" rx="5" fill="#d9b760"/>
+  <!-- Menu Lines -->
+  <circle cx="372" cy="212" r="14" fill="#f3efe6"/>
+  <rect x="214" y="204" width="132" height="9" rx="4.5" fill="#141414"/>
+  <rect x="254" y="220" width="92" height="7" rx="3.5" fill="#8c8c8c"/>
+
+  <circle cx="372" cy="268" r="14" fill="#f3efe6"/>
+  <rect x="214" y="260" width="132" height="9" rx="4.5" fill="#141414"/>
+  <rect x="244" y="276" width="102" height="7" rx="3.5" fill="#8c8c8c"/>
+
+  <circle cx="372" cy="324" r="14" fill="#f3efe6"/>
+  <rect x="214" y="316" width="132" height="9" rx="4.5" fill="#141414"/>
+  <rect x="264" y="332" width="82" height="7" rx="3.5" fill="#8c8c8c"/>
+
+  <rect x="196" y="382" width="198" height="78" rx="16" fill="#f7f4ec" stroke="#d9b760" stroke-width="2"/>
+  <rect x="236" y="406" width="118" height="10" rx="5" fill="#141414"/>
+  <rect x="256" y="426" width="78" height="8" rx="4" fill="#8c6d23"/>
+
+  <!-- Hospitality Host Presenting Tray -->
+  <circle cx="560" cy="186" r="40" fill="#e8cbb1"/>
+  <path d="M520 176 C524 138, 596 138, 600 176 Z" fill="#141414"/>
+  <path d="M492 262 C492 238, 628 238, 628 262 L642 490 H478 Z" fill="#141414"/>
+  <path d="M542 246 L560 296 L578 246 Z" fill="#ffffff"/>
+  <!-- Serving Tray & Cup -->
+  <rect x="426" y="332" width="164" height="12" rx="6" fill="#c9a44c"/>
+  <path d="M474 286 H530 L524 332 H480 Z" fill="#ffffff" stroke="#141414" stroke-width="4"/>
+  <path d="M530 296 C546 296, 546 320, 526 320" fill="none" stroke="#141414" stroke-width="4"/>
+  <path d="M494 268 C488 254, 504 246, 496 232" fill="none" stroke="#8c6d23" stroke-width="3" stroke-linecap="round"/>
+  <path d="M512 268 C506 254, 522 246, 514 232" fill="none" stroke="#8c6d23" stroke-width="3" stroke-linecap="round"/>
+</svg>

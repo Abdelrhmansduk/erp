@@ -29,11 +29,13 @@ self.addEventListener('install', (event) => {
 // Activate Event: Purge ALL legacy caches (including v1, v2, v3, v4, v5) & claim all clients immediately
 self.addEventListener('activate', (event) => {
   const isLocal = self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1';
+  let hadLegacyCaches = false;
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
           if (isLocal || key !== CACHE_NAME) {
+            hadLegacyCaches = true;
             return caches.delete(key);
           }
         })
@@ -41,6 +43,9 @@ self.addEventListener('activate', (event) => {
     }).then(() => self.clients.claim()).then(() => {
       if (isLocal && self.registration) {
         self.registration.unregister().catch(() => {});
+      }
+      if (!hadLegacyCaches) {
+        return;
       }
       return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
         windowClients.forEach((client) => {

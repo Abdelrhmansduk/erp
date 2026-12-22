@@ -96,7 +96,6 @@ export function HospitalityReportsPanel({
   const [locations, setLocations] = useState<HospLocation[]>([]);
   const [stations, setStations] = useState<HospStation[]>([]);
   const [filterLocationId, setFilterLocationId] = useState('');
-  const [filterCostCenter, setFilterCostCenter] = useState('');
   const [filterStationId, setFilterStationId] = useState('');
   const [filterStatus, setFilterStatus] = useState<NonNullable<HospAnalyticsFilters['status']>>('all');
 
@@ -124,7 +123,6 @@ export function HospitalityReportsPanel({
     try {
       const data = await loadHospitalityAnalytics(companyId, fromDate, toDate, {
         locationId: filterLocationId || undefined,
-        costCenterCode: filterCostCenter || undefined,
         stationId: filterStationId || undefined,
         status: filterStatus,
       });
@@ -134,7 +132,7 @@ export function HospitalityReportsPanel({
     } finally {
       setLoading(false);
     }
-  }, [companyId, fromDate, toDate, filterLocationId, filterCostCenter, filterStationId, filterStatus]);
+  }, [companyId, fromDate, toDate, filterLocationId, filterStationId, filterStatus]);
 
   useEffect(() => {
     void load();
@@ -147,20 +145,11 @@ export function HospitalityReportsPanel({
     setActivePreset(preset);
   };
 
-  const distinctCostCenters = useMemo(() => {
-    const set = new Set<string>();
-    for (const l of locations) {
-      if (l.cost_center_code?.trim()) set.add(l.cost_center_code.trim());
-    }
-    return [...set].sort();
-  }, [locations]);
-
   const hasDimensionFilters =
-    Boolean(filterLocationId) || Boolean(filterCostCenter) || Boolean(filterStationId) || filterStatus !== 'all';
+    Boolean(filterLocationId) || Boolean(filterStationId) || filterStatus !== 'all';
 
   const resetFilters = () => {
     setFilterLocationId('');
-    setFilterCostCenter('');
     setFilterStationId('');
     setFilterStatus('all');
     applyPreset('this_month');
@@ -195,7 +184,6 @@ export function HospitalityReportsPanel({
       ['الطلبات المسلمة', report.deliveredOrders],
       ['الطلبات الملغاة', report.cancelledOrders],
       ['إجمالي الأكواب والأصناف المقدمة', report.totalCupsAndItems],
-      ['إجمالي التكلفة (⃁)', report.totalCost],
       ['متوسط وقت التحضير (دقيقة)', report.avgPrepMinutes],
       ['متوسط وقت التوصيل (دقيقة)', report.avgDeliveryMinutes],
       ['نسبة الاعتذار (%)', report.apologyRatePct],
@@ -205,14 +193,14 @@ export function HospitalityReportsPanel({
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summaryRows), 'ملخص_الضيافة');
 
     const byLocRows = [
-      ['المكتب / القاعة', 'مركز التكلفة', 'عدد الطلبات', 'إجمالي الأصناف', 'التكلفة (⃁)'],
-      ...report.byLocation.map(r => [r.locationName, r.costCenterCode, r.ordersCount, r.itemsQty, r.totalCost]),
+      ['المكتب / القاعة', 'عدد الطلبات', 'إجمالي الأصناف'],
+      ...report.byLocation.map(r => [r.locationName, r.ordersCount, r.itemsQty]),
     ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(byLocRows), 'حسب_المكاتب_والمراكز');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(byLocRows), 'حسب_المكاتب_والقاعات');
 
     const topRows = [
-      ['الصنف', 'الكمية المقدمة', 'التكلفة (⃁)', 'مرات الاعتذار'],
-      ...report.topItems.map(r => [r.nameAr, r.qty, r.totalCost, r.apologies]),
+      ['الصنف', 'الكمية المقدمة', 'مرات الاعتذار'],
+      ...report.topItems.map(r => [r.nameAr, r.qty, r.apologies]),
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(topRows), 'الأصناف_الأكثر_طلبا');
 
@@ -240,11 +228,9 @@ export function HospitalityReportsPanel({
         'رقم الطلب',
         'تاريخ العمل',
         'المكتب / القاعة',
-        'مركز التكلفة',
         'اسم الضيف',
         'الحالة',
         'الأصناف',
-        'التكلفة (⃁)',
         'التقييم (من 5)',
         'تاريخ ووقت الإنشاء التفصيلي',
         'تاريخ ووقت الجاهزية',
@@ -255,11 +241,9 @@ export function HospitalityReportsPanel({
         `#${o.dailyNumber}`,
         o.businessDate,
         o.locationName,
-        o.costCenterCode,
         o.guestName ?? '-',
         STATUS_LABELS_AR[o.status] ?? o.status,
         o.itemsSummary,
-        o.totalCost,
         o.rating ?? '-',
         formatHospitalityTimestamp(o.createdAt).exportStamp,
         o.readyAt ? formatHospitalityTimestamp(o.readyAt).exportStamp : '-',
@@ -280,7 +264,7 @@ export function HospitalityReportsPanel({
     const locRowsHtml = report.byLocation
       .map(
         r =>
-          `<tr><td>${r.locationName}</td><td>${r.costCenterCode}</td><td>${r.ordersCount}</td><td>${r.itemsQty}</td><td>${r.totalCost.toFixed(2)} &#x20C1;</td></tr>`
+          `<tr><td>${r.locationName}</td><td>${r.ordersCount}</td><td>${r.itemsQty}</td></tr>`
       )
       .join('');
     const orderRowsHtml = report.detailedOrders
@@ -290,10 +274,9 @@ export function HospitalityReportsPanel({
         return `<tr>
           <td>#${o.dailyNumber}</td>
           <td>${ts.gregorianFull}<br/><small>${ts.hijriDate} - ${ts.timeWithSeconds}</small></td>
-          <td>${o.locationName} (${o.costCenterCode})</td>
+          <td>${o.locationName}</td>
           <td>${o.itemsSummary}</td>
           <td>${STATUS_LABELS_AR[o.status] ?? o.status}</td>
-          <td>${o.totalCost.toFixed(2)} &#x20C1;</td>
         </tr>`;
       })
       .join('');
@@ -309,7 +292,7 @@ export function HospitalityReportsPanel({
     h1 { font-size: 20px; margin: 0 0 6px; }
     h2 { font-size: 15px; margin: 22px 0 8px; }
     .meta { font-size: 12px; color: #555; line-height: 1.6; }
-    .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 18px; }
+    .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 18px; }
     .kpi { border: 1px solid #e0e0e0; border-radius: 14px; padding: 10px 12px; }
     .kpi .lbl { font-size: 11px; color: #707070; }
     .kpi .val { font-size: 17px; font-weight: 700; margin-top: 4px; }
@@ -334,20 +317,19 @@ export function HospitalityReportsPanel({
   <div class="kpis">
     <div class="kpi"><div class="lbl">إجمالي الطلبات</div><div class="val">${report.totalOrders} (${report.deliveredOrders} مسلم)</div></div>
     <div class="kpi"><div class="lbl">الأكواب والأصناف</div><div class="val">${report.totalCupsAndItems}</div></div>
-    <div class="kpi"><div class="lbl">إجمالي التكلفة</div><div class="val">${report.totalCost.toFixed(2)} &#x20C1;</div></div>
     <div class="kpi"><div class="lbl">متوسط التحضير</div><div class="val">${report.avgPrepMinutes} د</div></div>
     <div class="kpi"><div class="lbl">متوسط التوصيل</div><div class="val">${report.avgDeliveryMinutes} د</div></div>
     <div class="kpi"><div class="lbl">تقييم الضيوف</div><div class="val">${report.ratedOrdersCount ? `${report.avgRating} / 5` : '-'}</div></div>
   </div>
-  <h2>توزيع الاستهلاك والتكاليف حسب المكاتب ومراكز التكلفة</h2>
+  <h2>توزيع استهلاك الضيافة حسب المكاتب والقاعات</h2>
   <table>
-    <thead><tr><th>المكان / القاعة</th><th>مركز التكلفة</th><th>عدد الطلبات</th><th>الأصناف</th><th>التكلفة</th></tr></thead>
-    <tbody>${locRowsHtml || '<tr><td colspan="5">لا توجد سجلات خلال الفترة.</td></tr>'}</tbody>
+    <thead><tr><th>المكان / القاعة</th><th>عدد الطلبات</th><th>الأصناف</th></tr></thead>
+    <tbody>${locRowsHtml || '<tr><td colspan="3">لا توجد سجلات خلال الفترة.</td></tr>'}</tbody>
   </table>
   <h2>سجل الطلبات التفصيلي بالتاريخ والوقت</h2>
   <table>
-    <thead><tr><th>#</th><th>التاريخ والوقت التفصيلي</th><th>المكتب والمركز</th><th>الأصناف</th><th>الحالة</th><th>التكلفة</th></tr></thead>
-    <tbody>${orderRowsHtml || '<tr><td colspan="6">لا توجد طلبات خلال الفترة.</td></tr>'}</tbody>
+    <thead><tr><th>#</th><th>التاريخ والوقت التفصيلي</th><th>المكتب / القاعة</th><th>الأصناف</th><th>الحالة</th></tr></thead>
+    <tbody>${orderRowsHtml || '<tr><td colspan="5">لا توجد طلبات خلال الفترة.</td></tr>'}</tbody>
   </table>
   <script>window.onload = function() { window.print(); };</script>
 </body>
@@ -398,7 +380,7 @@ export function HospitalityReportsPanel({
           </div>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-6">
+        <div className="grid gap-3 md:grid-cols-5">
           <Field label="من تاريخ">
             <TextInput
               type="date"
@@ -431,16 +413,6 @@ export function HospitalityReportsPanel({
               ))}
             </SelectInput>
           </Field>
-          <Field label="تصفية بمركز التكلفة">
-            <SelectInput value={filterCostCenter} onChange={e => setFilterCostCenter(e.target.value)}>
-              <option value="">كل مراكز التكلفة</option>
-              {distinctCostCenters.map(cc => (
-                <option key={cc} value={cc}>
-                  {cc}
-                </option>
-              ))}
-            </SelectInput>
-          </Field>
           <Field label="تصفية بالقسم المحضر">
             <SelectInput value={filterStationId} onChange={e => setFilterStationId(e.target.value)}>
               <option value="">كل الأقسام (بار + مطبخ)</option>
@@ -469,10 +441,9 @@ export function HospitalityReportsPanel({
 
       {report && (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-7">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
             <KpiTile label="إجمالي الطلبات" value={String(report.totalOrders)} sub={`${report.deliveredOrders} مسلَّم / ${report.cancelledOrders} ملغى`} />
             <KpiTile label="الأكواب والأصناف" value={String(report.totalCupsAndItems)} sub="وحدة ضيافة مقدمة" />
-            <KpiTile label="إجمالي التكلفة" value={`${report.totalCost.toFixed(2)} ⃁`} sub="للأصناف المقدمة" />
             <KpiTile label="متوسط التحضير" value={`${report.avgPrepMinutes} د`} sub="من الطلب للجاهزية" />
             <KpiTile label="متوسط التوصيل" value={`${report.avgDeliveryMinutes} د`} sub="من الجاهزية للتسليم" />
             <KpiTile label="نسبة الاعتذار" value={`${report.apologyRatePct}%`} sub={`${report.apologyLog.length} حالة اعتذار`} />
@@ -485,7 +456,7 @@ export function HospitalityReportsPanel({
 
           <div className="grid gap-4 lg:grid-cols-2">
             <Card>
-              <h3 className="mb-3 text-base font-semibold">الاستهلاك حسب المكتب / مركز التكلفة</h3>
+              <h3 className="mb-3 text-base font-semibold">الاستهلاك حسب المكتب / القاعة</h3>
               {report.byLocation.length === 0 ? (
                 <EmptyRow>لا توجد بيانات خلال الفترة المحددة.</EmptyRow>
               ) : (
@@ -493,20 +464,16 @@ export function HospitalityReportsPanel({
                   <thead>
                     <tr className="border-b border-[#e0e0e0] text-right text-xs text-[#707070]">
                       <th className="py-2 font-semibold">المكان</th>
-                      <th className="py-2 font-semibold">مركز التكلفة</th>
                       <th className="py-2 font-semibold">الطلبات</th>
                       <th className="py-2 font-semibold">الأصناف</th>
-                      <th className="py-2 font-semibold">التكلفة</th>
                     </tr>
                   </thead>
                   <tbody>
                     {report.byLocation.map(r => (
                       <tr key={r.locationId} className="border-b border-[#f0f0f0]">
                         <td className="py-2.5 font-semibold">{r.locationName}</td>
-                        <td className="py-2.5 font-mono text-xs text-[#707070]">{r.costCenterCode}</td>
                         <td className="py-2.5">{r.ordersCount}</td>
-                        <td className="py-2.5">{r.itemsQty}</td>
-                        <td className="py-2.5 font-semibold">{r.totalCost.toFixed(2)} ⃁</td>
+                        <td className="py-2.5 font-semibold">{r.itemsQty}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -524,7 +491,6 @@ export function HospitalityReportsPanel({
                     <tr className="border-b border-[#e0e0e0] text-right text-xs text-[#707070]">
                       <th className="py-2 font-semibold">الصنف</th>
                       <th className="py-2 font-semibold">الكمية</th>
-                      <th className="py-2 font-semibold">التكلفة</th>
                       <th className="py-2 font-semibold">الاعتذارات</th>
                     </tr>
                   </thead>
@@ -532,8 +498,7 @@ export function HospitalityReportsPanel({
                     {report.topItems.slice(0, 15).map(r => (
                       <tr key={r.menuItemId} className="border-b border-[#f0f0f0]">
                         <td className="py-2.5 font-semibold">{r.nameAr}</td>
-                        <td className="py-2.5">{r.qty}</td>
-                        <td className="py-2.5">{r.totalCost.toFixed(2)} ⃁</td>
+                        <td className="py-2.5 font-semibold">{r.qty}</td>
                         <td className="py-2.5">
                           {r.apologies > 0 ? <Pill tone="bad">{r.apologies}</Pill> : <span className="text-[#707070]">0</span>}
                         </td>
@@ -706,9 +671,9 @@ export function HospitalityReportsPanel({
                   <thead>
                     <tr className="border-b border-[#e0e0e0] text-right text-xs text-[#707070]">
                       <th className="py-2 font-semibold">#</th>
-                      <th className="py-2 font-semibold">المكتب ومركز التكلفة</th>
+                      <th className="py-2 font-semibold">المكتب / القاعة</th>
                       <th className="py-2 font-semibold">الأصناف</th>
-                      <th className="py-2 font-semibold">الحالة والتكلفة</th>
+                      <th className="py-2 font-semibold">الحالة</th>
                       <th className="py-2 font-semibold">تاريخ ووقت الإنشاء التفصيلي</th>
                       <th className="py-2 font-semibold">تاريخ التسليم / الإغلاق</th>
                     </tr>
@@ -719,7 +684,6 @@ export function HospitalityReportsPanel({
                         <td className="py-2.5 font-semibold">#{o.dailyNumber}</td>
                         <td className="py-2.5">
                           <div className="font-semibold">{o.locationName}</div>
-                          <div className="font-mono text-xs text-[#707070]">{o.costCenterCode}</div>
                         </td>
                         <td className="py-2.5 text-xs">
                           <div>{o.itemsSummary}</div>
@@ -730,7 +694,6 @@ export function HospitalityReportsPanel({
                             <Pill tone={o.status === 'delivered' ? 'ok' : o.status === 'cancelled' ? 'bad' : 'neutral'}>
                               {STATUS_LABELS_AR[o.status] ?? o.status}
                             </Pill>
-                            <span className="text-xs font-semibold">{o.totalCost.toFixed(2)} ⃁</span>
                           </div>
                         </td>
                         <td className="py-2.5">

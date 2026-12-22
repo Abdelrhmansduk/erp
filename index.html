@@ -77,6 +77,10 @@
       // Purge all legacy caches from previous deployments to prevent stale bundle mismatch
       var CURRENT_SW_CACHE = 'khalid-erp-pwa-v55-housing-auth-hardening-20261206';
       var isLocalDevHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+      window.__KAS_PAGE_UNLOADING__ = false;
+      window.addEventListener('beforeunload', function() {
+        window.__KAS_PAGE_UNLOADING__ = true;
+      });
       if ('caches' in window) {
         caches.keys().then(function(keys) {
           keys.forEach(function(key) {
@@ -95,9 +99,14 @@
         } else {
           var triggerOneTimeReload = function(verKey) {
             try {
-              var storageFlag = 'alsulaim_sw_reloaded_' + (verKey || CURRENT_SW_CACHE);
+              // Never reload if this HTML document is ALREADY on the exact activated SW cache version!
+              if (!verKey || verKey === CURRENT_SW_CACHE) {
+                return;
+              }
+              var storageFlag = 'alsulaim_sw_reloaded_' + verKey;
               if (sessionStorage.getItem(storageFlag) !== 'true') {
                 sessionStorage.setItem(storageFlag, 'true');
+                window.__KAS_PAGE_UNLOADING__ = true;
                 window.location.reload();
               }
             } catch (_) {}

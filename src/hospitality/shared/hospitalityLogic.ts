@@ -3,10 +3,12 @@
  * Kept side-effect free so it can be unit tested directly.
  */
 import type {
+  HospClientMenuConfig,
   HospDevice,
   HospDeviceRole,
   HospLocationKind,
   HospOpeningHours,
+  HospPromoSlide,
   HospStationKind,
   HospStationOpenMode,
   HospWeekday,
@@ -516,3 +518,215 @@ export const DEVICE_STATUS_LABELS_AR: Record<HospDeviceStatus, string> = {
   unpaired: 'بانتظار الربط',
   revoked: 'ملغى',
 };
+
+/* ---------------- Menu Reordering & Supervisor Client Category Visibility ---------------- */
+
+export const HOSP_CLIENT_MENU_CONFIG_SLIDE_ID = '__hosp_client_menu_config__';
+
+export function normalizeHospNameKey(name: string | null | undefined): string {
+  return (name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function createDefaultClientMenuConfig(): HospClientMenuConfig {
+  return {
+    hidden_category_names_ar: [],
+    hidden_category_ids: [],
+    show_all_tab: true,
+    default_category_name_ar: null,
+    location_allowed_categories: {},
+  };
+}
+
+export function stripInternalPromoConfigSlides(
+  promoSlides: HospPromoSlide[] | null | undefined
+): HospPromoSlide[] {
+  return (promoSlides ?? []).filter(s => s && s.id !== HOSP_CLIENT_MENU_CONFIG_SLIDE_ID);
+}
+
+export function extractClientMenuConfig(
+  promoSlides: HospPromoSlide[] | null | undefined
+): HospClientMenuConfig {
+  const defaults = createDefaultClientMenuConfig();
+  const sentinel = (promoSlides ?? []).find(s => s && s.id === HOSP_CLIENT_MENU_CONFIG_SLIDE_ID);
+  const raw = sentinel?.client_menu_config;
+  if (!raw || typeof raw !== 'object') return defaults;
+
+  const hiddenNames = Array.isArray(raw.hidden_category_names_ar)
+    ? Array.from(
+        new Set(
+          raw.hidden_category_names_ar
+            .filter((v): v is string => typeof v === 'string')
+            .map(v => normalizeHospNameKey(v))
+            .filter(Boolean)
+        )
+      )
+    : [];
+
+  const hiddenIds = Array.isArray(raw.hidden_category_ids)
+    ? Array.from(new Set(raw.hidden_category_ids.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)))
+    : [];
+
+  const locMap: Record<string, string[]> = {};
+  if (raw.location_allowed_categories && typeof raw.location_allowed_categories === 'object') {
+    for (const [locId, catIds] of Object.entries(raw.location_allowed_categories)) {
+      if (locId && Array.isArray(catIds)) {
+        const cleanIds = Array.from(new Set(catIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)));
+        if (cleanIds.length > 0) {
+          locMap[locId] = cleanIds;
+        }
+      }
+    }
+  }
+
+  return {
+    hidden_category_names_ar: hiddenNames,
+    hidden_category_ids: hiddenIds,
+    show_all_tab: raw.show_all_tab !== false,
+    default_category_name_ar:
+      typeof raw.default_category_name_ar === 'string' && raw.default_category_name_ar.trim()
+        ? raw.default_category_name_ar.trim()
+        : null,
+    location_allowed_categories: locMap,
+  };
+}
+
+export function mergeClientMenuConfigIntoPromoSlides(
+  promoSlides: HospPromoSlide[] | null | undefined,
+  patch: Partial<HospClientMenuConfig>
+): HospPromoSlide[] {
+  const existing = extractClientMenuConfig(promoSlides);
+  const cleanSlides = stripInternalPromoConfigSlides(promoSlides);
+  const merged: HospClientMenuConfig = {
+    hidden_category_names_ar: Array.from(
+      new Set((patch.hidden_category_names_ar ?? existing.hidden_category_names_ar).map(normalizeHospNameKey).filter(Boolean))
+    ),
+    hidden_category_ids: Array.from(
+      new Set((patch.hidden_category_ids ?? existing.hidden_category_ids).filter(Boolean))
+    ),
+    show_all_tab: patch.show_all_tab !== undefined ? Boolean(patch.show_all_tab) : existing.show_all_tab,
+    default_category_name_ar:
+      patch.default_category_name_ar !== undefined
+        ? patch.default_category_name_ar?.trim() || null
+        : existing.default_category_name_ar,
+    location_allowed_categories:
+      patch.location_allowed_categories !== undefined
+        ? patch.location_allowed_categories
+        : existing.location_allowed_categories,
+  };
+
+  const isDefaultConfig =
+    merged.hidden_category_names_ar.length === 0 &&
+    merged.hidden_category_ids.length === 0 &&
+    merged.show_all_tab === true &&
+    merged.default_category_name_ar === null &&
+    Object.keys(merged.location_allowed_categories).length === 0;
+
+  if (isDefaultConfig) {
+    return cleanSlides;
+  }
+
+  const sentinelSlide: HospPromoSlide = {
+    id: HOSP_CLIENT_MENU_CONFIG_SLIDE_ID,
+    badge_ar: '',
+    title_ar: '',
+    placement: 'menu',
+    is_active: false,
+    client_menu_config: merged,
+  };
+
+  return [...cleanSlides, sentinelSlide];
+}
+
+export function isCategoryVisibleToClient(
+  category: { id: string; name_ar: string },
+  config: HospClientMenuConfig,
+  locationId?: string | null
+): boolean {
+  const nameKey = normalizeHospNameKey(category.name_ar);
+  if (config.hidden_category_ids.includes(category.id)) return false;
+  if (nameKey && config.hidden_category_names_ar.includes(nameKey)) return false;
+  if (locationId) {
+    const allowedForLoc = config.location_allowed_categories[locationId];
+    if (Array.isArray(allowedForLoc) && allowedForLoc.length > 0) {
+      return allowedForLoc.includes(category.id);
+    }
+  }
+  return true;
+}
+
+export function filterAndSortClientCategories<
+  T extends { id: string; name_ar: string; sort_order: number }
+>(categories: T[], config: HospClientMenuConfig, locationId?: string | null): T[] {
+  return [...(categories ?? [])]
+    .filter(cat => isCategoryVisibleToClient(cat, config, locationId))
+    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name_ar.localeCompare(b.name_ar, 'ar'));
+}
+
+export function filterAndSortClientItems<
+  T extends { id: string; category_id: string; name_ar: string; sort_order?: number }
+>(
+  items: T[],
+  visibleCategories: Set<string> | ReadonlyArray<{ id: string; sort_order?: number }>
+): T[] {
+  const categoryRank = new Map<string, number>();
+  if (visibleCategories instanceof Set) {
+    for (const id of visibleCategories) {
+      categoryRank.set(id, 0);
+    }
+  } else {
+    visibleCategories.forEach((cat, idx) => {
+      categoryRank.set(cat.id, idx);
+    });
+  }
+
+  return [...(items ?? [])]
+    .filter(it => categoryRank.has(it.category_id))
+    .sort(
+      (a, b) =>
+        (categoryRank.get(a.category_id) ?? 0) - (categoryRank.get(b.category_id) ?? 0) ||
+        (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+        a.name_ar.localeCompare(b.name_ar, 'ar')
+    );
+}
+
+export function resolveInitialClientCategoryId(
+  visibleCategories: Array<{ id: string; name_ar: string }>,
+  config: HospClientMenuConfig
+): string {
+  if (config.default_category_name_ar) {
+    const targetKey = normalizeHospNameKey(config.default_category_name_ar);
+    const matched = visibleCategories.find(c => normalizeHospNameKey(c.name_ar) === targetKey);
+    if (matched) return matched.id;
+  }
+  if (config.show_all_tab) return 'ALL';
+  return visibleCategories[0]?.id ?? 'ALL';
+}
+
+/**
+ * Moves an item within an ordered array ('up', 'down', or to an explicit target index)
+ * and normalizes `sort_order` sequentially (0, 1, 2, ...).
+ */
+export function moveOrderableItem<T extends { id: string; sort_order: number }>(
+  list: T[],
+  targetId: string,
+  target: 'up' | 'down' | number
+): T[] {
+  const fromIdx = list.findIndex(item => item.id === targetId);
+  if (fromIdx < 0) return list.map((item, idx) => ({ ...item, sort_order: idx }));
+
+  let toIdx: number;
+  if (target === 'up') {
+    toIdx = Math.max(0, fromIdx - 1);
+  } else if (target === 'down') {
+    toIdx = Math.min(list.length - 1, fromIdx + 1);
+  } else {
+    toIdx = Math.max(0, Math.min(list.length - 1, Math.trunc(target)));
+  }
+
+  const copy = [...list];
+  if (fromIdx !== toIdx) {
+    const [moved] = copy.splice(fromIdx, 1);
+    copy.splice(toIdx, 0, moved);
+  }
+  return copy.map((item, idx) => ({ ...item, sort_order: idx }));
+}

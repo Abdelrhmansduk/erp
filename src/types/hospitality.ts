@@ -31,6 +31,19 @@ export type HospOrderItemStatus = 'new' | 'preparing' | 'ready' | 'unavailable' 
 
 export type HospServiceRequestType = 'water_refill' | 'napkins_utensils' | 'clear_table' | 'call_attendant';
 
+export interface HospClientMenuConfig {
+  /** Normalized Arabic category names hidden from the guest/client tablet across all companies. */
+  hidden_category_names_ar: string[];
+  /** Category IDs hidden in the current company. */
+  hidden_category_ids: string[];
+  /** Whether to show the "الكل" (All) category chip on the client tablet (default: true). */
+  show_all_tab: boolean;
+  /** Optional Arabic name of the default category selected when opening the client tablet menu. */
+  default_category_name_ar: string | null;
+  /** Optional per-location category allowlist: locationId -> allowed category IDs (empty/omitted = inherit supervisor company selection). */
+  location_allowed_categories: Record<string, string[]>;
+}
+
 export interface HospPromoSlide {
   id: string;
   badge_ar: string;
@@ -45,6 +58,8 @@ export interface HospPromoSlide {
   linked_item_name_ar?: string | null;
   placement: 'both' | 'welcome' | 'menu';
   is_active: boolean;
+  /** Internal non-rendered sentinel payload carrying client tablet menu visibility preferences. */
+  client_menu_config?: HospClientMenuConfig | null;
 }
 
 export interface HospCompanySettings {

@@ -12,7 +12,9 @@ import {
   Activity,
   AlertTriangle,
   Armchair,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Ban,
   BellRing,
   Building2,
@@ -30,11 +32,14 @@ import {
   Croissant,
   CupSoda,
   Droplets,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   Flame,
   Footprints,
   GlassWater,
+  GripVertical,
   ImagePlus,
   Images,
   Languages,
@@ -93,7 +98,9 @@ export {
   Activity,
   AlertTriangle,
   Armchair,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Ban,
   BellRing,
   Building2,
@@ -111,11 +118,14 @@ export {
   Croissant,
   CupSoda,
   Droplets,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   Flame,
   Footprints,
   GlassWater,
+  GripVertical,
   ImagePlus,
   Images,
   Languages,
@@ -528,4 +538,49 @@ export const HOSP_CATALOG_GALLERY: Array<{
   { url: '/hospitality/catalog/saudi-dates-tahini.svg', labelAr: 'تمر سكري وخلاص مع طحينة', iconKey: 'sweets_dates' },
   { url: '/hospitality/catalog/mini-croissant-plate.svg', labelAr: 'ميني كرواسون زبدة', iconKey: 'sweets_dates' },
   { url: '/hospitality/catalog/meeting-mini-sandwiches.svg', labelAr: 'تشكيلة ميني ساندوتش اجتماعات', iconKey: 'light_bites' },
+];
+
+/** Editorial Menu Vector Illustrations Pack (inspired by IconScout Menu Illustrations) for Menu, Promos & Empty States. */
+export const HOSP_MENU_ILLUSTRATIONS_PACK: Array<{
+  url: string;
+  labelAr: string;
+  labelEn: string;
+  iconKey: HospIconKey;
+}> = [
+  {
+    url: '/hospitality/illustrations/digital-tablet-menu.svg',
+    labelAr: 'تابلت قائمة الضيافة الرقمية',
+    labelEn: 'Digital Hospitality Tablet Menu',
+    iconKey: 'saudi_coffee',
+  },
+  {
+    url: '/hospitality/illustrations/waiter-presenting-menu.svg',
+    labelAr: 'مضيف يقدم قائمة الضيافة والقهوة',
+    labelEn: 'Host Presenting Hospitality Menu',
+    iconKey: 'hot_coffee',
+  },
+  {
+    url: '/hospitality/illustrations/specialty-coffee-menu-board.svg',
+    labelAr: 'لوحة منيو القهوة المختصة والتصنيفات',
+    labelEn: 'Specialty Coffee Menu Board',
+    iconKey: 'hot_coffee',
+  },
+  {
+    url: '/hospitality/illustrations/breakfast-bakery-menu.svg',
+    labelAr: 'قائمة المخبوزات والضيافة الخفيفة',
+    labelEn: 'Bakery & Light Bites Menu',
+    iconKey: 'sweets_dates',
+  },
+  {
+    url: '/hospitality/illustrations/qr-table-menu-order.svg',
+    labelAr: 'طلب الضيافة السريع للمكتب والقاعات',
+    labelEn: 'Office & Meeting Table Menu Stand',
+    iconKey: 'light_bites',
+  },
+  {
+    url: '/hospitality/illustrations/empty-menu-selection.svg',
+    labelAr: 'كتيب تصفح تصنيفات المنيو',
+    labelEn: 'Open Menu Booklet Illustration',
+    iconKey: 'tea_herbs',
+  },
 ];

@@ -18,7 +18,12 @@ import {
   SquircleIcon,
   Trash2,
 } from '../../hospitality/shared/HospIcons';
-import { hospErrorMessage } from '../../hospitality/shared/hospitalityLogic';
+import {
+  extractClientMenuConfig,
+  hospErrorMessage,
+  mergeClientMenuConfigIntoPromoSlides,
+  stripInternalPromoConfigSlides,
+} from '../../hospitality/shared/hospitalityLogic';
 import { cloneCompanyCatalog, listCompanySettings, loadMenu, updateCompanySettings } from '../../services/hospitalityService';
 import {
   Button,
@@ -131,10 +136,12 @@ const PLACEMENT_LABELS: Record<HospPromoSlide['placement'], string> = {
 
 export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Props) {
   const [slides, setSlides] = useState<HospPromoSlide[]>(() =>
-    Array.isArray(settings.promo_slides) ? settings.promo_slides : []
+    stripInternalPromoConfigSlides(settings.promo_slides)
   );
   const [menuItems, setMenuItems] = useState<HospMenuItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(() => settings.promo_slides?.[0]?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => stripInternalPromoConfigSlides(settings.promo_slides)[0]?.id ?? null
+  );
   const [previewPlacement, setPreviewPlacement] = useState<'welcome' | 'menu'>('welcome');
   const [previewLang, setPreviewLang] = useState<'ar' | 'en'>('ar');
   const [slideFilter, setSlideFilter] = useState<'all' | 'active' | 'hidden'>('all');
@@ -144,7 +151,7 @@ export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Pro
   const [feedback, setFeedback] = useState<Feedback>(null);
 
   useEffect(() => {
-    const incoming = Array.isArray(settings.promo_slides) ? settings.promo_slides : [];
+    const incoming = stripInternalPromoConfigSlides(settings.promo_slides);
     setSlides(incoming);
     setSelectedId(prev => (prev && incoming.some(s => s.id === prev) ? prev : incoming[0]?.id ?? null));
   }, [settings.company_id, settings.promo_slides]);
@@ -329,7 +336,11 @@ export function PromotionsPanel({ settings, companyId, canManage, onSaved }: Pro
         };
       });
 
-      const saved = await updateCompanySettings(companyId, { promo_slides: cleaned });
+      const preservedWithMenuCfg = mergeClientMenuConfigIntoPromoSlides(
+        cleaned,
+        extractClientMenuConfig(settings.promo_slides)
+      );
+      const saved = await updateCompanySettings(companyId, { promo_slides: preservedWithMenuCfg });
       onSaved(saved);
       setFeedback({
         tone: 'success',

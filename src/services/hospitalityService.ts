@@ -10,6 +10,7 @@ import type {
   HospArchiveResult,
   HospAuditLogRow,
   HospCategory,
+  HospClientMenuConfig,
   HospCompanySettings,
   HospDevice,
   HospDeviceRole,
@@ -26,7 +27,14 @@ import type {
   HospServiceRequestType,
   HospStation,
 } from '../types/hospitality';
-import { buildStationHoursWithMode, normalizeClaimCode, toDeviceInsert } from '../hospitality/shared/hospitalityLogic';
+import {
+  buildStationHoursWithMode,
+  extractClientMenuConfig,
+  mergeClientMenuConfigIntoPromoSlides,
+  normalizeClaimCode,
+  normalizeHospNameKey,
+  toDeviceInsert,
+} from '../hospitality/shared/hospitalityLogic';
 
 export const HOSP_COLUMNS = {
   settings:
@@ -357,15 +365,124 @@ export async function reassignAndDeleteAdmin(
   companyId: string,
   entity: 'station' | 'category' | 'location' | 'menu_item',
   sourceId: string,
-  targetId?: string | null
+  targetId?: string | null,
+  options?: HospCrossCompanySyncOptions
 ): Promise<{ ok: boolean; moved_count: number }> {
-  return callAdminGateway<{ ok: boolean; moved_count: number }>({
+  let preCategoryName: string | null = null;
+  let preTargetCategoryName: string | null = null;
+  let preItemName: string | null = null;
+  let preStationInfo: { name: string; kind: HospStation['kind'] } | null = null;
+  let preTargetStationInfo: { name: string; kind: HospStation['kind'] } | null = null;
+
+  if (options?.syncAllCompanies !== false && entity !== 'location') {
+    if (entity === 'category') {
+      const { data: srcCat } = await supabase.from('hosp_categories').select('name_ar').eq('id', sourceId).maybeSingle();
+      preCategoryName = srcCat?.name_ar ?? null;
+      if (targetId) {
+        const { data: dstCat } = await supabase.from('hosp_categories').select('name_ar').eq('id', targetId).maybeSingle();
+        preTargetCategoryName = dstCat?.name_ar ?? null;
+      }
+    } else if (entity === 'menu_item') {
+      const { data: srcIt } = await supabase.from('hosp_menu_items').select('name_ar').eq('id', sourceId).maybeSingle();
+      preItemName = srcIt?.name_ar ?? null;
+    } else if (entity === 'station') {
+      const { data: srcSt } = await supabase.from('hosp_stations').select('name,kind').eq('id', sourceId).maybeSingle();
+      if (srcSt) preStationInfo = { name: srcSt.name, kind: srcSt.kind };
+      if (targetId) {
+        const { data: dstSt } = await supabase.from('hosp_stations').select('name,kind').eq('id', targetId).maybeSingle();
+        if (dstSt) preTargetStationInfo = { name: dstSt.name, kind: dstSt.kind };
+      }
+    }
+  }
+
+  const res = await callAdminGateway<{ ok: boolean; moved_count: number }>({
     action: 'reassign_and_delete',
     companyId,
     entity,
     sourceId,
     targetId: targetId || null,
   });
+
+  if (options?.syncAllCompanies !== false && entity !== 'location') {
+    const otherCompanies = await getOtherManageableCompanyIds(companyId);
+    if (otherCompanies.length > 0) {
+      await Promise.allSettled(
+        otherCompanies.map(async dstComp => {
+          if (entity === 'category' && preCategoryName) {
+            const { data: cats } = await supabase
+              .from('hosp_categories')
+              .select('id,name_ar')
+              .eq('company_id', dstComp);
+            const matchedSrc = (cats ?? []).find(c => normalizeHospNameKey(c.name_ar) === normalizeHospNameKey(preCategoryName));
+            if (!matchedSrc) return;
+            const matchedDst = preTargetCategoryName
+              ? (cats ?? []).find(c => normalizeHospNameKey(c.name_ar) === normalizeHospNameKey(preTargetCategoryName))
+              : null;
+            try {
+              await callAdminGateway({
+                action: 'reassign_and_delete',
+                companyId: dstComp,
+                entity: 'category',
+                sourceId: matchedSrc.id,
+                targetId: matchedDst?.id ?? null,
+              });
+            } catch {
+              await supabase.from('hosp_categories').update({ archived_at: nowIso() }).eq('id', matchedSrc.id);
+            }
+          } else if (entity === 'menu_item' && preItemName) {
+            const { data: items } = await supabase
+              .from('hosp_menu_items')
+              .select('id,name_ar')
+              .eq('company_id', dstComp);
+            const matchedItem = (items ?? []).find(i => normalizeHospNameKey(i.name_ar) === normalizeHospNameKey(preItemName));
+            if (!matchedItem) return;
+            try {
+              await callAdminGateway({
+                action: 'reassign_and_delete',
+                companyId: dstComp,
+                entity: 'menu_item',
+                sourceId: matchedItem.id,
+                targetId: null,
+              });
+            } catch {
+              await supabase
+                .from('hosp_menu_items')
+                .update({ archived_at: nowIso(), is_available: false })
+                .eq('id', matchedItem.id);
+            }
+          } else if (entity === 'station' && preStationInfo) {
+            const { data: sts } = await supabase
+              .from('hosp_stations')
+              .select('id,name,kind')
+              .eq('company_id', dstComp);
+            const matchedSrc = (sts ?? []).find(s => normalizeHospNameKey(s.name) === normalizeHospNameKey(preStationInfo.name));
+            if (!matchedSrc) return;
+            const matchedDst = preTargetStationInfo
+              ? (sts ?? []).find(
+                  s =>
+                    s.id !== matchedSrc.id &&
+                    (normalizeHospNameKey(s.name) === normalizeHospNameKey(preTargetStationInfo.name) ||
+                      s.kind === preTargetStationInfo.kind)
+                )
+              : null;
+            try {
+              await callAdminGateway({
+                action: 'reassign_and_delete',
+                companyId: dstComp,
+                entity: 'station',
+                sourceId: matchedSrc.id,
+                targetId: matchedDst?.id ?? null,
+              });
+            } catch {
+              // Ignore if blocked by open orders in target company
+            }
+          }
+        })
+      );
+    }
+  }
+
+  return res;
 }
 
 export async function listLocationFavorites(locationId: string): Promise<string[]> {
@@ -411,7 +528,101 @@ export async function listErpEmployees(companyId: string): Promise<Array<{ id: s
   return (data ?? []).filter((r): r is { id: string; name: string } => Boolean(r?.id && r?.name));
 }
 
-/* ---------------- Stations ---------------- */
+/* ---------------- Cross-Company Sync Helpers ---------------- */
+
+export interface HospCrossCompanySyncOptions {
+  /** When true (default), propagates menu and working-hours edits across all manageable companies at once. */
+  syncAllCompanies?: boolean;
+}
+
+async function getOtherManageableCompanyIds(sourceCompanyId: string): Promise<string[]> {
+  const src = sourceCompanyId.trim().toUpperCase();
+  try {
+    const [manageable, settings] = await Promise.all([
+      getManageableCompanies().catch(() => [] as string[]),
+      listCompanySettings().catch(() => [] as HospCompanySettings[]),
+    ]);
+    const allKnown = settings.map(s => s.company_id.toUpperCase());
+    const allowed =
+      manageable.includes('*') || manageable.length === 0
+        ? allKnown
+        : allKnown.length > 0
+          ? allKnown.filter(id => manageable.some(m => m.toUpperCase() === id))
+          : manageable.map(m => m.toUpperCase());
+    return Array.from(new Set(allowed)).filter(id => id && id !== '*' && id !== src);
+  } catch {
+    return [];
+  }
+}
+
+async function ensureTargetCategoryId(
+  targetCompanyId: string,
+  sourceCategory: Pick<HospCategory, 'name_ar' | 'name_en' | 'icon_key' | 'sort_order'>
+): Promise<string> {
+  const { data: existing } = await supabase
+    .from('hosp_categories')
+    .select('id,name_ar,archived_at')
+    .eq('company_id', targetCompanyId);
+  const key = normalizeHospNameKey(sourceCategory.name_ar);
+  const found =
+    (existing ?? []).find(c => !c.archived_at && normalizeHospNameKey(c.name_ar) === key) ??
+    (existing ?? []).find(c => normalizeHospNameKey(c.name_ar) === key);
+  if (found) {
+    if (found.archived_at) {
+      await supabase.from('hosp_categories').update({ archived_at: null }).eq('id', found.id);
+    }
+    return found.id;
+  }
+  const inserted = unwrap<{ id: string }>(
+    await supabase
+      .from('hosp_categories')
+      .insert({
+        company_id: targetCompanyId,
+        name_ar: sourceCategory.name_ar.trim(),
+        name_en: sourceCategory.name_en?.trim() || null,
+        icon_key: sourceCategory.icon_key || null,
+        sort_order: sourceCategory.sort_order ?? 0,
+      })
+      .select('id')
+      .single()
+  );
+  return inserted.id;
+}
+
+async function ensureTargetStationId(
+  targetCompanyId: string,
+  sourceStation: Pick<HospStation, 'name' | 'kind' | 'opening_hours' | 'warn_minutes' | 'late_minutes'>
+): Promise<string> {
+  const { data: existing } = await supabase
+    .from('hosp_stations')
+    .select('id,name,kind,archived_at')
+    .eq('company_id', targetCompanyId);
+  const active = (existing ?? []).filter(s => !s.archived_at);
+  const nameKey = normalizeHospNameKey(sourceStation.name);
+  const byName = active.find(s => normalizeHospNameKey(s.name) === nameKey);
+  if (byName) return byName.id;
+  const byKind = active.find(s => s.kind === sourceStation.kind);
+  if (byKind) return byKind.id;
+  if (active[0]) return active[0].id;
+
+  const inserted = unwrap<{ id: string }>(
+    await supabase
+      .from('hosp_stations')
+      .insert({
+        company_id: targetCompanyId,
+        name: sourceStation.name.trim(),
+        kind: sourceStation.kind,
+        opening_hours: sourceStation.opening_hours,
+        warn_minutes: sourceStation.warn_minutes,
+        late_minutes: sourceStation.late_minutes,
+      })
+      .select('id')
+      .single()
+  );
+  return inserted.id;
+}
+
+/* ---------------- Stations & Unified Working Hours ---------------- */
 
 export async function listStations(companyId: string): Promise<HospStation[]> {
   return unwrap(await supabase.from('hosp_stations').select(HOSP_COLUMNS.stations).eq('company_id', companyId).order('name'));
@@ -423,20 +634,96 @@ export async function listAllStations(): Promise<HospStation[]> {
 
 export type HospStationDraft = Pick<HospStation, 'name' | 'kind' | 'opening_hours' | 'warn_minutes' | 'late_minutes'>;
 
-export async function saveStation(companyId: string, draft: HospStationDraft, id?: string): Promise<HospStation> {
+export async function saveStation(
+  companyId: string,
+  draft: HospStationDraft,
+  id?: string,
+  options?: HospCrossCompanySyncOptions
+): Promise<HospStation> {
+  let previousStation: { name: string; kind: HospStation['kind'] } | null = null;
+  if (id) {
+    const { data } = await supabase.from('hosp_stations').select('name,kind').eq('id', id).maybeSingle();
+    if (data) previousStation = { name: data.name, kind: data.kind };
+  }
+
   const payload = { ...draft, name: draft.name.trim() };
   const query = id
     ? supabase.from('hosp_stations').update(payload).eq('id', id)
     : supabase.from('hosp_stations').insert({ ...payload, company_id: companyId });
-  return unwrap(await query.select(HOSP_COLUMNS.stations).single());
+  const saved = unwrap<HospStation>(await query.select(HOSP_COLUMNS.stations).single());
+
+  if (options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(companyId);
+    if (otherCompanies.length > 0) {
+      const { data: allTargetStations } = await supabase
+        .from('hosp_stations')
+        .select('id,company_id,name,kind,archived_at')
+        .in('company_id', otherCompanies);
+      const prevKey = previousStation ? normalizeHospNameKey(previousStation.name) : null;
+      const newKey = normalizeHospNameKey(payload.name);
+      const matchKind = previousStation?.kind ?? payload.kind;
+
+      await Promise.allSettled(
+        otherCompanies.map(async dstComp => {
+          const compStations = (allTargetStations ?? []).filter(s => s.company_id === dstComp);
+          const activeCompStations = compStations.filter(s => !s.archived_at);
+          const matched =
+            (prevKey ? activeCompStations.find(s => normalizeHospNameKey(s.name) === prevKey) : undefined) ??
+            activeCompStations.find(s => normalizeHospNameKey(s.name) === newKey) ??
+            (matchKind !== 'other' ? activeCompStations.find(s => s.kind === matchKind) : undefined);
+
+          if (matched) {
+            await supabase.from('hosp_stations').update(payload).eq('id', matched.id);
+          } else {
+            await supabase.from('hosp_stations').insert({ ...payload, company_id: dstComp });
+          }
+        })
+      );
+    }
+  }
+
+  return saved;
 }
 
-export async function archiveStation(id: string): Promise<HospArchiveResult> {
-  return callAdminGateway<HospArchiveResult>({ action: 'archive_station', stationId: id });
+export async function archiveStation(id: string, options?: HospCrossCompanySyncOptions): Promise<HospArchiveResult> {
+  const { data: st } = await supabase.from('hosp_stations').select('company_id,name,kind').eq('id', id).maybeSingle();
+  const res = await callAdminGateway<HospArchiveResult>({ action: 'archive_station', stationId: id });
+  if (res.ok && st && options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(st.company_id);
+    if (otherCompanies.length > 0) {
+      const { data: others } = await supabase
+        .from('hosp_stations')
+        .select('id,name,archived_at')
+        .in('company_id', otherCompanies)
+        .is('archived_at', null);
+      const targetNameKey = normalizeHospNameKey(st.name);
+      const matches = (others ?? []).filter(o => normalizeHospNameKey(o.name) === targetNameKey);
+      await Promise.allSettled(
+        matches.map(m => callAdminGateway({ action: 'archive_station', stationId: m.id }))
+      );
+    }
+  }
+  return res;
 }
 
-export async function restoreStation(id: string): Promise<void> {
+export async function restoreStation(id: string, options?: HospCrossCompanySyncOptions): Promise<void> {
+  const { data: st } = await supabase.from('hosp_stations').select('company_id,name').eq('id', id).maybeSingle();
   unwrap(await supabase.from('hosp_stations').update({ archived_at: null }).eq('id', id).select('id'));
+  if (st && options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(st.company_id);
+    if (otherCompanies.length > 0) {
+      const { data: others } = await supabase
+        .from('hosp_stations')
+        .select('id,name,archived_at')
+        .in('company_id', otherCompanies)
+        .not('archived_at', 'is', null);
+      const targetNameKey = normalizeHospNameKey(st.name);
+      const matchIds = (others ?? []).filter(o => normalizeHospNameKey(o.name) === targetNameKey).map(o => o.id);
+      if (matchIds.length > 0) {
+        await supabase.from('hosp_stations').update({ archived_at: null }).in('id', matchIds);
+      }
+    }
+  }
 }
 
 export async function deleteStation(id: string): Promise<void> {
@@ -446,10 +733,11 @@ export async function deleteStation(id: string): Promise<void> {
 export async function setStationOpenModeAdmin(
   station: HospStation,
   action: 'force_open' | 'open_today' | 'force_closed' | 'schedule' | 'open_24_7',
-  timeZone = 'Asia/Riyadh'
+  timeZone = 'Asia/Riyadh',
+  options?: HospCrossCompanySyncOptions
 ): Promise<HospStation> {
   const nextHours = buildStationHoursWithMode(station.opening_hours, action, timeZone);
-  return unwrap(
+  const updated = unwrap<HospStation>(
     await supabase
       .from('hosp_stations')
       .update({ opening_hours: nextHours })
@@ -457,9 +745,29 @@ export async function setStationOpenModeAdmin(
       .select(HOSP_COLUMNS.stations)
       .single()
   );
+
+  if (options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(station.company_id);
+    if (otherCompanies.length > 0) {
+      const { data: others } = await supabase
+        .from('hosp_stations')
+        .select('id,name,kind')
+        .in('company_id', otherCompanies)
+        .is('archived_at', null);
+      const nameKey = normalizeHospNameKey(station.name);
+      const targetIds = (others ?? [])
+        .filter(s => normalizeHospNameKey(s.name) === nameKey || (station.kind !== 'other' && s.kind === station.kind))
+        .map(s => s.id);
+      if (targetIds.length > 0) {
+        await supabase.from('hosp_stations').update({ opening_hours: nextHours }).in('id', targetIds);
+      }
+    }
+  }
+
+  return updated;
 }
 
-/* ---------------- Menu & Saudi Default Seed ---------------- */
+/* ---------------- Menu, Reordering, Client Category Visibility & Cross-Company Sync ---------------- */
 
 export interface HospMenuData {
   categories: HospCategory[];
@@ -500,11 +808,290 @@ export async function loadMenu(companyId: string): Promise<HospMenuData> {
   };
 }
 
+export async function saveClientMenuConfig(
+  companyId: string,
+  config: HospClientMenuConfig,
+  options?: HospCrossCompanySyncOptions
+): Promise<HospCompanySettings> {
+  const [allSettings, srcCatsRes] = await Promise.all([
+    listCompanySettings(),
+    supabase.from('hosp_categories').select('id,name_ar').eq('company_id', companyId),
+  ]);
+  const srcSettings = allSettings.find(s => s.company_id === companyId);
+  const srcCats = srcCatsRes.data ?? [];
+
+  const hiddenNameSet = new Set(config.hidden_category_names_ar.map(normalizeHospNameKey).filter(Boolean));
+  for (const hid of config.hidden_category_ids) {
+    const cat = srcCats.find(c => c.id === hid);
+    if (cat) hiddenNameSet.add(normalizeHospNameKey(cat.name_ar));
+  }
+  const srcHiddenIds = srcCats
+    .filter(c => hiddenNameSet.has(normalizeHospNameKey(c.name_ar)) || config.hidden_category_ids.includes(c.id))
+    .map(c => c.id);
+
+  const normalizedPrimaryConfig: HospClientMenuConfig = {
+    hidden_category_names_ar: Array.from(hiddenNameSet),
+    hidden_category_ids: Array.from(new Set(srcHiddenIds)),
+    show_all_tab: config.show_all_tab !== false,
+    default_category_name_ar: config.default_category_name_ar?.trim() || null,
+    location_allowed_categories: config.location_allowed_categories ?? {},
+  };
+
+  const nextPrimarySlides = mergeClientMenuConfigIntoPromoSlides(
+    srcSettings?.promo_slides ?? [],
+    normalizedPrimaryConfig
+  );
+  const updatedPrimary = await updateCompanySettings(companyId, { promo_slides: nextPrimarySlides });
+
+  if (options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(companyId);
+    if (otherCompanies.length > 0) {
+      const { data: otherCats } = await supabase
+        .from('hosp_categories')
+        .select('id,company_id,name_ar')
+        .in('company_id', otherCompanies);
+
+      await Promise.allSettled(
+        otherCompanies.map(async dstComp => {
+          const dstSettings = allSettings.find(s => s.company_id === dstComp);
+          if (!dstSettings) return;
+          const existingDstCfg = extractClientMenuConfig(dstSettings.promo_slides);
+          const dstHiddenIds = (otherCats ?? [])
+            .filter(c => c.company_id === dstComp && hiddenNameSet.has(normalizeHospNameKey(c.name_ar)))
+            .map(c => c.id);
+          const nextDstSlides = mergeClientMenuConfigIntoPromoSlides(dstSettings.promo_slides, {
+            hidden_category_names_ar: Array.from(hiddenNameSet),
+            hidden_category_ids: dstHiddenIds,
+            show_all_tab: normalizedPrimaryConfig.show_all_tab,
+            default_category_name_ar: normalizedPrimaryConfig.default_category_name_ar,
+            location_allowed_categories: existingDstCfg.location_allowed_categories,
+          });
+          await updateCompanySettings(dstComp, { promo_slides: nextDstSlides });
+        })
+      );
+    }
+  }
+
+  return updatedPrimary;
+}
+
+export async function reorderCategories(
+  companyId: string,
+  orderedCategoryIds: string[],
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
+  if (orderedCategoryIds.length === 0) return;
+  await Promise.all(
+    orderedCategoryIds.map((catId, idx) =>
+      supabase.from('hosp_categories').update({ sort_order: idx }).eq('id', catId)
+    )
+  );
+
+  if (options?.syncAllCompanies !== false) {
+    const [otherCompanies, srcCatsRes] = await Promise.all([
+      getOtherManageableCompanyIds(companyId),
+      supabase.from('hosp_categories').select('id,name_ar').eq('company_id', companyId),
+    ]);
+    if (otherCompanies.length > 0 && srcCatsRes.data) {
+      const catById = new Map(srcCatsRes.data.map(c => [c.id, normalizeHospNameKey(c.name_ar)]));
+      const orderByName = new Map<string, number>();
+      orderedCategoryIds.forEach((id, idx) => {
+        const key = catById.get(id);
+        if (key) orderByName.set(key, idx);
+      });
+
+      const { data: targetCats } = await supabase
+        .from('hosp_categories')
+        .select('id,name_ar')
+        .in('company_id', otherCompanies);
+
+      await Promise.allSettled(
+        (targetCats ?? []).map(tc => {
+          const nextOrder = orderByName.get(normalizeHospNameKey(tc.name_ar));
+          if (nextOrder === undefined) return Promise.resolve();
+          return supabase.from('hosp_categories').update({ sort_order: nextOrder }).eq('id', tc.id);
+        })
+      );
+    }
+  }
+}
+
+export async function reorderMenuItems(
+  companyId: string,
+  orderedItemIds: string[],
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
+  if (orderedItemIds.length === 0) return;
+  await Promise.all(
+    orderedItemIds.map((itemId, idx) =>
+      supabase.from('hosp_menu_items').update({ sort_order: idx }).eq('id', itemId)
+    )
+  );
+
+  if (options?.syncAllCompanies !== false) {
+    const [otherCompanies, srcItemsRes] = await Promise.all([
+      getOtherManageableCompanyIds(companyId),
+      supabase.from('hosp_menu_items').select('id,name_ar').eq('company_id', companyId),
+    ]);
+    if (otherCompanies.length > 0 && srcItemsRes.data) {
+      const itemById = new Map(srcItemsRes.data.map(i => [i.id, normalizeHospNameKey(i.name_ar)]));
+      const orderByName = new Map<string, number>();
+      orderedItemIds.forEach((id, idx) => {
+        const key = itemById.get(id);
+        if (key) orderByName.set(key, idx);
+      });
+
+      const { data: targetItems } = await supabase
+        .from('hosp_menu_items')
+        .select('id,name_ar')
+        .in('company_id', otherCompanies);
+
+      await Promise.allSettled(
+        (targetItems ?? []).map(ti => {
+          const nextOrder = orderByName.get(normalizeHospNameKey(ti.name_ar));
+          if (nextOrder === undefined) return Promise.resolve();
+          return supabase.from('hosp_menu_items').update({ sort_order: nextOrder }).eq('id', ti.id);
+        })
+      );
+    }
+  }
+}
+
+export async function reorderModifierGroups(
+  companyId: string,
+  menuItemId: string,
+  orderedGroupIds: string[],
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
+  if (orderedGroupIds.length === 0) return;
+  await Promise.all(
+    orderedGroupIds.map((groupId, idx) =>
+      supabase.from('hosp_modifier_groups').update({ sort_order: idx }).eq('id', groupId)
+    )
+  );
+
+  if (options?.syncAllCompanies !== false) {
+    const [otherCompanies, srcItemRes, srcGroupsRes] = await Promise.all([
+      getOtherManageableCompanyIds(companyId),
+      supabase.from('hosp_menu_items').select('name_ar').eq('id', menuItemId).maybeSingle(),
+      supabase.from('hosp_modifier_groups').select('id,name_ar').eq('menu_item_id', menuItemId),
+    ]);
+    if (otherCompanies.length > 0 && srcItemRes.data && srcGroupsRes.data) {
+      const itemNameKey = normalizeHospNameKey(srcItemRes.data.name_ar);
+      const groupNameById = new Map(srcGroupsRes.data.map(g => [g.id, normalizeHospNameKey(g.name_ar)]));
+      const orderByGroupName = new Map<string, number>();
+      orderedGroupIds.forEach((gid, idx) => {
+        const key = groupNameById.get(gid);
+        if (key) orderByGroupName.set(key, idx);
+      });
+
+      const { data: dstItems } = await supabase
+        .from('hosp_menu_items')
+        .select('id,name_ar')
+        .in('company_id', otherCompanies);
+      const matchedItemIds = (dstItems ?? [])
+        .filter(i => normalizeHospNameKey(i.name_ar) === itemNameKey)
+        .map(i => i.id);
+
+      if (matchedItemIds.length > 0) {
+        const { data: dstGroups } = await supabase
+          .from('hosp_modifier_groups')
+          .select('id,name_ar')
+          .in('menu_item_id', matchedItemIds);
+        await Promise.allSettled(
+          (dstGroups ?? []).map(dg => {
+            const nextOrder = orderByGroupName.get(normalizeHospNameKey(dg.name_ar));
+            if (nextOrder === undefined) return Promise.resolve();
+            return supabase.from('hosp_modifier_groups').update({ sort_order: nextOrder }).eq('id', dg.id);
+          })
+        );
+      }
+    }
+  }
+}
+
+export async function reorderModifiers(
+  companyId: string,
+  groupId: string,
+  orderedModifierIds: string[],
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
+  if (orderedModifierIds.length === 0) return;
+  await Promise.all(
+    orderedModifierIds.map((modId, idx) =>
+      supabase.from('hosp_modifiers').update({ sort_order: idx }).eq('id', modId)
+    )
+  );
+
+  if (options?.syncAllCompanies !== false) {
+    const [otherCompanies, srcGroupRes, srcModsRes] = await Promise.all([
+      getOtherManageableCompanyIds(companyId),
+      supabase.from('hosp_modifier_groups').select('menu_item_id,name_ar').eq('id', groupId).maybeSingle(),
+      supabase.from('hosp_modifiers').select('id,name_ar').eq('group_id', groupId),
+    ]);
+    if (otherCompanies.length > 0 && srcGroupRes.data && srcModsRes.data) {
+      const { data: srcItem } = await supabase
+        .from('hosp_menu_items')
+        .select('name_ar')
+        .eq('id', srcGroupRes.data.menu_item_id)
+        .maybeSingle();
+      if (!srcItem) return;
+
+      const itemKey = normalizeHospNameKey(srcItem.name_ar);
+      const groupKey = normalizeHospNameKey(srcGroupRes.data.name_ar);
+      const modNameById = new Map(srcModsRes.data.map(m => [m.id, normalizeHospNameKey(m.name_ar)]));
+      const orderByModName = new Map<string, number>();
+      orderedModifierIds.forEach((mid, idx) => {
+        const key = modNameById.get(mid);
+        if (key) orderByModName.set(key, idx);
+      });
+
+      const { data: dstItems } = await supabase
+        .from('hosp_menu_items')
+        .select('id,name_ar')
+        .in('company_id', otherCompanies);
+      const matchedItemIds = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === itemKey).map(i => i.id);
+      if (matchedItemIds.length === 0) return;
+
+      const { data: dstGroups } = await supabase
+        .from('hosp_modifier_groups')
+        .select('id,name_ar')
+        .in('menu_item_id', matchedItemIds);
+      const matchedGroupIds = (dstGroups ?? []).filter(g => normalizeHospNameKey(g.name_ar) === groupKey).map(g => g.id);
+      if (matchedGroupIds.length === 0) return;
+
+      const { data: dstMods } = await supabase
+        .from('hosp_modifiers')
+        .select('id,name_ar')
+        .in('group_id', matchedGroupIds);
+
+      await Promise.allSettled(
+        (dstMods ?? []).map(dm => {
+          const nextOrder = orderByModName.get(normalizeHospNameKey(dm.name_ar));
+          if (nextOrder === undefined) return Promise.resolve();
+          return supabase.from('hosp_modifiers').update({ sort_order: nextOrder }).eq('id', dm.id);
+        })
+      );
+    }
+  }
+}
+
 export async function saveItemIngredient(
   companyId: string,
   draft: { menu_item_id: string; material_name_ar: string; unit: string; qty_per_unit: number },
-  id?: string
+  id?: string,
+  options?: HospCrossCompanySyncOptions
 ): Promise<HospItemIngredient> {
+  let prevMaterialName: string | null = null;
+  if (id) {
+    const { data: oldIng } = await supabase
+      .from('hosp_item_ingredients')
+      .select('material_name_ar')
+      .eq('id', id)
+      .maybeSingle();
+    prevMaterialName = oldIng?.material_name_ar ?? null;
+  }
+
   const payload = {
     menu_item_id: draft.menu_item_id,
     material_name_ar: draft.material_name_ar.trim(),
@@ -515,22 +1102,124 @@ export async function saveItemIngredient(
     ? supabase.from('hosp_item_ingredients').update(payload).eq('id', id)
     : supabase.from('hosp_item_ingredients').insert({ ...payload, company_id: companyId });
   const row = unwrap<HospItemIngredient>(await query.select(HOSP_COLUMNS.ingredients).single());
+
+  if (options?.syncAllCompanies !== false) {
+    const [otherCompanies, srcItemRes] = await Promise.all([
+      getOtherManageableCompanyIds(companyId),
+      supabase.from('hosp_menu_items').select('name_ar').eq('id', draft.menu_item_id).maybeSingle(),
+    ]);
+    if (otherCompanies.length > 0 && srcItemRes.data) {
+      const itemKey = normalizeHospNameKey(srcItemRes.data.name_ar);
+      const prevMatKey = prevMaterialName ? normalizeHospNameKey(prevMaterialName) : null;
+      const newMatKey = normalizeHospNameKey(payload.material_name_ar);
+
+      const { data: dstItems } = await supabase
+        .from('hosp_menu_items')
+        .select('id,company_id,name_ar')
+        .in('company_id', otherCompanies);
+      const matchedItems = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === itemKey);
+
+      if (matchedItems.length > 0) {
+        const { data: dstIngs } = await supabase
+          .from('hosp_item_ingredients')
+          .select('id,menu_item_id,material_name_ar')
+          .in('menu_item_id', matchedItems.map(i => i.id));
+
+        await Promise.allSettled(
+          matchedItems.map(async dstItem => {
+            const existing = (dstIngs ?? []).filter(ing => ing.menu_item_id === dstItem.id);
+            const matched =
+              (prevMatKey ? existing.find(ing => normalizeHospNameKey(ing.material_name_ar) === prevMatKey) : undefined) ??
+              existing.find(ing => normalizeHospNameKey(ing.material_name_ar) === newMatKey);
+            if (matched) {
+              await supabase
+                .from('hosp_item_ingredients')
+                .update({
+                  material_name_ar: payload.material_name_ar,
+                  unit: payload.unit,
+                  qty_per_unit: payload.qty_per_unit,
+                })
+                .eq('id', matched.id);
+            } else {
+              await supabase.from('hosp_item_ingredients').insert({
+                company_id: dstItem.company_id,
+                menu_item_id: dstItem.id,
+                material_name_ar: payload.material_name_ar,
+                unit: payload.unit,
+                qty_per_unit: payload.qty_per_unit,
+              });
+            }
+          })
+        );
+      }
+    }
+  }
+
   return { ...row, qty_per_unit: Number(row.qty_per_unit) };
 }
 
-export async function deleteItemIngredient(id: string): Promise<void> {
+export async function deleteItemIngredient(id: string, options?: HospCrossCompanySyncOptions): Promise<void> {
+  const { data: ingInfo } = await supabase
+    .from('hosp_item_ingredients')
+    .select('company_id,menu_item_id,material_name_ar')
+    .eq('id', id)
+    .maybeSingle();
+
+  let srcItemName: string | null = null;
+  if (ingInfo && options?.syncAllCompanies !== false) {
+    const { data: srcIt } = await supabase.from('hosp_menu_items').select('name_ar').eq('id', ingInfo.menu_item_id).maybeSingle();
+    srcItemName = srcIt?.name_ar ?? null;
+  }
+
   await deleteOne('hosp_item_ingredients', id);
+
+  if (ingInfo && srcItemName && options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(ingInfo.company_id);
+    if (otherCompanies.length > 0) {
+      const itemKey = normalizeHospNameKey(srcItemName);
+      const matKey = normalizeHospNameKey(ingInfo.material_name_ar);
+      const { data: dstItems } = await supabase
+        .from('hosp_menu_items')
+        .select('id,name_ar')
+        .in('company_id', otherCompanies);
+      const matchedItemIds = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === itemKey).map(i => i.id);
+      if (matchedItemIds.length > 0) {
+        const { data: dstIngs } = await supabase
+          .from('hosp_item_ingredients')
+          .select('id,material_name_ar')
+          .in('menu_item_id', matchedItemIds);
+        const idsToDelete = (dstIngs ?? []).filter(d => normalizeHospNameKey(d.material_name_ar) === matKey).map(d => d.id);
+        if (idsToDelete.length > 0) {
+          await supabase.from('hosp_item_ingredients').delete().in('id', idsToDelete);
+        }
+      }
+    }
+  }
 }
 
 export async function seedDefaultIngredients(
   companyId: string,
-  overwrite = false
+  overwrite = false,
+  options?: HospCrossCompanySyncOptions
 ): Promise<{ ok: boolean; added_items: number; added_rows: number }> {
-  return callAdminGateway<{ ok: boolean; added_items: number; added_rows: number }>({
+  const res = await callAdminGateway<{ ok: boolean; added_items: number; added_rows: number }>({
     action: 'seed_default_ingredients',
     companyId,
     overwrite,
   });
+  if (options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(companyId);
+    await Promise.allSettled(
+      otherCompanies.map(dstComp =>
+        callAdminGateway({
+          action: 'seed_default_ingredients',
+          companyId: dstComp,
+          overwrite,
+        })
+      )
+    );
+  }
+  return res;
 }
 
 export async function cloneCompanyCatalog(input: {
@@ -553,11 +1242,101 @@ export async function cloneCompanyCatalog(input: {
   });
 }
 
+/**
+ * Synchronizes the full menu catalog (categories, sort orders, client visibility,
+ * items, modifiers, ingredients, and station working hours) from `sourceCompanyId`
+ * to every other manageable company in one click.
+ */
+export async function syncFullMenuToAllCompanies(
+  sourceCompanyId: string
+): Promise<{ syncedCompanies: number }> {
+  const otherCompanies = await getOtherManageableCompanyIds(sourceCompanyId);
+  if (otherCompanies.length === 0) return { syncedCompanies: 0 };
+
+  await Promise.allSettled(
+    otherCompanies.map(dstComp =>
+      cloneCompanyCatalog({
+        sourceCompanyId,
+        companyId: dstComp,
+        includeMenu: true,
+        includeIngredients: true,
+        includePromos: false,
+        overwritePrices: true,
+      })
+    )
+  );
+
+  const [srcMenu, srcStations, allSettings] = await Promise.all([
+    loadMenu(sourceCompanyId),
+    listStations(sourceCompanyId),
+    listCompanySettings(),
+  ]);
+
+  const activeOrderedCats = [...srcMenu.categories]
+    .filter(c => !c.archived_at)
+    .sort((a, b) => a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar'));
+  await reorderCategories(sourceCompanyId, activeOrderedCats.map(c => c.id), { syncAllCompanies: true });
+
+  const activeOrderedItems = [...srcMenu.items]
+    .filter(i => !i.archived_at)
+    .sort((a, b) => a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar'));
+  await reorderMenuItems(sourceCompanyId, activeOrderedItems.map(i => i.id), { syncAllCompanies: true });
+
+  // Sync availability & archived state across companies
+  const { data: dstItems } = await supabase
+    .from('hosp_menu_items')
+    .select('id,name_ar,archived_at')
+    .in('company_id', otherCompanies);
+  if (dstItems && dstItems.length > 0) {
+    const srcItemByKey = new Map(srcMenu.items.map(i => [normalizeHospNameKey(i.name_ar), i]));
+    await Promise.allSettled(
+      dstItems.map(di => {
+        const srcMatch = srcItemByKey.get(normalizeHospNameKey(di.name_ar));
+        if (!srcMatch) return Promise.resolve();
+        return supabase
+          .from('hosp_menu_items')
+          .update({
+            is_available: srcMatch.is_available,
+            sort_order: srcMatch.sort_order,
+            archived_at: srcMatch.archived_at ?? null,
+          })
+          .eq('id', di.id);
+      })
+    );
+  }
+
+  // Sync station schedules & open/close overrides
+  for (const st of srcStations.filter(s => !s.archived_at)) {
+    await saveStation(
+      sourceCompanyId,
+      {
+        name: st.name,
+        kind: st.kind,
+        opening_hours: st.opening_hours,
+        warn_minutes: st.warn_minutes,
+        late_minutes: st.late_minutes,
+      },
+      st.id,
+      { syncAllCompanies: true }
+    );
+  }
+
+  // Sync client category visibility config
+  const srcSettings = allSettings.find(s => s.company_id === sourceCompanyId);
+  if (srcSettings) {
+    const cfg = extractClientMenuConfig(srcSettings.promo_slides);
+    await saveClientMenuConfig(sourceCompanyId, cfg, { syncAllCompanies: true });
+  }
+
+  return { syncedCompanies: otherCompanies.length };
+}
+
 export async function bulkUpdateMenuItems(
   itemIds: string[],
   patch: Partial<Pick<HospMenuItem, 'station_id' | 'category_id' | 'is_available' | 'unit_cost' | 'prep_minutes'>> & {
     archived?: boolean;
-  }
+  },
+  options?: HospCrossCompanySyncOptions
 ): Promise<void> {
   if (itemIds.length === 0) return;
   const payload: Record<string, unknown> = {};
@@ -567,31 +1346,135 @@ export async function bulkUpdateMenuItems(
   if (patch.unit_cost !== undefined) payload.unit_cost = Math.max(0, Number(patch.unit_cost) || 0);
   if (patch.prep_minutes !== undefined) payload.prep_minutes = Math.max(1, Number(patch.prep_minutes) || 5);
   if (patch.archived !== undefined) payload.archived_at = patch.archived ? nowIso() : null;
-  unwrap(await supabase.from('hosp_menu_items').update(payload).in('id', itemIds).select('id'));
+
+  const updatedRows = unwrap<Array<{ id: string; company_id: string; name_ar: string }>>(
+    await supabase.from('hosp_menu_items').update(payload).in('id', itemIds).select('id,company_id,name_ar')
+  );
+
+  if (options?.syncAllCompanies !== false && updatedRows.length > 0) {
+    const sourceCompanyId = updatedRows[0].company_id;
+    const otherCompanies = await getOtherManageableCompanyIds(sourceCompanyId);
+    if (otherCompanies.length > 0) {
+      const targetNameKeys = new Set(updatedRows.map(r => normalizeHospNameKey(r.name_ar)));
+      const [srcCatRes, srcStationRes, dstItemsRes] = await Promise.all([
+        patch.category_id
+          ? supabase.from('hosp_categories').select('name_ar,name_en,icon_key,sort_order').eq('id', patch.category_id).maybeSingle()
+          : Promise.resolve({ data: null }),
+        patch.station_id
+          ? supabase.from('hosp_stations').select('name,kind,opening_hours,warn_minutes,late_minutes').eq('id', patch.station_id).maybeSingle()
+          : Promise.resolve({ data: null }),
+        supabase.from('hosp_menu_items').select('id,company_id,name_ar').in('company_id', otherCompanies),
+      ]);
+
+      await Promise.allSettled(
+        otherCompanies.map(async dstComp => {
+          const matchedIds = (dstItemsRes.data ?? [])
+            .filter(i => i.company_id === dstComp && targetNameKeys.has(normalizeHospNameKey(i.name_ar)))
+            .map(i => i.id);
+          if (matchedIds.length === 0) return;
+
+          const dstPatch: Record<string, unknown> = {};
+          if (patch.is_available !== undefined) dstPatch.is_available = patch.is_available;
+          if (patch.unit_cost !== undefined) dstPatch.unit_cost = Math.max(0, Number(patch.unit_cost) || 0);
+          if (patch.prep_minutes !== undefined) dstPatch.prep_minutes = Math.max(1, Number(patch.prep_minutes) || 5);
+          if (patch.archived !== undefined) dstPatch.archived_at = patch.archived ? nowIso() : null;
+          if (srcCatRes.data) {
+            dstPatch.category_id = await ensureTargetCategoryId(dstComp, srcCatRes.data);
+          }
+          if (srcStationRes.data) {
+            dstPatch.station_id = await ensureTargetStationId(dstComp, srcStationRes.data);
+          }
+          if (Object.keys(dstPatch).length > 0) {
+            await supabase.from('hosp_menu_items').update(dstPatch).in('id', matchedIds);
+          }
+        })
+      );
+    }
+  }
 }
 
-export async function seedDefaultSaudiMenu(companyId: string): Promise<{ ok: boolean; added_items: number }> {
-  return callAdminGateway<{ ok: boolean; added_items: number }>({
+export async function seedDefaultSaudiMenu(
+  companyId: string,
+  options?: HospCrossCompanySyncOptions
+): Promise<{ ok: boolean; added_items: number }> {
+  const res = await callAdminGateway<{ ok: boolean; added_items: number }>({
     action: 'seed_default_menu',
     companyId,
   });
+  if (options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(companyId);
+    await Promise.allSettled(
+      otherCompanies.map(dstComp =>
+        callAdminGateway({
+          action: 'seed_default_menu',
+          companyId: dstComp,
+        })
+      )
+    );
+  }
+  return res;
 }
 
 export async function saveCategory(
   companyId: string,
   draft: Pick<HospCategory, 'name_ar' | 'name_en' | 'icon_key' | 'sort_order'>,
-  id?: string
+  id?: string,
+  options?: HospCrossCompanySyncOptions
 ): Promise<HospCategory> {
+  let prevNameAr: string | null = null;
+  let resolvedSortOrder = draft.sort_order ?? 0;
+
+  if (id) {
+    const { data: oldCat } = await supabase.from('hosp_categories').select('name_ar,sort_order').eq('id', id).maybeSingle();
+    prevNameAr = oldCat?.name_ar ?? null;
+  } else if (resolvedSortOrder <= 0) {
+    const { data: existingCats } = await supabase
+      .from('hosp_categories')
+      .select('sort_order')
+      .eq('company_id', companyId);
+    if (existingCats && existingCats.length > 0) {
+      resolvedSortOrder = Math.max(...existingCats.map(c => Number(c.sort_order) || 0)) + 1;
+    }
+  }
+
   const payload = {
     name_ar: draft.name_ar.trim(),
     name_en: draft.name_en?.trim() || null,
     icon_key: draft.icon_key || null,
-    sort_order: draft.sort_order,
+    sort_order: resolvedSortOrder,
   };
   const query = id
     ? supabase.from('hosp_categories').update(payload).eq('id', id)
     : supabase.from('hosp_categories').insert({ ...payload, company_id: companyId });
-  return unwrap(await query.select(HOSP_COLUMNS.categories).single());
+  const saved = unwrap<HospCategory>(await query.select(HOSP_COLUMNS.categories).single());
+
+  if (options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(companyId);
+    if (otherCompanies.length > 0) {
+      const prevKey = prevNameAr ? normalizeHospNameKey(prevNameAr) : null;
+      const newKey = normalizeHospNameKey(payload.name_ar);
+      const { data: otherCats } = await supabase
+        .from('hosp_categories')
+        .select('id,company_id,name_ar')
+        .in('company_id', otherCompanies);
+
+      await Promise.allSettled(
+        otherCompanies.map(async dstComp => {
+          const compCats = (otherCats ?? []).filter(c => c.company_id === dstComp);
+          const matched =
+            (prevKey ? compCats.find(c => normalizeHospNameKey(c.name_ar) === prevKey) : undefined) ??
+            compCats.find(c => normalizeHospNameKey(c.name_ar) === newKey);
+          if (matched) {
+            await supabase.from('hosp_categories').update(payload).eq('id', matched.id);
+          } else {
+            await supabase.from('hosp_categories').insert({ ...payload, company_id: dstComp });
+          }
+        })
+      );
+    }
+  }
+
+  return saved;
 }
 
 export type HospMenuItemDraft = Pick<
@@ -609,7 +1492,29 @@ export type HospMenuItemDraft = Pick<
   | 'sort_order'
 >;
 
-export async function saveMenuItem(companyId: string, draft: HospMenuItemDraft, id?: string): Promise<HospMenuItem> {
+export async function saveMenuItem(
+  companyId: string,
+  draft: HospMenuItemDraft,
+  id?: string,
+  options?: HospCrossCompanySyncOptions
+): Promise<HospMenuItem> {
+  let prevNameAr: string | null = null;
+  let resolvedSortOrder = draft.sort_order ?? 0;
+
+  if (id) {
+    const { data: oldItem } = await supabase.from('hosp_menu_items').select('name_ar').eq('id', id).maybeSingle();
+    prevNameAr = oldItem?.name_ar ?? null;
+  } else if (resolvedSortOrder <= 0) {
+    const { data: existingItems } = await supabase
+      .from('hosp_menu_items')
+      .select('sort_order')
+      .eq('company_id', companyId)
+      .eq('category_id', draft.category_id);
+    if (existingItems && existingItems.length > 0) {
+      resolvedSortOrder = Math.max(...existingItems.map(i => Number(i.sort_order) || 0)) + 1;
+    }
+  }
+
   const payload = {
     ...draft,
     name_ar: draft.name_ar.trim(),
@@ -619,18 +1524,101 @@ export async function saveMenuItem(companyId: string, draft: HospMenuItemDraft, 
     icon_key: draft.icon_key || null,
     prep_minutes: Math.max(1, Number(draft.prep_minutes) || 5),
     unit_cost: Math.max(0, Number(draft.unit_cost) || 0),
+    sort_order: resolvedSortOrder,
   };
   const query = id
     ? supabase.from('hosp_menu_items').update(payload).eq('id', id)
     : supabase.from('hosp_menu_items').insert({ ...payload, company_id: companyId });
-  return unwrap(await query.select(HOSP_COLUMNS.menuItems).single());
+  const saved = unwrap<HospMenuItem>(await query.select(HOSP_COLUMNS.menuItems).single());
+
+  if (options?.syncAllCompanies !== false) {
+    const [otherCompanies, srcCatRes, srcStationRes] = await Promise.all([
+      getOtherManageableCompanyIds(companyId),
+      supabase.from('hosp_categories').select('name_ar,name_en,icon_key,sort_order').eq('id', payload.category_id).maybeSingle(),
+      supabase.from('hosp_stations').select('name,kind,opening_hours,warn_minutes,late_minutes').eq('id', payload.station_id).maybeSingle(),
+    ]);
+
+    if (otherCompanies.length > 0 && srcCatRes.data && srcStationRes.data) {
+      const prevKey = prevNameAr ? normalizeHospNameKey(prevNameAr) : null;
+      const newKey = normalizeHospNameKey(payload.name_ar);
+      const { data: dstItems } = await supabase
+        .from('hosp_menu_items')
+        .select('id,company_id,name_ar')
+        .in('company_id', otherCompanies);
+
+      await Promise.allSettled(
+        otherCompanies.map(async dstComp => {
+          const [dstCatId, dstStationId] = await Promise.all([
+            ensureTargetCategoryId(dstComp, srcCatRes.data!),
+            ensureTargetStationId(dstComp, srcStationRes.data!),
+          ]);
+
+          const compItems = (dstItems ?? []).filter(i => i.company_id === dstComp);
+          const matched =
+            (prevKey ? compItems.find(i => normalizeHospNameKey(i.name_ar) === prevKey) : undefined) ??
+            compItems.find(i => normalizeHospNameKey(i.name_ar) === newKey);
+
+          const dstPayload = {
+            category_id: dstCatId,
+            station_id: dstStationId,
+            name_ar: payload.name_ar,
+            name_en: payload.name_en,
+            description: payload.description,
+            image_url: payload.image_url,
+            icon_key: payload.icon_key,
+            prep_minutes: payload.prep_minutes,
+            unit_cost: payload.unit_cost,
+            is_available: payload.is_available,
+            sort_order: payload.sort_order,
+          };
+
+          if (matched) {
+            await supabase.from('hosp_menu_items').update(dstPayload).eq('id', matched.id);
+          } else {
+            await supabase.from('hosp_menu_items').insert({ ...dstPayload, company_id: dstComp });
+          }
+        })
+      );
+    }
+  }
+
+  return saved;
 }
 
-export async function setMenuItemAvailability(id: string, isAvailable: boolean): Promise<void> {
+export async function setMenuItemAvailability(
+  id: string,
+  isAvailable: boolean,
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
+  const { data: srcItem } = await supabase
+    .from('hosp_menu_items')
+    .select('company_id,name_ar')
+    .eq('id', id)
+    .maybeSingle();
+
   unwrap(await supabase.from('hosp_menu_items').update({ is_available: isAvailable }).eq('id', id).select('id'));
+
+  if (srcItem && options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(srcItem.company_id);
+    if (otherCompanies.length > 0) {
+      const targetKey = normalizeHospNameKey(srcItem.name_ar);
+      const { data: dstItems } = await supabase
+        .from('hosp_menu_items')
+        .select('id,name_ar')
+        .in('company_id', otherCompanies)
+        .is('archived_at', null);
+      const matchIds = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === targetKey).map(i => i.id);
+      if (matchIds.length > 0) {
+        await supabase.from('hosp_menu_items').update({ is_available: isAvailable }).in('id', matchIds);
+      }
+    }
+  }
 }
 
-export async function enableAllCompanyMenuItems(companyId: string): Promise<void> {
+export async function enableAllCompanyMenuItems(
+  companyId: string,
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
   unwrap(
     await supabase
       .from('hosp_menu_items')
@@ -640,44 +1628,292 @@ export async function enableAllCompanyMenuItems(companyId: string): Promise<void
       .eq('is_available', false)
       .select('id')
   );
+  if (options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(companyId);
+    if (otherCompanies.length > 0) {
+      await supabase
+        .from('hosp_menu_items')
+        .update({ is_available: true })
+        .in('company_id', otherCompanies)
+        .is('archived_at', null)
+        .eq('is_available', false);
+    }
+  }
 }
 
-export async function setModifierAvailability(id: string, isAvailable: boolean): Promise<void> {
+export async function setModifierAvailability(
+  id: string,
+  isAvailable: boolean,
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
+  const { data: srcMod } = await supabase
+    .from('hosp_modifiers')
+    .select('company_id,name_ar')
+    .eq('id', id)
+    .maybeSingle();
+
   const res = await supabase.from('hosp_modifiers').update({ is_available: isAvailable }).eq('id', id).select('id');
   if (res.error && res.error.message.includes('is_available')) {
-    await setArchived('hosp_modifiers', id, !isAvailable);
+    await setArchived('hosp_modifiers', id, !isAvailable, options);
     return;
   }
   unwrap(res);
+
+  if (srcMod && options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(srcMod.company_id);
+    if (otherCompanies.length > 0) {
+      const modKey = normalizeHospNameKey(srcMod.name_ar);
+      const { data: dstMods } = await supabase
+        .from('hosp_modifiers')
+        .select('id,name_ar')
+        .in('company_id', otherCompanies)
+        .is('archived_at', null);
+      const matchIds = (dstMods ?? []).filter(m => normalizeHospNameKey(m.name_ar) === modKey).map(m => m.id);
+      if (matchIds.length > 0) {
+        await supabase.from('hosp_modifiers').update({ is_available: isAvailable }).in('id', matchIds);
+      }
+    }
+  }
 }
 
-export async function setModifierDefault(groupId: string, modifierId: string, isDefault: boolean, maxSelect = 1): Promise<void> {
+export async function setModifierDefault(
+  groupId: string,
+  modifierId: string,
+  isDefault: boolean,
+  maxSelect = 1,
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
   if (isDefault && maxSelect === 1) {
     unwrap(await supabase.from('hosp_modifiers').update({ is_default: false }).eq('group_id', groupId).select('id'));
   }
   unwrap(await supabase.from('hosp_modifiers').update({ is_default: isDefault }).eq('id', modifierId).select('id'));
+
+  if (options?.syncAllCompanies !== false) {
+    const [{ data: srcGroup }, { data: srcMod }] = await Promise.all([
+      supabase.from('hosp_modifier_groups').select('company_id,menu_item_id,name_ar').eq('id', groupId).maybeSingle(),
+      supabase.from('hosp_modifiers').select('name_ar').eq('id', modifierId).maybeSingle(),
+    ]);
+    if (srcGroup && srcMod) {
+      const [otherCompanies, srcItemRes] = await Promise.all([
+        getOtherManageableCompanyIds(srcGroup.company_id),
+        supabase.from('hosp_menu_items').select('name_ar').eq('id', srcGroup.menu_item_id).maybeSingle(),
+      ]);
+      if (otherCompanies.length > 0 && srcItemRes.data) {
+        const itemKey = normalizeHospNameKey(srcItemRes.data.name_ar);
+        const groupKey = normalizeHospNameKey(srcGroup.name_ar);
+        const modKey = normalizeHospNameKey(srcMod.name_ar);
+
+        const { data: dstItems } = await supabase.from('hosp_menu_items').select('id,name_ar').in('company_id', otherCompanies);
+        const itemIds = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === itemKey).map(i => i.id);
+        if (itemIds.length > 0) {
+          const { data: dstGroups } = await supabase.from('hosp_modifier_groups').select('id,name_ar').in('menu_item_id', itemIds);
+          const dstGroupIds = (dstGroups ?? []).filter(g => normalizeHospNameKey(g.name_ar) === groupKey).map(g => g.id);
+          if (dstGroupIds.length > 0) {
+            if (isDefault && maxSelect === 1) {
+              await supabase.from('hosp_modifiers').update({ is_default: false }).in('group_id', dstGroupIds);
+            }
+            const { data: dstMods } = await supabase.from('hosp_modifiers').select('id,name_ar').in('group_id', dstGroupIds);
+            const modIds = (dstMods ?? []).filter(m => normalizeHospNameKey(m.name_ar) === modKey).map(m => m.id);
+            if (modIds.length > 0) {
+              await supabase.from('hosp_modifiers').update({ is_default: isDefault }).in('id', modIds);
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 type ArchivableMenuTable = 'hosp_categories' | 'hosp_menu_items' | 'hosp_modifiers';
 
-export async function setArchived(table: ArchivableMenuTable, id: string, archived: boolean): Promise<void> {
-  unwrap(await supabase.from(table).update({ archived_at: archived ? nowIso() : null }).eq('id', id).select('id'));
+export async function setArchived(
+  table: ArchivableMenuTable,
+  id: string,
+  archived: boolean,
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
+  const { data: srcRow } = await supabase.from(table).select('company_id,name_ar').eq('id', id).maybeSingle();
+  const nextVal = archived ? nowIso() : null;
+  unwrap(await supabase.from(table).update({ archived_at: nextVal }).eq('id', id).select('id'));
+
+  if (srcRow && options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(srcRow.company_id);
+    if (otherCompanies.length > 0) {
+      const nameKey = normalizeHospNameKey(srcRow.name_ar);
+      const { data: dstRows } = await supabase.from(table).select('id,name_ar').in('company_id', otherCompanies);
+      const matchIds = (dstRows ?? []).filter(r => normalizeHospNameKey(r.name_ar) === nameKey).map(r => r.id);
+      if (matchIds.length > 0) {
+        await supabase.from(table).update({ archived_at: nextVal }).in('id', matchIds);
+      }
+    }
+  }
 }
 
-export async function deleteMenuRow(table: ArchivableMenuTable | 'hosp_modifier_groups', id: string): Promise<void> {
+export async function deleteMenuRow(
+  table: ArchivableMenuTable | 'hosp_modifier_groups',
+  id: string,
+  options?: HospCrossCompanySyncOptions
+): Promise<void> {
+  let companyId: string | null = null;
+  let rowNameKey: string | null = null;
+  let parentItemKey: string | null = null;
+  let parentGroupKey: string | null = null;
+
+  if (options?.syncAllCompanies !== false) {
+    if (table === 'hosp_modifier_groups') {
+      const { data: grp } = await supabase.from('hosp_modifier_groups').select('company_id,menu_item_id,name_ar').eq('id', id).maybeSingle();
+      if (grp) {
+        companyId = grp.company_id;
+        rowNameKey = normalizeHospNameKey(grp.name_ar);
+        const { data: it } = await supabase.from('hosp_menu_items').select('name_ar').eq('id', grp.menu_item_id).maybeSingle();
+        parentItemKey = it ? normalizeHospNameKey(it.name_ar) : null;
+      }
+    } else if (table === 'hosp_modifiers') {
+      const { data: mod } = await supabase.from('hosp_modifiers').select('company_id,group_id,name_ar').eq('id', id).maybeSingle();
+      if (mod) {
+        companyId = mod.company_id;
+        rowNameKey = normalizeHospNameKey(mod.name_ar);
+        const { data: grp } = await supabase.from('hosp_modifier_groups').select('menu_item_id,name_ar').eq('id', mod.group_id).maybeSingle();
+        if (grp) {
+          parentGroupKey = normalizeHospNameKey(grp.name_ar);
+          const { data: it } = await supabase.from('hosp_menu_items').select('name_ar').eq('id', grp.menu_item_id).maybeSingle();
+          parentItemKey = it ? normalizeHospNameKey(it.name_ar) : null;
+        }
+      }
+    } else {
+      const { data: r } = await supabase.from(table).select('company_id,name_ar').eq('id', id).maybeSingle();
+      if (r) {
+        companyId = r.company_id;
+        rowNameKey = normalizeHospNameKey(r.name_ar);
+      }
+    }
+  }
+
   await deleteOne(table, id);
+
+  if (companyId && rowNameKey && options?.syncAllCompanies !== false) {
+    const otherCompanies = await getOtherManageableCompanyIds(companyId);
+    if (otherCompanies.length === 0) return;
+
+    if (table === 'hosp_modifier_groups' && parentItemKey) {
+      const { data: dstItems } = await supabase.from('hosp_menu_items').select('id,name_ar').in('company_id', otherCompanies);
+      const itemIds = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === parentItemKey).map(i => i.id);
+      if (itemIds.length > 0) {
+        const { data: dstGroups } = await supabase.from('hosp_modifier_groups').select('id,name_ar').in('menu_item_id', itemIds);
+        const grpIds = (dstGroups ?? []).filter(g => normalizeHospNameKey(g.name_ar) === rowNameKey).map(g => g.id);
+        if (grpIds.length > 0) await supabase.from('hosp_modifier_groups').delete().in('id', grpIds);
+      }
+    } else if (table === 'hosp_modifiers' && parentItemKey && parentGroupKey) {
+      const { data: dstItems } = await supabase.from('hosp_menu_items').select('id,name_ar').in('company_id', otherCompanies);
+      const itemIds = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === parentItemKey).map(i => i.id);
+      if (itemIds.length > 0) {
+        const { data: dstGroups } = await supabase.from('hosp_modifier_groups').select('id,name_ar').in('menu_item_id', itemIds);
+        const grpIds = (dstGroups ?? []).filter(g => normalizeHospNameKey(g.name_ar) === parentGroupKey).map(g => g.id);
+        if (grpIds.length > 0) {
+          const { data: dstMods } = await supabase.from('hosp_modifiers').select('id,name_ar').in('group_id', grpIds);
+          const modIds = (dstMods ?? []).filter(m => normalizeHospNameKey(m.name_ar) === rowNameKey).map(m => m.id);
+          if (modIds.length > 0) await supabase.from('hosp_modifiers').delete().in('id', modIds);
+        }
+      }
+    } else if (table === 'hosp_categories' || table === 'hosp_menu_items') {
+      const { data: dstRows } = await supabase.from(table).select('id,name_ar').in('company_id', otherCompanies);
+      const matchIds = (dstRows ?? []).filter(r => normalizeHospNameKey(r.name_ar) === rowNameKey).map(r => r.id);
+      await Promise.allSettled(
+        matchIds.map(async mid => {
+          const del = await supabase.from(table).delete().eq('id', mid).select('id');
+          if (del.error) {
+            await supabase.from(table).update({ archived_at: nowIso() }).eq('id', mid);
+          }
+        })
+      );
+    }
+  }
 }
 
 export async function saveModifierGroup(
   companyId: string,
   draft: Pick<HospModifierGroup, 'menu_item_id' | 'name_ar' | 'name_en' | 'min_select' | 'max_select' | 'sort_order'>,
-  id?: string
+  id?: string,
+  options?: HospCrossCompanySyncOptions
 ): Promise<HospModifierGroup> {
-  const payload = { ...draft, name_ar: draft.name_ar.trim(), name_en: draft.name_en?.trim() || null };
+  let prevGroupName: string | null = null;
+  let resolvedSortOrder = draft.sort_order ?? 0;
+
+  if (id) {
+    const { data: oldG } = await supabase.from('hosp_modifier_groups').select('name_ar').eq('id', id).maybeSingle();
+    prevGroupName = oldG?.name_ar ?? null;
+  } else if (resolvedSortOrder <= 0) {
+    const { data: existingGroups } = await supabase
+      .from('hosp_modifier_groups')
+      .select('sort_order')
+      .eq('menu_item_id', draft.menu_item_id);
+    if (existingGroups && existingGroups.length > 0) {
+      resolvedSortOrder = Math.max(...existingGroups.map(g => Number(g.sort_order) || 0)) + 1;
+    }
+  }
+
+  const payload = {
+    ...draft,
+    name_ar: draft.name_ar.trim(),
+    name_en: draft.name_en?.trim() || null,
+    sort_order: resolvedSortOrder,
+  };
   const query = id
     ? supabase.from('hosp_modifier_groups').update(payload).eq('id', id)
     : supabase.from('hosp_modifier_groups').insert({ ...payload, company_id: companyId });
-  return unwrap(await query.select(HOSP_COLUMNS.modifierGroups).single());
+  const saved = unwrap<HospModifierGroup>(await query.select(HOSP_COLUMNS.modifierGroups).single());
+
+  if (options?.syncAllCompanies !== false) {
+    const [otherCompanies, srcItemRes] = await Promise.all([
+      getOtherManageableCompanyIds(companyId),
+      supabase.from('hosp_menu_items').select('name_ar').eq('id', draft.menu_item_id).maybeSingle(),
+    ]);
+    if (otherCompanies.length > 0 && srcItemRes.data) {
+      const itemKey = normalizeHospNameKey(srcItemRes.data.name_ar);
+      const prevKey = prevGroupName ? normalizeHospNameKey(prevGroupName) : null;
+      const newKey = normalizeHospNameKey(payload.name_ar);
+
+      const { data: dstItems } = await supabase
+        .from('hosp_menu_items')
+        .select('id,company_id,name_ar')
+        .in('company_id', otherCompanies);
+      const matchedItems = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === itemKey);
+
+      if (matchedItems.length > 0) {
+        const { data: dstGroups } = await supabase
+          .from('hosp_modifier_groups')
+          .select('id,menu_item_id,name_ar')
+          .in('menu_item_id', matchedItems.map(i => i.id));
+
+        await Promise.allSettled(
+          matchedItems.map(async dstItem => {
+            const itemGroups = (dstGroups ?? []).filter(g => g.menu_item_id === dstItem.id);
+            const matched =
+              (prevKey ? itemGroups.find(g => normalizeHospNameKey(g.name_ar) === prevKey) : undefined) ??
+              itemGroups.find(g => normalizeHospNameKey(g.name_ar) === newKey);
+            const dstGroupPayload = {
+              name_ar: payload.name_ar,
+              name_en: payload.name_en,
+              min_select: payload.min_select,
+              max_select: payload.max_select,
+              sort_order: payload.sort_order,
+            };
+            if (matched) {
+              await supabase.from('hosp_modifier_groups').update(dstGroupPayload).eq('id', matched.id);
+            } else {
+              await supabase.from('hosp_modifier_groups').insert({
+                ...dstGroupPayload,
+                company_id: dstItem.company_id,
+                menu_item_id: dstItem.id,
+              });
+            }
+          })
+        );
+      }
+    }
+  }
+
+  return saved;
 }
 
 export async function saveModifier(
@@ -685,8 +1921,25 @@ export async function saveModifier(
   draft: Pick<HospModifier, 'group_id' | 'name_ar' | 'name_en' | 'icon_key' | 'extra_cost' | 'is_default' | 'sort_order'> & {
     is_available?: boolean;
   },
-  id?: string
+  id?: string,
+  options?: HospCrossCompanySyncOptions
 ): Promise<HospModifier> {
+  let prevModName: string | null = null;
+  let resolvedSortOrder = draft.sort_order ?? 0;
+
+  if (id) {
+    const { data: oldM } = await supabase.from('hosp_modifiers').select('name_ar').eq('id', id).maybeSingle();
+    prevModName = oldM?.name_ar ?? null;
+  } else if (resolvedSortOrder <= 0) {
+    const { data: existingMods } = await supabase
+      .from('hosp_modifiers')
+      .select('sort_order')
+      .eq('group_id', draft.group_id);
+    if (existingMods && existingMods.length > 0) {
+      resolvedSortOrder = Math.max(...existingMods.map(m => Number(m.sort_order) || 0)) + 1;
+    }
+  }
+
   const basePayload = {
     group_id: draft.group_id,
     name_ar: draft.name_ar.trim(),
@@ -694,20 +1947,119 @@ export async function saveModifier(
     icon_key: draft.icon_key || null,
     extra_cost: Math.max(0, Number(draft.extra_cost) || 0),
     is_default: draft.is_default,
-    sort_order: draft.sort_order,
+    sort_order: resolvedSortOrder,
   };
   const fullPayload = { ...basePayload, is_available: draft.is_available !== false };
   const primaryQuery = id
     ? supabase.from('hosp_modifiers').update(fullPayload).eq('id', id)
     : supabase.from('hosp_modifiers').insert({ ...fullPayload, company_id: companyId });
   const res = await primaryQuery.select(HOSP_COLUMNS.modifiers).single();
+
+  let saved: HospModifier;
   if (res.error && res.error.message.includes('is_available')) {
     const legacyQuery = id
       ? supabase.from('hosp_modifiers').update(basePayload).eq('id', id)
       : supabase.from('hosp_modifiers').insert({ ...basePayload, company_id: companyId });
-    return { ...unwrap(await legacyQuery.select(HOSP_COLUMNS.modifiersLegacy).single()), is_available: true };
+    saved = { ...unwrap(await legacyQuery.select(HOSP_COLUMNS.modifiersLegacy).single()), is_available: true };
+  } else {
+    saved = unwrap(res);
   }
-  return unwrap(res);
+
+  if (options?.syncAllCompanies !== false) {
+    const [otherCompanies, srcGroupRes] = await Promise.all([
+      getOtherManageableCompanyIds(companyId),
+      supabase
+        .from('hosp_modifier_groups')
+        .select('menu_item_id,name_ar,name_en,min_select,max_select,sort_order')
+        .eq('id', draft.group_id)
+        .maybeSingle(),
+    ]);
+    if (otherCompanies.length > 0 && srcGroupRes.data) {
+      const srcGroup = srcGroupRes.data;
+      const { data: srcItem } = await supabase
+        .from('hosp_menu_items')
+        .select('name_ar')
+        .eq('id', srcGroup.menu_item_id)
+        .maybeSingle();
+
+      if (srcItem) {
+        const itemKey = normalizeHospNameKey(srcItem.name_ar);
+        const groupKey = normalizeHospNameKey(srcGroup.name_ar);
+        const prevModKey = prevModName ? normalizeHospNameKey(prevModName) : null;
+        const newModKey = normalizeHospNameKey(basePayload.name_ar);
+
+        const { data: dstItems } = await supabase
+          .from('hosp_menu_items')
+          .select('id,company_id,name_ar')
+          .in('company_id', otherCompanies);
+        const matchedItems = (dstItems ?? []).filter(i => normalizeHospNameKey(i.name_ar) === itemKey);
+
+        if (matchedItems.length > 0) {
+          const { data: dstGroups } = await supabase
+            .from('hosp_modifier_groups')
+            .select('id,menu_item_id,name_ar')
+            .in('menu_item_id', matchedItems.map(i => i.id));
+
+          await Promise.allSettled(
+            matchedItems.map(async dstItem => {
+              let dstGroupId = (dstGroups ?? []).find(
+                g => g.menu_item_id === dstItem.id && normalizeHospNameKey(g.name_ar) === groupKey
+              )?.id;
+
+              if (!dstGroupId) {
+                const insGrp = await supabase
+                  .from('hosp_modifier_groups')
+                  .insert({
+                    company_id: dstItem.company_id,
+                    menu_item_id: dstItem.id,
+                    name_ar: srcGroup.name_ar,
+                    name_en: srcGroup.name_en,
+                    min_select: srcGroup.min_select,
+                    max_select: srcGroup.max_select,
+                    sort_order: srcGroup.sort_order,
+                  })
+                  .select('id')
+                  .single();
+                dstGroupId = insGrp.data?.id;
+              }
+              if (!dstGroupId) return;
+
+              const { data: existingMods } = await supabase
+                .from('hosp_modifiers')
+                .select('id,name_ar')
+                .eq('group_id', dstGroupId);
+
+              const matchedMod =
+                (prevModKey ? (existingMods ?? []).find(m => normalizeHospNameKey(m.name_ar) === prevModKey) : undefined) ??
+                (existingMods ?? []).find(m => normalizeHospNameKey(m.name_ar) === newModKey);
+
+              const dstModPayload = {
+                name_ar: basePayload.name_ar,
+                name_en: basePayload.name_en,
+                icon_key: basePayload.icon_key,
+                extra_cost: basePayload.extra_cost,
+                is_default: basePayload.is_default,
+                is_available: draft.is_available !== false,
+                sort_order: basePayload.sort_order,
+              };
+
+              if (matchedMod) {
+                await supabase.from('hosp_modifiers').update(dstModPayload).eq('id', matchedMod.id);
+              } else {
+                await supabase.from('hosp_modifiers').insert({
+                  ...dstModPayload,
+                  company_id: dstItem.company_id,
+                  group_id: dstGroupId,
+                });
+              }
+            })
+          );
+        }
+      }
+    }
+  }
+
+  return saved;
 }
 
 /* ---------------- Devices ---------------- */
@@ -1315,7 +2667,7 @@ export async function loadHospitalityAnalytics(
           totalCost: Math.round(v.cost * 100) / 100,
         };
       })
-      .sort((a, b) => b.totalCost - a.totalCost),
+      .sort((a, b) => b.itemsQty - a.itemsQty || b.ordersCount - a.ordersCount),
     topItems: [...byItemAgg.entries()]
       .map(([menuItemId, v]) => ({
         menuItemId,

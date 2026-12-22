@@ -511,6 +511,20 @@ export const ShelterSuitePortalPage: React.FC = () => {
 
             <button
               type="button"
+              onClick={() =>
+                setGlobalActiveTab(
+                  'ewaa-portal',
+                  'منظومة عمليات الإيواء الكاملة (Ewaa — 15 وحدة)'
+                )
+              }
+              className="btn-pill-dark px-3.5 py-1.5 text-xs font-bold flex items-center gap-1.5"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>فتح منظومة إيواء الكاملة (15 وحدة)</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowRoomModal(true)}
               className="btn-pill-secondary px-3 py-1.5 text-xs font-bold flex items-center gap-1.5"
             >

@@ -1055,6 +1055,7 @@ const MainContent: React.FC = () => {
 
       case 'ewaa-portal':
       case 'housing-portal':
+      case 'ewaa-operations':
         return <EwaaStandalonePortalPage onLogout={handleLogout} />;
 
       case 'foreign-agency-portal':

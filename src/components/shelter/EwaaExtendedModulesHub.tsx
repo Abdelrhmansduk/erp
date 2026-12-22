@@ -59,12 +59,16 @@ export interface EwaaExtendedModulesHubProps {
   activeTab: EwaaExtendedTabId;
   officeFilter?: GroupOfficeId | 'ALL';
   onDataMutated?: () => void;
+  onOpenWorkerProfile?: (workerId: string) => void;
+  externalSearchQuery?: string;
 }
 
 export const EwaaExtendedModulesHub: React.FC<EwaaExtendedModulesHubProps> = ({
   activeTab,
   officeFilter = 'ALL',
   onDataMutated,
+  onOpenWorkerProfile,
+  externalSearchQuery,
 }) => {
   const currentUser = authService.getCurrentUser();
   const actorName = currentUser?.full_name || currentUser?.username || 'مشرف عمليات الإيواء';
@@ -116,7 +120,13 @@ export const EwaaExtendedModulesHub: React.FC<EwaaExtendedModulesHubProps> = ({
 
   // ─── 1. Contextual `/workers` Registry State (`ewaa-rtl-ui-standard`) ──────
   const [scopeTab, setScopeTab] = useState<EwaaWorkerScopeTab>('inside');
-  const [workerQuery, setWorkerQuery] = useState<string>('');
+  const [workerQuery, setWorkerQuery] = useState<string>(externalSearchQuery || '');
+
+  useEffect(() => {
+    if (typeof externalSearchQuery === 'string') {
+      setWorkerQuery(externalSearchQuery);
+    }
+  }, [externalSearchQuery]);
   const [pathFilter, setPathFilter] = useState<string>('ALL');
   const [locationFilter, setLocationFilter] = useState<string>('ALL');
   const [showAllColumns, setShowAllColumns] = useState<boolean>(false);
@@ -434,6 +444,7 @@ export const EwaaExtendedModulesHub: React.FC<EwaaExtendedModulesHubProps> = ({
                   <th className="p-3 font-bold">الحالة الفعلية</th>
                   <th className="p-3 font-bold">عداد المكوث بالسكن</th>
                   <th className="p-3 font-bold">الإجراء المطلوب الآن</th>
+                  <th className="p-3 font-bold">ملف العاملة</th>
                   {showAllColumns && (
                     <>
                       <th className="p-3 font-bold">عهدة الجواز</th>
@@ -446,7 +457,7 @@ export const EwaaExtendedModulesHub: React.FC<EwaaExtendedModulesHubProps> = ({
               <tbody className="divide-y divide-[#f0f0f0]">
                 {filteredRegistryWorkers.length === 0 ? (
                   <tr>
-                    <td colSpan={showAllColumns ? 11 : 8} className="p-8 text-center text-[#707070]">
+                    <td colSpan={showAllColumns ? 12 : 9} className="p-8 text-center text-[#707070]">
                       لا توجد ملفات عاملات مطابقة لهذا النطاق حالياً.
                     </td>
                   </tr>
@@ -477,10 +488,23 @@ export const EwaaExtendedModulesHub: React.FC<EwaaExtendedModulesHubProps> = ({
                                 : 'bg-[#f3f3f3] text-[#141414]'
                             }`}
                           >
-                            {stayDays} يوم {overLimit ? '⚠️ تجاوز 20 يوماً' : ''}
+                            {stayDays} يوم {overLimit ? '[تجاوز 20 يوماً]' : ''}
                           </span>
                         </td>
                         <td className="p-3 text-[#707070]">{w.requiredAction || '—'}</td>
+                        <td className="p-3">
+                          {onOpenWorkerProfile ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenWorkerProfile(w.id)}
+                              className="px-3 py-1 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-bold cursor-pointer"
+                            >
+                              الملف / CV
+                            </button>
+                          ) : (
+                            <span className="font-mono text-[11px] text-[#707070]">{w.workerCode}</span>
+                          )}
+                        </td>
                         {showAllColumns && (
                           <>
                             <td className="p-3">

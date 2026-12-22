@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <rect width="800" height="600" fill="#f5f5f3"/>
+  <ellipse cx="400" cy="516" rx="250" ry="20" fill="#141414" fill-opacity="0.07"/>
+  <!-- Meeting Room Table Stand with QR & Menu -->
+  <rect x="256" y="128" width="288" height="340" rx="28" fill="#ffffff" stroke="#141414" stroke-width="4"/>
+  <path d="M232 468 H568 L548 500 H252 Z" fill="#141414"/>
+  <rect x="336" y="158" width="128" height="128" rx="20" fill="#f3f3f3" stroke="#141414" stroke-width="3"/>
+  <!-- Stylised QR Blocks -->
+  <rect x="356" y="178" width="32" height="32" rx="6" fill="#141414"/>
+  <rect x="412" y="178" width="32" height="32" rx="6" fill="#141414"/>
+  <rect x="356" y="234" width="32" height="32" rx="6" fill="#141414"/>
+  <rect x="414" y="236" width="14" height="14" rx="3" fill="#c9a44c"/>
+  <rect x="432" y="252" width="14" height="14" rx="3" fill="#141414"/>
+  <rect x="396" y="216" width="14" height="14" rx="3" fill="#141414"/>
+  <!-- Menu Text Pills -->
+  <rect x="314" y="314" width="172" height="14" rx="7" fill="#141414"/>
+  <rect x="340" y="340" width="120" height="9" rx="4.5" fill="#707070"/>
+  <rect x="304" y="378" width="192" height="44" rx="22" fill="#141414"/>
+  <rect x="354" y="396" width="92" height="8" rx="4" fill="#d9b760"/>
+</svg>

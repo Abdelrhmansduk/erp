@@ -385,39 +385,13 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved, on
         </div>
       </Card>
 
-      <Card>
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h3 className="mb-1 text-base font-semibold">القيد المحاسبي الشهري</h3>
-            <p className="text-xs text-[#707070]">
-              تُنشأ مسودة قيد أول كل شهر: مدين مصروف الضيافة موزعا على مراكز تكلفة الأماكن، ودائن الحساب الوسيط.
-            </p>
-          </div>
-          <div className="text-left text-[11px] text-[#707070]">
-            <div>آخر تحديث للإعدادات:</div>
-            <DetailedTimestamp value={settings.updated_at} timeZone={settings.timezone} compact />
-          </div>
-        </div>
-        <div className="grid gap-3 md:grid-cols-3">
-          <Field label="رمز حساب مصروف الضيافة">
-            <TextInput disabled={!canManage} dir="ltr" value={form.expense_account_code ?? ''} onChange={text('expense_account_code')} placeholder="مثال: 520401" />
-          </Field>
-          <Field label="رمز الحساب الوسيط (الدائن)">
-            <TextInput disabled={!canManage} dir="ltr" value={form.clearing_account_code ?? ''} onChange={text('clearing_account_code')} placeholder="مثال: 210509" />
-          </Field>
-          <Field label="مركز التكلفة الافتراضي" hint="للأماكن غير المربوطة بمركز تكلفة">
-            <TextInput disabled={!canManage} dir="ltr" value={form.default_cost_center_code ?? ''} onChange={text('default_cost_center_code')} placeholder="مثال: CC-HOSP-DEFAULT" />
-          </Field>
-        </div>
-      </Card>
-
       {canManage && (
         <Card className="border-[#f5c2c0] bg-[#fafafa]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold text-[#141414]">تصفية بيانات الاختبار قبل التشغيل الفعلي</h3>
               <p className="mt-0.5 text-xs text-[#707070]">
-                تصفية كافة الطلبات التجريبية غير المرحلة ماليا وإعادة ترقيم الطلبات اليومية من #1، أو تصفية الأجهزة الملغاة وغير المقترنة دفعة واحدة.
+                تصفية كافة الطلبات التجريبية وإعادة ترقيم الطلبات اليومية من #1، أو تصفية الأجهزة الملغاة وغير المقترنة دفعة واحدة.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -441,7 +415,7 @@ export function SettingsPanel({ settings, canManage, canManageGroup, onSaved, on
                 variant="danger"
                 onClick={async () => {
                   const confirmCode = window.prompt(
-                    `سيتم حذف جميع طلبات الشركة (${settings.company_id}) غير المرحلة ماليا وإعادة الترقيم من #1.\nللتأكيد اكتب (${settings.company_id}):`,
+                    `سيتم حذف جميع طلبات الشركة (${settings.company_id}) وإعادة الترقيم من #1.\nللتأكيد اكتب (${settings.company_id}):`,
                     ''
                   );
                   if (!confirmCode || confirmCode.trim().toUpperCase() !== String(settings.company_id).toUpperCase()) return;

@@ -1308,7 +1308,7 @@ class ShelterTransferStore {
   public addWorker(params: Partial<WorkerProfile>): { success: boolean; worker?: WorkerProfile; error?: string } {
     try {
       const nextNum = this.workers.length + 1001;
-      const workerId = `w-${Date.now()}`;
+      const workerId = `w-${Date.now()}-${nextNum}`;
       const workerCode = `WRK-${nextNum}`;
       const newWorker: WorkerProfile = {
         id: workerId,
@@ -1366,9 +1366,10 @@ class ShelterTransferStore {
       const actorFallback = authService.getCurrentUser()?.full_name || '';
       const receivingEmp = params.receivingEmployee || actorFallback;
       const responsibleEmp = params.responsibleEmployee || actorFallback;
+      const accSeq = this.accommodationCases.length + 1;
       const accCase: AccommodationCase = {
-        id: `acc-${Date.now()}`,
-        caseCode: `ACC-2026-${String(this.accommodationCases.length + 1).padStart(3, '0')}`,
+        id: `acc-${Date.now()}-${accSeq}`,
+        caseCode: `ACC-2026-${String(accSeq).padStart(3, '0')}`,
         workerId: params.workerId,
         originalOfficeId: params.originalOfficeId,
         entryDateTime: params.intakeDateTime,

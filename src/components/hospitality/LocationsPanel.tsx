@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import type { HospLocation, HospLocationKind, HospMenuItem } from '../../types/hospitality';
+import type {
+  HospCategory,
+  HospCompanySettings,
+  HospLocation,
+  HospLocationKind,
+  HospMenuItem,
+} from '../../types/hospitality';
 import {
   CloudUpload,
+  Eye,
   FileSpreadsheet,
   RotateCcw,
   Search,
@@ -10,18 +17,22 @@ import {
   Trash2,
   X,
 } from '../../hospitality/shared/HospIcons';
-import { LOCATION_KIND_LABELS_AR, hospErrorMessage } from '../../hospitality/shared/hospitalityLogic';
+import {
+  LOCATION_KIND_LABELS_AR,
+  extractClientMenuConfig,
+  hospErrorMessage,
+} from '../../hospitality/shared/hospitalityLogic';
 import {
   archiveLocation,
   bulkSetLocationsArchived,
-  bulkUpdateLocationsCostCenter,
-  listErpCostCenters,
+  listCompanySettings,
   listErpEmployees,
   listLocationFavorites,
   listLocations,
   loadMenu,
   reassignAndDeleteAdmin,
   restoreLocation,
+  saveClientMenuConfig,
   saveLocation,
   saveLocationFavorites,
   type HospLocationDraft,
@@ -46,50 +57,74 @@ const emptyDraft: HospLocationDraft = {
   kind: 'office',
   floor: '',
   zone: '',
-  cost_center_code: '',
+  cost_center_code: null,
   owner_employee_id: '',
   owner_employee_name: '',
 };
 
-type CcFilter = 'all' | 'mapped' | 'unmapped';
-
-export function LocationsPanel({ companyId, canManage = true }: { companyId: string; canManage?: boolean }) {
+export function LocationsPanel({
+  companyId,
+  canManage = true,
+  settings,
+  onSettingsSaved,
+}: {
+  companyId: string;
+  canManage?: boolean;
+  settings?: HospCompanySettings | null;
+  onSettingsSaved?: (updated: HospCompanySettings) => void;
+}) {
   const [rows, setRows] = useState<HospLocation[]>([]);
-  const [costCenters, setCostCenters] = useState<Array<{ code: string; name: string }>>([]);
   const [employees, setEmployees] = useState<Array<{ id: string; name: string }>>([]);
+  const [categories, setCategories] = useState<HospCategory[]>([]);
   const [menuItems, setMenuItems] = useState<HospMenuItem[]>([]);
+  const [localSettings, setLocalSettings] = useState<HospCompanySettings | null>(settings ?? null);
   const [draft, setDraft] = useState<HospLocationDraft>(emptyDraft);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [favModal, setFavModal] = useState<{ location: HospLocation; selected: string[] } | null>(null);
+  const [catModal, setCatModal] = useState<{
+    location: HospLocation;
+    useCustom: boolean;
+    selectedCategoryIds: string[];
+  } | null>(null);
   const [deleteModal, setDeleteModal] = useState<{ source: HospLocation; targetId: string } | null>(null);
 
   // Filters & Bulk State
   const [searchQuery, setSearchQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<'all' | HospLocationKind>('all');
   const [floorFilter, setFloorFilter] = useState('');
-  const [ccFilter, setCcFilter] = useState<CcFilter>('all');
   const [showArchived, setShowArchived] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    if (settings) setLocalSettings(settings);
+  }, [settings]);
+
   const load = useCallback(async () => {
     try {
-      const [locs, ccs, emps, menu] = await Promise.all([
+      const [locs, emps, menu, allCompSettings] = await Promise.all([
         listLocations(companyId),
-        listErpCostCenters(companyId),
         listErpEmployees(companyId),
         loadMenu(companyId),
+        settings ? Promise.resolve(null) : listCompanySettings().catch(() => null),
       ]);
       setRows(locs);
-      setCostCenters(ccs);
       setEmployees(emps);
+      setCategories(
+        menu.categories
+          .filter(c => !c.archived_at)
+          .sort((a, b) => a.sort_order - b.sort_order || a.name_ar.localeCompare(b.name_ar, 'ar'))
+      );
       setMenuItems(menu.items.filter(i => !i.archived_at));
+      if (allCompSettings) {
+        setLocalSettings(allCompSettings.find(s => s.company_id === companyId) ?? null);
+      }
       setSelectedIds(prev => prev.filter(id => locs.some(l => l.id === id)));
     } catch (e) {
       setFeedback({ tone: 'error', text: hospErrorMessage(e) });
     }
-  }, [companyId]);
+  }, [companyId, settings]);
 
   useEffect(() => {
     void load();
@@ -175,17 +210,47 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
     });
   };
 
-  const handleBulkCostCenter = () => {
-    if (selectedIds.length === 0) return;
-    const code = window.prompt(
-      `أدخل رمز مركز التكلفة المراد تعيينه لعدد (${selectedIds.length}) مكان محدد (اتركه فارغا لمسح المركز):`,
-      costCenters[0]?.code ?? 'CC-'
-    );
-    if (code === null) return;
-    void run(async () => {
-      await bulkUpdateLocationsCostCenter(selectedIds, code.trim() || null);
-      setSelectedIds([]);
-    }, `تم تحديث مركز التكلفة لعدد (${selectedIds.length}) مكان.`);
+  const activeSettings = settings ?? localSettings;
+  const clientMenuCfg = useMemo(
+    () => extractClientMenuConfig(activeSettings?.promo_slides),
+    [activeSettings?.promo_slides]
+  );
+
+  const openLocationCategories = (location: HospLocation) => {
+    const existing = clientMenuCfg.location_allowed_categories[location.id];
+    const hasCustom = Array.isArray(existing) && existing.length > 0;
+    setCatModal({
+      location,
+      useCustom: hasCustom,
+      selectedCategoryIds: hasCustom ? existing : categories.map(c => c.id),
+    });
+  };
+
+  const saveLocationCategories = async () => {
+    if (!catModal) return;
+    if (catModal.useCustom && catModal.selectedCategoryIds.length === 0) {
+      setFeedback({ tone: 'error', text: 'يرجى اختيار تصنيف واحد على الأقل لعرضه على تابلت هذا المكان.' });
+      return;
+    }
+    await run(async () => {
+      const nextLocMap = { ...clientMenuCfg.location_allowed_categories };
+      if (!catModal.useCustom) {
+        delete nextLocMap[catModal.location.id];
+      } else {
+        nextLocMap[catModal.location.id] = catModal.selectedCategoryIds;
+      }
+      const updated = await saveClientMenuConfig(
+        companyId,
+        {
+          ...clientMenuCfg,
+          location_allowed_categories: nextLocMap,
+        },
+        { syncAllCompanies: false }
+      );
+      setLocalSettings(updated);
+      onSettingsSaved?.(updated);
+      setCatModal(null);
+    }, `تم تحديث التصنيفات المعروضة للعميل في "${catModal.location.name}".`);
   };
 
   const handleBulkDeleteLocations = () => {
@@ -214,20 +279,19 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
   const exportLocationsExcel = () => {
     const wb = XLSX.utils.book_new();
     const sheetRows = [
-      ['اسم المكان', 'النوع (office/meeting_room/reception/other)', 'الطابق', 'الجناح / المنطقة', 'مركز التكلفة', 'الموظف المسؤول', 'الحالة'],
+      ['اسم المكان', 'النوع (office/meeting_room/reception/other)', 'الطابق', 'الجناح / المنطقة', 'الموظف المسؤول', 'الحالة'],
       ...visible.map(r => [
         r.name,
         r.kind,
         r.floor ?? '',
         r.zone ?? '',
-        r.cost_center_code ?? '',
         r.owner_employee_name ?? '',
         r.archived_at ? 'مؤرشف' : 'نشط',
       ]),
     ];
     if (visible.length === 0) {
-      sheetRows.push(['مكتب 201', 'office', '2', 'الجناح التنفيذي', 'CC-201', 'أ. خالد', 'نشط']);
-      sheetRows.push(['قاعة الاجتماعات الكبرى', 'meeting_room', '3', 'الجناح الرئيسي', 'CC-EXEC', '', 'نشط']);
+      sheetRows.push(['مكتب 201', 'office', '2', 'الجناح التنفيذي', 'أ. خالد', 'نشط']);
+      sheetRows.push(['قاعة الاجتماعات الكبرى', 'meeting_room', '3', 'الجناح الرئيسي', '', 'نشط']);
     }
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sheetRows), 'Locations');
     XLSX.writeFile(wb, `hospitality-locations-${companyId}.xlsx`);
@@ -259,8 +323,7 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
                 : 'office';
         const floor = String(row['الطابق'] ?? row.floor ?? vals[2] ?? '').trim();
         const zone = String(row['الجناح / المنطقة'] ?? row['المنطقة'] ?? row.zone ?? vals[3] ?? '').trim();
-        const cc = String(row['مركز التكلفة'] ?? row.cost_center_code ?? vals[4] ?? '').trim();
-        const owner = String(row['الموظف المسؤول'] ?? row.owner_employee_name ?? vals[5] ?? '').trim();
+        const owner = String(row['الموظف المسؤول'] ?? row.owner_employee_name ?? vals[4] ?? '').trim();
 
         const existing = rows.find(r => !r.archived_at && r.name.trim().toLowerCase() === rawName.toLowerCase());
         await saveLocation(
@@ -270,7 +333,7 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
             kind,
             floor: floor || null,
             zone: zone || null,
-            cost_center_code: cc || null,
+            cost_center_code: null,
             owner_employee_id: existing?.owner_employee_id ?? null,
             owner_employee_name: owner || existing?.owner_employee_name || null,
           },
@@ -295,40 +358,31 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
     return [...s].sort();
   }, [rows]);
 
-  const unmappedActiveCount = useMemo(
-    () => rows.filter(r => !r.archived_at && !r.cost_center_code?.trim()).length,
-    [rows]
-  );
-
   const visible = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rows.filter(r => {
       if (!showArchived && r.archived_at) return false;
       if (kindFilter !== 'all' && r.kind !== kindFilter) return false;
       if (floorFilter && (r.floor ?? '').trim() !== floorFilter) return false;
-      if (ccFilter === 'mapped' && !r.cost_center_code?.trim()) return false;
-      if (ccFilter === 'unmapped' && Boolean(r.cost_center_code?.trim())) return false;
       if (q) {
         return (
           r.name.toLowerCase().includes(q) ||
           (r.owner_employee_name ?? '').toLowerCase().includes(q) ||
-          (r.cost_center_code ?? '').toLowerCase().includes(q) ||
           (r.zone ?? '').toLowerCase().includes(q) ||
           (r.floor ?? '').toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [rows, showArchived, kindFilter, floorFilter, ccFilter, searchQuery]);
+  }, [rows, showArchived, kindFilter, floorFilter, searchQuery]);
 
   const hasActiveFilters =
-    Boolean(searchQuery.trim()) || kindFilter !== 'all' || Boolean(floorFilter) || ccFilter !== 'all' || showArchived;
+    Boolean(searchQuery.trim()) || kindFilter !== 'all' || Boolean(floorFilter) || showArchived;
 
   const resetFilters = () => {
     setSearchQuery('');
     setKindFilter('all');
     setFloorFilter('');
-    setCcFilter('all');
     setShowArchived(false);
   };
 
@@ -405,22 +459,6 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
             <Field label="المنطقة / الجناح">
               <TextInput value={draft.zone ?? ''} onChange={e => setDraft({ ...draft, zone: e.target.value })} placeholder="مثال: الجناح الشرقي" />
             </Field>
-            <Field label="مركز التكلفة (للقيد الشهري)">
-              <TextInput
-                dir="ltr"
-                list={`hosp-cc-list-${companyId}`}
-                value={draft.cost_center_code ?? ''}
-                onChange={e => setDraft({ ...draft, cost_center_code: e.target.value })}
-                placeholder="مثال: CC-204"
-              />
-              <datalist id={`hosp-cc-list-${companyId}`}>
-                {costCenters.map(cc => (
-                  <option key={cc.code} value={cc.code}>
-                    {cc.name}
-                  </option>
-                ))}
-              </datalist>
-            </Field>
           </div>
           <div className="mt-4 flex gap-2">
             <Button onClick={submit}>{editingId ? 'حفظ التعديل' : 'إضافة المكان'}</Button>
@@ -459,23 +497,6 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
               </FilterChip>
             ))}
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <FilterChip active={ccFilter === 'all'} onClick={() => setCcFilter('all')}>
-              كل المراكز
-            </FilterChip>
-            <FilterChip active={ccFilter === 'mapped'} onClick={() => setCcFilter('mapped')}>
-              مربوط بمركز تكلفة
-            </FilterChip>
-            <FilterChip
-              active={ccFilter === 'unmapped'}
-              count={unmappedActiveCount}
-              tone={unmappedActiveCount > 0 ? 'warn' : 'default'}
-              onClick={() => setCcFilter('unmapped')}
-            >
-              بدون مركز تكلفة
-            </FilterChip>
-          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -484,7 +505,7 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
             <TextInput
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="بحث باسم المكتب، الموظف المسؤول، الجناح، أو رمز مركز التكلفة..."
+              placeholder="بحث باسم المكتب، الموظف المسؤول، الطابق، أو الجناح..."
               className="pr-10"
             />
           </div>
@@ -520,9 +541,6 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
           onSelectAllVisible={() => setSelectedIds(visible.map(r => r.id))}
           onClearSelection={() => setSelectedIds([])}
         >
-          <Button variant="soft" className="px-3 py-1 text-xs" onClick={handleBulkCostCenter}>
-            تعيين مركز تكلفة للمحدد
-          </Button>
           <Button
             variant="soft"
             className="px-3 py-1 text-xs"
@@ -600,11 +618,11 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
                       <div className="flex flex-wrap items-center gap-1.5 font-semibold">
                         <span>{row.name}</span>
                         <Pill>{LOCATION_KIND_LABELS_AR[row.kind]}</Pill>
-                        {row.cost_center_code ? (
-                          <Pill tone="ok">مركز: {row.cost_center_code}</Pill>
-                        ) : (
-                          <Pill tone="warn">بدون مركز تكلفة</Pill>
-                        )}
+                        {clientMenuCfg.location_allowed_categories[row.id]?.length ? (
+                          <Pill tone="ok">
+                            تصنيفات مخصصة ({clientMenuCfg.location_allowed_categories[row.id].length})
+                          </Pill>
+                        ) : null}
                         {row.archived_at && <Pill tone="bad">مؤرشف</Pill>}
                       </div>
                       <div className="mt-1 text-xs text-[#707070]">
@@ -636,6 +654,10 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
                         </Button>
                       ) : (
                         <>
+                          <Button variant="outline" onClick={() => openLocationCategories(row)}>
+                            <Eye className="h-3.5 w-3.5" />
+                            تصنيفات العميل
+                          </Button>
                           <Button variant="outline" onClick={() => void openFavorites(row)}>
                             <Star className="h-3.5 w-3.5" />
                             مفضلات المكتب
@@ -649,7 +671,7 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
                                 kind: row.kind,
                                 floor: row.floor,
                                 zone: row.zone,
-                                cost_center_code: row.cost_center_code,
+                                cost_center_code: null,
                                 owner_employee_id: row.owner_employee_id,
                                 owner_employee_name: row.owner_employee_name,
                               });
@@ -680,7 +702,7 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
           <div className="flex w-full max-w-lg flex-col gap-3 rounded-[24px] bg-white p-6">
             <h3 className="text-base font-semibold">حذف "{deleteModal.source.name}" المرتبط بطلبات سابقة</h3>
             <p className="text-xs text-[#707070]">
-              هذا المكان مرتبط بطلبات ضيافة سابقة أو أجهزة مسجلة. لحذفه نهائيا دون فقدان سجل التكاليف التاريخي، اختر مكانا بديلا لنقل السجلات إليه، أو اختر الأرشفة لإخفائه فقط.
+              هذا المكان مرتبط بطلبات ضيافة سابقة أو أجهزة مسجلة. لحذفه نهائيا دون فقدان سجل الطلبات التاريخي، اختر مكانا بديلا لنقل السجلات إليه، أو اختر الأرشفة لإخفائه فقط.
             </p>
             {rows.filter(r => r.id !== deleteModal.source.id && !r.archived_at).length > 0 ? (
               <Field label="المكان البديل لنقل الطلبات والأجهزة المرتبطة">
@@ -769,6 +791,81 @@ export function LocationsPanel({ companyId, canManage = true }: { companyId: str
                 إلغاء
               </Button>
               <Button onClick={() => void saveFavs()}>حفظ المفضلات ({favModal.selected.length})</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {catModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true">
+          <div className="flex max-h-[85vh] w-full max-w-xl flex-col rounded-[24px] bg-white p-6">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-semibold">تصنيفات المنيو المعروضة للعميل في "{catModal.location.name}"</h3>
+                <p className="text-xs text-[#707070]">
+                  يمكنك اعتماد نفس تصنيفات المشرف العامة للشركة أو تخصيص تصنيفات محددة لتظهر على تابلت هذا المكتب أو القاعة فقط.
+                </p>
+              </div>
+              <button type="button" onClick={() => setCatModal(null)} className="rounded-full bg-[#f3f3f3] p-2">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-3 flex flex-col gap-2 rounded-2xl bg-[#f3f3f3] p-3 text-xs font-semibold">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="radio"
+                  name="loc-cat-mode"
+                  checked={!catModal.useCustom}
+                  onChange={() => setCatModal({ ...catModal, useCustom: false })}
+                />
+                <span>اعتماد تصنيفات المشرف العامة للشركة تلقائيا (افتراضي)</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="radio"
+                  name="loc-cat-mode"
+                  checked={catModal.useCustom}
+                  onChange={() => setCatModal({ ...catModal, useCustom: true })}
+                />
+                <span>تحديد تصنيفات مخصصة تظهر لعميل هذا المكتب / القاعة فقط</span>
+              </label>
+            </div>
+
+            {catModal.useCustom && (
+              <div className="flex-1 overflow-y-auto divide-y divide-[#f0f0f0]">
+                {categories.map(cat => {
+                  const checked = catModal.selectedCategoryIds.includes(cat.id);
+                  return (
+                    <label key={cat.id} className="flex cursor-pointer items-center justify-between py-2.5 text-sm">
+                      <span className="font-semibold">{cat.name_ar}</span>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={e =>
+                          setCatModal(prev =>
+                            !prev
+                              ? null
+                              : {
+                                  ...prev,
+                                  selectedCategoryIds: e.target.checked
+                                    ? [...prev.selectedCategoryIds, cat.id]
+                                    : prev.selectedCategoryIds.filter(id => id !== cat.id),
+                                }
+                          )
+                        }
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="soft" onClick={() => setCatModal(null)}>
+                إلغاء
+              </Button>
+              <Button onClick={() => void saveLocationCategories()}>حفظ إعداد التصنيفات</Button>
             </div>
           </div>
         </div>

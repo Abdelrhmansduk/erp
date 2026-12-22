@@ -12,7 +12,6 @@ import {
   Megaphone,
   Minimize2,
   Plus,
-  ReceiptText,
   SlidersHorizontal,
   Tablet,
   X,
@@ -44,13 +43,12 @@ import { MenuPanel } from '../components/hospitality/MenuPanel';
 import { PromotionsPanel } from '../components/hospitality/PromotionsPanel';
 import { LiveOperationsPanel } from '../components/hospitality/LiveOperationsPanel';
 import { HospitalityReportsPanel } from '../components/hospitality/HospitalityReportsPanel';
-import { MonthlyPostingsPanel } from '../components/hospitality/MonthlyPostingsPanel';
 import { HospitalityAuditLogPanel } from '../components/hospitality/HospitalityAuditLogPanel';
 import { SettingsPanel } from '../components/hospitality/SettingsPanel';
 import { ImagePickerField } from '../components/hospitality/ImagePickerField';
 import { Button, Field, Notice, Pill, SelectInput, TextInput } from '../components/hospitality/HospUi';
 
-type Tab = 'live' | 'devices' | 'locations' | 'stations' | 'menu' | 'promos' | 'reports' | 'accounting' | 'audit' | 'settings';
+type Tab = 'live' | 'devices' | 'locations' | 'stations' | 'menu' | 'promos' | 'reports' | 'audit' | 'settings';
 
 const TABS: Array<{ id: Tab; label: string; Icon: typeof Coffee }> = [
   { id: 'live', label: 'المتابعة الحية', Icon: Activity },
@@ -60,7 +58,6 @@ const TABS: Array<{ id: Tab; label: string; Icon: typeof Coffee }> = [
   { id: 'menu', label: 'المنيو والصور', Icon: Coffee },
   { id: 'promos', label: 'العروض الترويجية', Icon: Megaphone },
   { id: 'reports', label: 'التقارير والتصدير', Icon: FileSpreadsheet },
-  { id: 'accounting', label: 'القيود الشهرية', Icon: ReceiptText },
   { id: 'audit', label: 'سجل الرقابة', Icon: FileText },
   { id: 'settings', label: 'الإعدادات', Icon: SlidersHorizontal },
 ];
@@ -116,7 +113,6 @@ export function HospitalityPage() {
   const [newCompCodeTouched, setNewCompCodeTouched] = useState(false);
   const [newCompLogoUrl, setNewCompLogoUrl] = useState<string | null>(null);
   const [newCompMaxDevices, setNewCompMaxDevices] = useState(20);
-  const [newCompCostCenter, setNewCompCostCenter] = useState('');
   const [newCompManagers, setNewCompManagers] = useState('');
   const [newCompMenuMode, setNewCompMenuMode] = useState<MenuInitMode>('clone');
   const [newCompCloneFrom, setNewCompCloneFrom] = useState('SAF');
@@ -167,7 +163,6 @@ export function HospitalityPage() {
     setNewCompCodeTouched(false);
     setNewCompLogoUrl(null);
     setNewCompMaxDevices(20);
-    setNewCompCostCenter('');
     setNewCompManagers('');
     setNewCompMenuMode(settings.length > 0 ? 'clone' : 'seed_default');
     setNewCompCloneFrom(companyId || settings[0]?.company_id || 'SAF');
@@ -214,7 +209,7 @@ export function HospitalityPage() {
         logoUrl: newCompLogoUrl,
         maxDevices: newCompMaxDevices,
         managerEmails: managerList,
-        defaultCostCenterCode: newCompCostCenter.trim() || null,
+        defaultCostCenterCode: null,
         cloneFromCompanyId: newCompMenuMode === 'clone' ? newCompCloneFrom : null,
         seedDefaultMenu: newCompMenuMode === 'seed_default',
         seedDefaultLocations: newCompSeedLocations,
@@ -370,9 +365,31 @@ export function HospitalityPage() {
           <section key={`${current.company_id}-${tab}`}>
             {tab === 'live' && <LiveOperationsPanel companyId={current.company_id} settings={current} canManage={canManage} />}
             {tab === 'devices' && <DevicesPanel companyId={current.company_id} settings={current} canManage={canManage} />}
-            {tab === 'locations' && <LocationsPanel companyId={current.company_id} canManage={canManage} />}
+            {tab === 'locations' && (
+              <LocationsPanel
+                companyId={current.company_id}
+                canManage={canManage}
+                settings={current}
+                onSettingsSaved={saved => {
+                  setSettings(rows => rows.map(r => (r.company_id === saved.company_id ? saved : r)));
+                }}
+              />
+            )}
             {tab === 'stations' && <StationsPanel companyId={current.company_id} timezone={current.timezone} canManage={canManage} />}
-            {tab === 'menu' && <MenuPanel companyId={current.company_id} canManage={canManage} allCompanies={settings} />}
+            {tab === 'menu' && (
+              <MenuPanel
+                companyId={current.company_id}
+                canManage={canManage}
+                allCompanies={settings}
+                settings={current}
+                onSettingsSaved={saved => {
+                  setSettings(rows => rows.map(r => (r.company_id === saved.company_id ? saved : r)));
+                  void listCompanySettings()
+                    .then(latest => setSettings(latest))
+                    .catch(() => {});
+                }}
+              />
+            )}
             {tab === 'promos' && (
               <PromotionsPanel
                 settings={current}
@@ -391,7 +408,6 @@ export function HospitalityPage() {
                 canManage={canManage}
               />
             )}
-            {tab === 'accounting' && <MonthlyPostingsPanel companyId={current.company_id} canManage={canManage} />}
             {tab === 'audit' && <HospitalityAuditLogPanel companyId={current.company_id} timeZone={current.timezone} />}
             {tab === 'settings' && (
               <SettingsPanel
@@ -433,7 +449,7 @@ export function HospitalityPage() {
                     إضافة شركة جديدة في قسم الضيافة
                   </h2>
                   <p className="text-xs text-[#707070]">
-                    تُربط الشركة الجديدة تلقائيا بالمطبخ الرئيسي الموحد للمجموعة مع منيو مستقل وأماكن وتقارير وقيود شهرية خاصة بها.
+                    تُربط الشركة الجديدة تلقائيا بالمطبخ الرئيسي الموحد للمجموعة مع منيو موحد وأماكن وتقارير تشغيلية خاصة بها.
                   </p>
                 </div>
               </div>
@@ -544,7 +560,7 @@ export function HospitalityPage() {
               </label>
             </div>
 
-            <div className="grid gap-3 md:grid-cols-3">
+            <div className="grid gap-3 md:grid-cols-2">
               <Field label="الحد الأقصى للتابلتات">
                 <TextInput
                   type="number"
@@ -553,14 +569,6 @@ export function HospitalityPage() {
                   dir="ltr"
                   value={newCompMaxDevices}
                   onChange={e => setNewCompMaxDevices(Number(e.target.value))}
-                />
-              </Field>
-              <Field label="مركز التكلفة الافتراضي (اختياري)">
-                <TextInput
-                  dir="ltr"
-                  value={newCompCostCenter}
-                  onChange={e => setNewCompCostCenter(e.target.value)}
-                  placeholder={`CC-${newCompCode || 'HOSP'}`}
                 />
               </Field>
               <Field label="مسؤولو ضيافة الشركة (اختياري)" hint="بريد في كل سطر أو بفاصلة">

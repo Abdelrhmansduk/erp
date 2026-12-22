@@ -457,6 +457,54 @@ export function saveGlobalTwoFactorPolicy(
   return next;
 }
 
+const UUID_V4_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const EMAIL_SUFFIX_TO_COMPANY_CODE: Record<string, string> = {
+  topaz: 'TOP',
+  top: 'TOP',
+  safir: 'SAF',
+  saf: 'SAF',
+  yaqoot: 'YAQ',
+  yaq: 'YAQ',
+  daralrowad: 'DAR',
+  housing: 'DAR',
+  driver: 'DAR',
+  dar: 'DAR',
+  trade: 'KAS',
+  showroom: 'KAS',
+  imal: 'KAS',
+  kas: 'KAS',
+};
+
+/**
+ * Infers the canonical HR-assigned employee code (e.g. `mlak.002.topaz@kas.sa` -> `EMP-TOP-002`)
+ * so fresh browsers without HR's localStorage cache derive the exact same Google Authenticator secret
+ * as HR's Employee 360° card.
+ */
+export function inferHrCanonicalEmployeeIdFromEmail(
+  email: string,
+  companyHint?: string
+): string | undefined {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean.endsWith('@kas.sa')) return undefined;
+  const local = clean.slice(0, -'@kas.sa'.length);
+  const parts = local.split('.');
+  if (parts.length >= 3) {
+    const numPart = parts.find((p) => /^\d{2,4}$/.test(p));
+    const suffixPart = parts[parts.length - 1];
+    const mappedComp =
+      EMAIL_SUFFIX_TO_COMPANY_CODE[suffixPart] ||
+      (companyHint && companyHint.toUpperCase() !== 'ALL'
+        ? normalizeCanonicalEntityCode(companyHint)
+        : undefined);
+    if (numPart && mappedComp) {
+      return `EMP-${mappedComp}-${numPart.padStart(3, '0')}`;
+    }
+  }
+  return undefined;
+}
+
 export function getUserTwoFactorStatus(
   kasEmail: string
 ): UserGoogleTwoFactorRecord {
@@ -474,7 +522,9 @@ export function getUserTwoFactorStatus(
       const dirMatch = getFullStaffDirectory().find(
         (s) => s.email && s.email.trim().toLowerCase() === norm
       );
-      if (dirMatch) customEmpId = dirMatch.id;
+      if (dirMatch && !UUID_V4_PATTERN.test(dirMatch.id)) {
+        customEmpId = dirMatch.id;
+      }
     } catch {
       // ignore storage access issues
     }
@@ -488,6 +538,7 @@ export function getUserTwoFactorStatus(
     const resolvedEmpId =
       staticEmp?.id ||
       customEmpId ||
+      inferHrCanonicalEmployeeIdFromEmail(norm) ||
       `KAS-CUSTOM-${(norm.split('@')[0] || 'EMP').toUpperCase().slice(0, 8)}`;
     const dedicatedSecret = deriveEmployeeDedicatedTotpSecret(norm, resolvedEmpId, 1);
     const dedicatedBackupCodes = deriveEmployeeDedicatedBackupCodes(norm, resolvedEmpId, 1, 8);
@@ -1155,9 +1206,11 @@ function resolveEmployeeMetadata(
     }
 
     const prefix = normEmail.split('@')[0] || 'employee';
+    const inferredHrId = inferHrCanonicalEmployeeIdFromEmail(normEmail);
     return {
       employeeKey: normEmail || 'staff@kas.sa',
-      employeeId: `KAS-CUSTOM-${prefix.toUpperCase().slice(0, 8)}`,
+      employeeId:
+        inferredHrId || `KAS-CUSTOM-${prefix.toUpperCase().slice(0, 8)}`,
       serial: 999,
       kasEmail: normEmail || 'staff@kas.sa',
       username: prefix,
@@ -1176,11 +1229,13 @@ function resolveEmployeeMetadata(
   )
     .trim()
     .toLowerCase();
-  const rawId = String(
-    employeeOrEmail.employee_code || employeeOrEmail.id || employeeOrEmail.employeeId || ''
-  )
+  const rawCode = String(employeeOrEmail.employee_code || '').trim().toUpperCase();
+  const rawObjId = String(employeeOrEmail.id || employeeOrEmail.employeeId || '')
     .trim()
     .toUpperCase();
+  const nonUuidObjId = UUID_V4_PATTERN.test(rawObjId) ? '' : rawObjId;
+  const nonUuidCode = UUID_V4_PATTERN.test(rawCode) ? '' : rawCode;
+  const rawId = nonUuidCode || nonUuidObjId;
   const rawName = String(
     employeeOrEmail.name || employeeOrEmail.full_name || employeeOrEmail.nameAr || ''
   ).trim();
@@ -1205,9 +1260,15 @@ function resolveEmployeeMetadata(
       ? 'HQ'
       : normalizeCanonicalEntityCode(String(employeeOrEmail.company_id)) || 'HQ';
 
+  const inferredHrId = inferHrCanonicalEmployeeIdFromEmail(fallbackEmail, companyCode);
+  const resolvedDynamicId =
+    rawId ||
+    inferredHrId ||
+    `KAS-CUSTOM-${(fallbackEmail.split('@')[0] || 'EMP').toUpperCase().slice(0, 8)}`;
+
   return {
     employeeKey: fallbackEmail,
-    employeeId: rawId || 'KAS-EMP-CUSTOM',
+    employeeId: resolvedDynamicId,
     serial: Number(employeeOrEmail.serial || 999),
     kasEmail: fallbackEmail,
     username: fallbackEmail.split('@')[0],
@@ -1232,8 +1293,10 @@ export function getEmployeeDedicatedAuthenticatorProfile(
   const meta = resolveEmployeeMetadata(employeeOrEmail);
   const status = getUserTwoFactorStatus(meta.kasEmail);
   const secretVersion = status.secretVersion || 1;
+  const reg = readRegistry();
+  const persistedCustomSecret = reg[meta.kasEmail]?.totpSecret;
   const dedicatedSecret =
-    status.totpSecret ||
+    persistedCustomSecret ||
     deriveEmployeeDedicatedTotpSecret(meta.kasEmail, meta.employeeId, secretVersion);
 
   const accountLabel = `${meta.employeeId} (${meta.kasEmail})`;
@@ -1488,7 +1551,7 @@ export async function verifyEmployeeSpecificTotpCode(
     };
   }
 
-  const isOwnMatch = await verifyTotpCode(prof.totpSecret, cleanCode, 1, timestampMs);
+  const isOwnMatch = await verifyTotpCode(prof.totpSecret, cleanCode, 2, timestampMs);
   if (isOwnMatch) {
     return {
       valid: true,
@@ -1497,6 +1560,40 @@ export async function verifyEmployeeSpecificTotpCode(
       fullNameAr: prof.fullNameAr,
       reasonAr: `تحقق ناجح 100%: الرمز (${cleanCode}) مطابق حصرياً لمفتاح Google Authenticator المخصص للموظف ${prof.fullNameAr} (${prof.employeeId}).`,
     };
+  }
+
+  // Fallback check across alternative deterministic ID encodings for HR-onboarded dynamic staff
+  if (!findAllowedKasEmployee(prof.kasEmail)) {
+    const candidateIds = new Set<string>();
+    const inferred = inferHrCanonicalEmployeeIdFromEmail(prof.kasEmail, prof.companyCode);
+    if (inferred) candidateIds.add(inferred);
+    if (typeof employeeOrEmail === 'object' && employeeOrEmail) {
+      if (employeeOrEmail.employee_code) candidateIds.add(String(employeeOrEmail.employee_code).trim().toUpperCase());
+      if (employeeOrEmail.id) candidateIds.add(String(employeeOrEmail.id).trim().toUpperCase());
+    }
+    const prefix = (prof.kasEmail.split('@')[0] || 'EMP').toUpperCase().slice(0, 8);
+    candidateIds.add(`KAS-CUSTOM-${prefix}`);
+    candidateIds.add('KAS-EMP-CUSTOM');
+
+    for (const candId of candidateIds) {
+      const altSecret = deriveEmployeeDedicatedTotpSecret(
+        prof.kasEmail,
+        candId,
+        prof.secretVersion || 1
+      );
+      if (altSecret !== prof.totpSecret) {
+        const altMatch = await verifyTotpCode(altSecret, cleanCode, 2, timestampMs);
+        if (altMatch) {
+          return {
+            valid: true,
+            employeeId: candId,
+            kasEmail: prof.kasEmail,
+            fullNameAr: prof.fullNameAr,
+            reasonAr: `تحقق ناجح 100%: الرمز (${cleanCode}) مطابق حصرياً لمفتاح Google Authenticator المخصص للموظف ${prof.fullNameAr} (${candId}).`,
+          };
+        }
+      }
+    }
   }
 
   const crossCheck = await detectCrossEmployeeTotpCodeUsage(

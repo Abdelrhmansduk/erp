@@ -1296,7 +1296,7 @@ export function LiveOperationsPanel({ companyId, settings, canManage }: Props) {
                                           <div className="font-semibold text-[#141414]">
                                             {it.qty}x {it.name_snapshot}{' '}
                                             <span className="font-normal text-[#707070]">
-                                              ({stationName(it.station_id)} - {(it.unit_cost * it.qty).toFixed(2)} ⃁)
+                                              ({stationName(it.station_id)})
                                             </span>
                                           </div>
                                           {it.guest_label && (

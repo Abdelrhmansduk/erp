@@ -169,6 +169,15 @@ export async function pollSoftphoneInbox(params: {
   companyId: string;
   phone?: string;
 }): Promise<WebrtcInboxResponse | null> {
+  if (
+    typeof window !== 'undefined' &&
+    (window as unknown as { __KAS_PAGE_UNLOADING__?: boolean }).__KAS_PAGE_UNLOADING__
+  ) {
+    return null;
+  }
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return null;
+  }
   try {
     const qs = new URLSearchParams({
       role: params.role,

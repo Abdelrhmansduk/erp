@@ -17,7 +17,60 @@ import {
 
 let lastLoadedUserKey = '';
 let lastLoadAtMs = 0;
+let activeHookSubscribers = 0;
+let sharedWatcherCleanup: (() => void) | null = null;
+let latestUserKeyForWatcher = '';
 const FOCUS_RELOAD_INTERVAL_MS = 15_000;
+
+function ensureSharedVisibilityRemoteWatcher(): void {
+  if (sharedWatcherCleanup || typeof window === 'undefined') return;
+
+  const triggerSharedReload = (force: boolean) => {
+    if (!latestUserKeyForWatcher) return;
+    if ((window as unknown as { __KAS_PAGE_UNLOADING__?: boolean }).__KAS_PAGE_UNLOADING__) {
+      return;
+    }
+    const now = Date.now();
+    const hasSession = hasActiveSupabaseAuthSession();
+    if (!force && now - lastLoadAtMs < FOCUS_RELOAD_INTERVAL_MS) {
+      return;
+    }
+    if (!hasSession && !force) {
+      return;
+    }
+    if (hasSession) {
+      lastLoadedUserKey = latestUserKeyForWatcher;
+      lastLoadAtMs = now;
+    }
+    void useModuleVisibilityStore.getState().loadRemoteRules();
+  };
+
+  const onSessionReady = () => triggerSharedReload(true);
+  const onFocusOrVisible = () => {
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      triggerSharedReload(false);
+    }
+  };
+  const authSub = isSupabaseConfigured
+    ? supabase.auth.onAuthStateChange((event) => {
+        if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+          triggerSharedReload(true);
+        }
+      })
+    : null;
+
+  window.addEventListener(SUPABASE_SESSION_READY_EVENT, onSessionReady);
+  window.addEventListener('focus', onFocusOrVisible);
+  document.addEventListener('visibilitychange', onFocusOrVisible);
+
+  sharedWatcherCleanup = () => {
+    authSub?.data?.subscription?.unsubscribe();
+    window.removeEventListener(SUPABASE_SESSION_READY_EVENT, onSessionReady);
+    window.removeEventListener('focus', onFocusOrVisible);
+    document.removeEventListener('visibilitychange', onFocusOrVisible);
+    sharedWatcherCleanup = null;
+  };
+}
 
 function toScope(value?: string | null): VisibilityScope | null {
   const upper = String(value || '').toUpperCase() as VisibilityScope;
@@ -39,54 +92,35 @@ export function useModuleVisibility() {
   const loadRemoteRules = useModuleVisibilityStore((s) => s.loadRemoteRules);
 
   useEffect(() => {
+    activeHookSubscribers += 1;
+    ensureSharedVisibilityRemoteWatcher();
+    return () => {
+      activeHookSubscribers = Math.max(0, activeHookSubscribers - 1);
+      if (activeHookSubscribers === 0 && sharedWatcherCleanup) {
+        sharedWatcherCleanup();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const activeUserKey = normalizeEmployeeVisibilityKey(user);
+    latestUserKeyForWatcher = activeUserKey || '';
     if (!activeUserKey) {
       lastLoadedUserKey = '';
       return;
     }
 
-    const triggerRemoteLoad = (force = false) => {
-      const now = Date.now();
-      const userChanged = lastLoadedUserKey !== activeUserKey;
-      const hasSession = hasActiveSupabaseAuthSession();
-      if (!force && !userChanged && now - lastLoadAtMs < FOCUS_RELOAD_INTERVAL_MS) {
-        return;
-      }
-      if (!hasSession && !force && !userChanged) {
-        return;
-      }
-      if (hasSession) {
-        lastLoadedUserKey = activeUserKey;
-        lastLoadAtMs = now;
-      }
+    const userChanged = lastLoadedUserKey !== activeUserKey;
+    const now = Date.now();
+    if (!userChanged && now - lastLoadAtMs < FOCUS_RELOAD_INTERVAL_MS) {
+      return;
+    }
+    const hasSession = hasActiveSupabaseAuthSession();
+    if (hasSession || userChanged) {
+      lastLoadedUserKey = activeUserKey;
+      lastLoadAtMs = now;
       void loadRemoteRules();
-    };
-
-    triggerRemoteLoad(lastLoadedUserKey !== activeUserKey);
-
-    const onSessionReady = () => triggerRemoteLoad(true);
-    const onFocusOrVisible = () => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        triggerRemoteLoad(false);
-      }
-    };
-    const authSub = isSupabaseConfigured
-      ? supabase.auth.onAuthStateChange((event) => {
-          if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') {
-            triggerRemoteLoad(true);
-          }
-        })
-      : null;
-
-    window.addEventListener(SUPABASE_SESSION_READY_EVENT, onSessionReady);
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-    return () => {
-      authSub?.data?.subscription?.unsubscribe();
-      window.removeEventListener(SUPABASE_SESSION_READY_EVENT, onSessionReady);
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-    };
+    }
   }, [user, loadRemoteRules]);
 
   const effectiveUser = useMemo(() => {
