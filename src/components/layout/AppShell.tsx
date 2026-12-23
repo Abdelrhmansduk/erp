@@ -4,6 +4,9 @@ import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { MobileBottomNav } from './MobileBottomNav';
 import { UnifiedCaseTimelineDrawer } from '../common/UnifiedCaseTimelineDrawer';
+import { EmployeeTodayActionStrip } from '../common/EmployeeTodayActionStrip';
+import { GlobalFormAssistantObserver } from '../common/GlobalFormAssistantObserver';
+import { FieldMobileOperationsSheet } from '../fleet/FieldMobileOperationsSheet';
 import { recordRecentTab } from '../../utils/pinnedTabs';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { employeeOperationsEngine } from '../../services/employeeOperationsEngine';
@@ -199,6 +202,12 @@ export const AppShell: React.FC<AppShellProps> = ({
       if (e.altKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('alsulaim-toggle-slim-banner'));
+        return;
+      }
+
+      if (e.altKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('alsulaim-toggle-today-tasks-strip'));
         return;
       }
 
@@ -422,6 +431,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="p-4 space-y-2 bg-[#ffffff]">
               {[
                 { keys: 'Ctrl + K', desc: 'فتح لوحة الأوامر والبحث الشامل في الشاشات والسجلات الحية' },
+                { keys: 'Alt + T', desc: 'إظهار أو طي شريط (مهامي الآن) والأولويات العاجلة' },
                 { keys: 'Alt + I', desc: 'فتح الماسح الذكي لاستخلاص 100+ فاتورة وأي مستند (OCR)' },
                 { keys: 'Alt + A', desc: 'استدعاء المساعد الذكي (فارس ونُورة) وإيجاز المهام اليومي' },
                 { keys: 'Alt + M', desc: 'تبديل وضع بانر القسم (الوضع القياسي / الوضع المدمج لتوسيع الجداول)' },
@@ -524,10 +534,23 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Content Body with Global Dynamic Button State Enhancer & Silk Page Stage */}
         <main className="content-body" onClickCapture={handleWorkspaceClickCapture}>
+          {!isPartHidden('part:today-action-strip') &&
+            activeTab !== 'group-command-center' && (
+              <EmployeeTodayActionStrip
+                activeTab={activeTab}
+                onNavigate={handleSelectTab}
+              />
+            )}
           <div key={activeTab} className="erp-page-stage">
             {children}
           </div>
         </main>
+
+        {/* Global Auto-Draft Recovery & Smart Client Phone Autofill */}
+        <GlobalFormAssistantObserver activeTab={activeTab} />
+
+        {/* Dedicated Field Mobile Operations Sheet (Drivers, Delegates & Shelter Supervisors) */}
+        <FieldMobileOperationsSheet />
 
         {/* Global Cross-Department Unified Case Timeline Drawer */}
         <UnifiedCaseTimelineDrawer />

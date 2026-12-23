@@ -33,6 +33,7 @@ import {
   hasCompletedSessionCheckIn,
   clearSessionCheckInStamp,
 } from './services/biometricAttendanceGateService';
+import { snoozeGoogleBindingPrompt } from './services/employeeExperienceEngine';
 import type { GateModalMode } from './components/auth/BiometricCameraAttendanceGateModal';
 
 import './styles/index.css';
@@ -293,15 +294,10 @@ const MainContent: React.FC = () => {
       }
       return;
     }
-    const snoozeKey = `ALSULAIM_GOOGLE_PROMPT_SNOOZED_${activeProfile.email.toLowerCase()}`;
-    let isSnoozed = false;
-    try {
-      isSnoozed = sessionStorage.getItem(snoozeKey) === 'true';
-    } catch {
-      isSnoozed = false;
-    }
-    if (!isSnoozed) {
-      setShowGoogleBindingModal(true);
+    // Non-disruptive morning UX: Google binding is surfaced as a calm pill inside EmployeeTodayActionStrip
+    // and only opens as a modal when explicitly clicked by the employee (`googleBindingModalForced`).
+    if (!googleBindingModalForced) {
+      setShowGoogleBindingModal(false);
     }
   }, [isProtectedFlow, user, legalCheckDone, showLegalModal, googleBindingModalForced]);
 
@@ -1299,14 +1295,7 @@ const MainContent: React.FC = () => {
             onRemindLater={() => {
               const activeEmail = (user || authService.getCurrentUser())?.email;
               if (activeEmail) {
-                try {
-                  sessionStorage.setItem(
-                    `ALSULAIM_GOOGLE_PROMPT_SNOOZED_${activeEmail.toLowerCase()}`,
-                    'true'
-                  );
-                } catch {
-                  // ignore
-                }
+                snoozeGoogleBindingPrompt(activeEmail, 14);
               }
               setShowGoogleBindingModal(false);
               setGoogleBindingModalForced(false);

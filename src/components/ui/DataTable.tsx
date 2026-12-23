@@ -13,6 +13,14 @@ export interface Column<T> {
   accessor: keyof T | ((row: T) => React.ReactNode);
   width?: string;
   editable?: boolean;
+  /** Optional dropdown choices for 1-click inline cell selection */
+  inlineOptions?: string[];
+}
+
+export interface BulkTableAction<T> {
+  id: string;
+  label: string;
+  onExecute: (selectedRows: T[], clearSelection: () => void) => void;
 }
 
 export interface ExportConfig {
@@ -50,6 +58,11 @@ interface DataTableProps<T> {
   shareRowBuilder?: (row: T) => QuickSharePayload;
   /** Optional inline cell editing handler (double-click cell to edit) */
   onInlineCellEdit?: (row: T, accessorKey: string, newValue: string) => void;
+  /** Optional custom bulk actions shown when one or more rows are selected */
+  bulkActions?: BulkTableAction<T>[];
+  /** Optional bulk status update callback & status options */
+  onBulkStatusChange?: (selectedRows: T[], newStatus: string) => void;
+  bulkStatusOptions?: string[];
 }
 
 type TableDensity = 'comfortable' | 'standard' | 'compact';
@@ -68,6 +81,9 @@ export function DataTable<T extends { id: string | number }>({
   onDeleteRow,
   shareRowBuilder,
   onInlineCellEdit,
+  bulkActions,
+  onBulkStatusChange,
+  bulkStatusOptions,
 }: DataTableProps<T>) {
   const { setActiveTab } = useAppStore();
   const [searchQuery, setSearchQuery] = useState('');
@@ -267,51 +283,115 @@ export function DataTable<T extends { id: string | number }>({
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {selectedIds.size > 0 && (
-            <div className="inline-flex items-center gap-1.5 bg-[#f3f3f3] text-[#141414] px-3 py-1.5 rounded-full text-xs font-bold border border-[#e0e0e0]">
-              <span className="text-[#141414] font-bold">محدد ({selectedIds.size})</span>
+            <div className="inline-flex flex-wrap items-center gap-1.5 bg-[#141414] text-[#ffffff] px-3 py-1.5 rounded-full text-xs font-bold border border-[#141414]">
+              <span className="text-[#ffffff] font-bold">محدد ({selectedIds.size})</span>
+
+              {onBulkStatusChange && bulkStatusOptions && bulkStatusOptions.length > 0 && (
+                <select
+                  defaultValue=""
+                  aria-label="تحديث حالة المحدد دفعة واحدة"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) return;
+                    const rows = filteredData.filter((r) => selectedIds.has(r.id));
+                    onBulkStatusChange(rows, val);
+                    setSelectedIds(new Set());
+                    e.target.value = '';
+                  }}
+                  className="px-2.5 py-0.5 rounded-full bg-[#ffffff] text-[#141414] text-[11px] font-bold outline-none cursor-pointer"
+                >
+                  <option value="" disabled>
+                    تغيير الحالة جماعياً...
+                  </option>
+                  {bulkStatusOptions.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {bulkActions?.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  onClick={() => {
+                    const rows = filteredData.filter((r) => selectedIds.has(r.id));
+                    act.onExecute(rows, () => setSelectedIds(new Set()));
+                  }}
+                  className="px-2.5 py-0.5 rounded-full bg-[#ffffff] hover:bg-[#f3f3f3] text-[11px] text-[#141414] font-bold cursor-pointer"
+                >
+                  {act.label}
+                </button>
+              ))}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const rows = filteredData.filter((r) => selectedIds.has(r.id));
+                  const summary = rows
+                    .map((r: any) =>
+                      Object.entries(r)
+                        .filter(([k, v]) => k !== 'payload' && (typeof v === 'string' || typeof v === 'number'))
+                        .slice(0, 5)
+                        .map(([, v]) => String(v))
+                        .join(' | ')
+                    )
+                    .join('\n');
+                  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(summary);
+                  }
+                }}
+                className="px-2 py-0.5 rounded-full bg-[#262626] hover:bg-[#707070] text-[11px] text-[#ffffff] cursor-pointer"
+                title="نسخ ملخص السجلات المحددة للحافظة"
+              >
+                نسخ
+              </button>
+
               <button
                 type="button"
                 onClick={() => handleExport('excel')}
-                className="px-2 py-0.5 rounded-full bg-[#f3f3f3] hover:bg-[#f3f3f3] text-[11px] text-[#141414] cursor-pointer"
+                className="px-2 py-0.5 rounded-full bg-[#262626] hover:bg-[#707070] text-[11px] text-[#ffffff] cursor-pointer"
               >
                 Excel
               </button>
               <button
                 type="button"
                 onClick={() => handleExport('pdf')}
-                className="px-2 py-0.5 rounded-full bg-[#f3f3f3] hover:bg-[#f3f3f3] text-[11px] text-[#141414] cursor-pointer"
+                className="px-2 py-0.5 rounded-full bg-[#262626] hover:bg-[#707070] text-[11px] text-[#ffffff] cursor-pointer"
               >
                 PDF
               </button>
               <button
                 type="button"
-                onClick={() => handleExport('word')}
-                className="px-2 py-0.5 rounded-full bg-[#f3f3f3] hover:bg-[#f3f3f3] text-[11px] text-[#141414] cursor-pointer"
-              >
-                Word
-              </button>
-              <button
-                type="button"
-                onClick={() => handleExport('wps')}
-                className="px-2 py-0.5 rounded-full bg-[#f3f3f3] hover:bg-[#f3f3f3] text-[11px] text-[#141414] cursor-pointer"
-              >
-                WPS
-              </button>
-              <button
-                type="button"
                 onClick={() => handleExport('print')}
-                className="px-2 py-0.5 rounded-full bg-[#f3f3f3] hover:bg-[#f3f3f3] text-[11px] text-[#141414] cursor-pointer"
+                className="px-2 py-0.5 rounded-full bg-[#262626] hover:bg-[#707070] text-[11px] text-[#ffffff] cursor-pointer"
               >
                 طباعة
               </button>
+
+              {onDeleteRow && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rows = filteredData.filter((r) => selectedIds.has(r.id));
+                    rows.forEach((r) => onDeleteRow(r, 'حذف جماعي من الجدول'));
+                    setSelectedIds(new Set());
+                  }}
+                  className="px-2 py-0.5 rounded-full bg-[#ffffff] text-[#141414] hover:bg-[#e0e0e0] text-[11px] font-bold cursor-pointer"
+                >
+                  حذف المحدد
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSelectedIds(new Set())}
-                className="px-1.5 py-0.5 rounded-full text-[#141414] hover:bg-[#e0e0e0] text-[11px] cursor-pointer"
+                className="px-1.5 py-0.5 rounded-full text-[#ffffff] hover:bg-[#262626] text-[11px] cursor-pointer"
                 title="إلغاء التحديد"
                 aria-label="إلغاء التحديد"
               >
-                ✕
+                إلغاء
               </button>
             </div>
           )}
@@ -649,26 +729,48 @@ export function DataTable<T extends { id: string | number }>({
                         }}
                       >
                         {isEditingThis ? (
-                          <input
-                            type="text"
-                            autoFocus
-                            value={editingCell.value}
-                            onChange={(e) =>
-                              setEditingCell((prev) =>
-                                prev ? { ...prev, value: e.target.value } : null
-                              )
-                            }
-                            onBlur={commitInlineEdit}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                                commitInlineEdit();
+                          col.inlineOptions && col.inlineOptions.length > 0 ? (
+                            <select
+                              autoFocus
+                              value={editingCell.value}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                if (onInlineCellEdit) {
+                                  onInlineCellEdit(row, accessorKey, nextVal);
+                                }
+                                setEditingCell(null);
+                              }}
+                              onBlur={() => setEditingCell(null)}
+                              className="w-full px-2.5 py-1 rounded-full bg-[#f3f3f3] border border-[#141414] text-xs font-bold text-[#141414] focus:outline-none cursor-pointer"
+                            >
+                              {col.inlineOptions.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingCell.value}
+                              onChange={(e) =>
+                                setEditingCell((prev) =>
+                                  prev ? { ...prev, value: e.target.value } : null
+                                )
                               }
-                              if (e.key === 'Escape') setEditingCell(null);
-                            }}
-                            className="w-full px-2.5 py-1 rounded-[10px] bg-[#f3f3f3] border border-[#141414] text-xs font-bold text-[#141414] focus:outline-none"
-                          />
+                              onBlur={commitInlineEdit}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                  commitInlineEdit();
+                                }
+                                if (e.key === 'Escape') setEditingCell(null);
+                              }}
+                              className="w-full px-2.5 py-1 rounded-[10px] bg-[#f3f3f3] border border-[#141414] text-xs font-bold text-[#141414] focus:outline-none"
+                            />
+                          )
                         ) : typeof col.accessor === 'function' ? (
                           col.accessor(row)
                         ) : (

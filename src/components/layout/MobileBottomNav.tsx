@@ -21,7 +21,11 @@ import {
   Star,
   X,
   Fingerprint,
+  Truck,
+  Coffee,
 } from 'lucide-react';
+import { OPEN_FIELD_MOBILE_SHEET_EVENT } from '../fleet/FieldMobileOperationsSheet';
+import { OPEN_QUICK_HOSPITALITY_EVENT } from '../hospitality/HeaderQuickHospitalityMenu';
 import { useAppStore } from '../../stores/appStore';
 import { useCompany } from '../../contexts/CompanyContext';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -283,6 +287,36 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 <div>
                   <div className="text-xs font-bold">{t('nav.appPlatform', 'منصة التطبيقات')}</div>
                   <div className="text-[10px] text-[#707070]">{t('nav.appPlatformSub', 'كافة وحدات القسم')}</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowQuickSheet(false);
+                  window.dispatchEvent(new CustomEvent(OPEN_FIELD_MOBILE_SHEET_EVENT));
+                }}
+                className="p-3 min-h-[56px] rounded-[16px] bg-[#141414] hover:bg-[#262626] text-[#ffffff] flex items-center gap-2.5 text-right border border-[#141414] motion-spring-press cursor-pointer"
+              >
+                <Truck className="w-4 h-4 text-[#ffffff] shrink-0" />
+                <div>
+                  <div className="text-xs font-bold text-[#ffffff]">الوضع الميداني</div>
+                  <div className="text-[10px] text-[#ffffff]/80">رحلات الوصول والحركة</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowQuickSheet(false);
+                  window.dispatchEvent(new CustomEvent(OPEN_QUICK_HOSPITALITY_EVENT));
+                }}
+                className="p-3 min-h-[56px] rounded-[16px] bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] flex items-center gap-2.5 text-right border border-[#e0e0e0] motion-spring-press cursor-pointer"
+              >
+                <Coffee className="w-4 h-4 text-[#141414] shrink-0" />
+                <div>
+                  <div className="text-xs font-bold">ضيافة المكتب</div>
+                  <div className="text-[10px] text-[#707070]">قهوة / شاي / ماء فوري</div>
                 </div>
               </button>
 

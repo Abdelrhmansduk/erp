@@ -90,7 +90,7 @@ export const CloudSyncSessionActivationBanner: React.FC<CloudSyncSessionActivati
       }
 
       setNeedsActivation(true);
-      setModalOpen(true);
+      setModalOpen(false);
     } finally {
       setChecking(false);
     }

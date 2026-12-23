@@ -29,6 +29,11 @@ import {
   recordRecentTab,
   type PinnedTabItem,
 } from '../../utils/pinnedTabs';
+import {
+  normalizeSaudiPhoneDigits,
+  recordRecentWorkedEntity,
+} from '../../services/employeeExperienceEngine';
+import { OPEN_QUICK_HOSPITALITY_EVENT } from '../hospitality/HeaderQuickHospitalityMenu';
 
 interface QuickSearchModalProps {
   onNavigate: (href: string, title: string) => void;
@@ -245,6 +250,44 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
   const quickActionItems = useMemo<UnifiedCommandItem[]>(() => {
     const rawActions: Array<UnifiedCommandItem & { requiredHref?: string }> = [
       {
+        id: 'act-quick-hospitality',
+        title: 'طلب ضيافة سريعة للمكتب (قهوة سعودية / شاي / ماء للضيوف)',
+        subtitle: 'إرسال طلب فوري للمطبخ الموحد دون مغادرة شاشة عملك الحالية',
+        kind: 'action',
+        badge: 'ضيافة فورية',
+        onExecute: () => {
+          window.dispatchEvent(new CustomEvent(OPEN_QUICK_HOSPITALITY_EVENT));
+        },
+      },
+      {
+        id: 'act-toggle-today-tasks',
+        title: 'إظهار / طي شريط (مهامي الآن) والأولويات العاجلة',
+        subtitle: 'عرض الطلبات العاجلة SLA، العقود المتأخرة، ورحلات الوصول المجدولة اليوم',
+        kind: 'action',
+        badge: 'Alt + T',
+        onExecute: () => {
+          window.dispatchEvent(new CustomEvent('alsulaim-toggle-today-tasks-strip'));
+        },
+      },
+      {
+        id: 'act-quick-new-order',
+        title: 'إنشاء طلب حجز عميل جديد ومتابعة مهلة SLA',
+        subtitle: 'فتح شاشة الطلبات المباشرة لإضافة طلب عميل جديد وتعيين الموظف المسؤول',
+        href: 'orders',
+        requiredHref: 'orders',
+        kind: 'action',
+        badge: 'طلبات العملاء',
+      },
+      {
+        id: 'act-contract-mgmt-system',
+        title: 'فتح نظام إدارة العقود السارية والتقرير الإحصائي التنفيذي',
+        subtitle: 'متابعة العقود أقل من 60 يوم، أكثر من 90 يوم، ومطلوب تأكيد الوصول للشركات الأربع',
+        href: 'contract-management-system',
+        requiredHref: 'contract-management-system',
+        kind: 'action',
+        badge: 'العقود السارية',
+      },
+      {
         id: 'act-ocr-extractor',
         title: 'فتح الماسح الذكي لاستخلاص 100+ فاتورة وأي مستند (OCR)',
         subtitle: 'قراءة ملفات PDF وExcel وWord وصور الفواتير وترحيلها لدفتر الأستاذ العام',
@@ -450,27 +493,108 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
       });
     }
 
-    // 2. Recruitment Contracts (only if user is authorized for `recruitment-contracts` — NEVER KAS Trade)
-    if (authService.isTabAuthorizedForUser(currentUser, 'recruitment-contracts')) {
-      readTable('recruitment_contracts').forEach((rc) => {
+    // 2. Active & Recruitment Contracts (`contracts` + `recruitment_contracts` — phone, Musaned no, passport)
+    if (
+      authService.isTabAuthorizedForUser(currentUser, 'recruitment-contracts') ||
+      authService.isTabAuthorizedForUser(currentUser, 'contract-management-system')
+    ) {
+      const targetContractHref = authService.isTabAuthorizedForUser(currentUser, 'recruitment-contracts')
+        ? 'recruitment-contracts'
+        : 'contract-management-system';
+      const seenContracts = new Set<string>();
+      const qDigits = normalizeSaudiPhoneDigits(q);
+      [...readTable('contracts'), ...readTable('recruitment_contracts')].forEach((rc) => {
         if (!matchesCompanyScope(rc)) return;
+        const dedupKey = String(rc.id || rc.contract_number || rc.musaned_number || '');
+        if (!dedupKey || seenContracts.has(dedupKey)) return;
         const num = String(rc.contract_number || rc.id || '');
+        const musanedNo = String(rc.musaned_number || '');
         const client = String(rc.client_name || '');
+        const phone = String(rc.client_phone || '');
+        const normPhone = normalizeSaudiPhoneDigits(phone);
+        const passport = String(rc.maid_passport || rc.passport_number || rc.passport_no || '');
         const worker = String(rc.worker_name || rc.maid_name || '');
         if (
           num.toLowerCase().includes(q) ||
+          musanedNo.toLowerCase().includes(q) ||
           client.toLowerCase().includes(q) ||
-          worker.toLowerCase().includes(q)
+          worker.toLowerCase().includes(q) ||
+          passport.toLowerCase().includes(q) ||
+          phone.toLowerCase().includes(q) ||
+          (qDigits.length >= 4 && normPhone.includes(qDigits))
         ) {
+          seenContracts.add(dedupKey);
           results.push({
-            id: `rec-contract-${rc.id}`,
-            title: `عقد استقدام #${num} — ${client}`,
-            subtitle: `العاملة: ${worker || '—'} • الدولة: ${rc.country || '—'} • الحالة: ${rc.status || 'نشط'}`,
-            href: 'recruitment-contracts',
+            id: `rec-contract-${dedupKey}`,
+            title: `عقد استقدام #${num || musanedNo} — ${client}`,
+            subtitle: `مساند: ${musanedNo || '—'} • العاملة: ${worker || '—'} • جوال: ${maskSensitiveValue(phone)} • الحالة: ${rc.status || rc.stage || 'ساري'}`,
+            href: targetContractHref,
             kind: 'record',
             badge: 'عقود مساند',
             personName: client || worker,
             personRole: rc.profession || 'عقد استقدام',
+          });
+        }
+      });
+    }
+
+    // 2B. Customer Orders & Bookings (`orders` — by order no, phone, client, passport, Musaned no)
+    if (authService.isTabAuthorizedForUser(currentUser, 'orders')) {
+      const qDigits = normalizeSaudiPhoneDigits(q);
+      readTable('orders').forEach((ord) => {
+        if (!matchesCompanyScope(ord)) return;
+        const ordNo = String(ord.order_number || ord.id || '');
+        const client = String(ord.client_name || '');
+        const phone = String(ord.client_phone || '');
+        const normPhone = normalizeSaudiPhoneDigits(phone);
+        const worker = String(ord.maid_name || '');
+        const passport = String(ord.passport_number || '');
+        const musaned = String(ord.musaned_contract_no || '');
+        if (
+          ordNo.toLowerCase().includes(q) ||
+          client.toLowerCase().includes(q) ||
+          worker.toLowerCase().includes(q) ||
+          passport.toLowerCase().includes(q) ||
+          musaned.toLowerCase().includes(q) ||
+          phone.toLowerCase().includes(q) ||
+          (qDigits.length >= 4 && normPhone.includes(qDigits))
+        ) {
+          results.push({
+            id: `rec-order-${ord.id}`,
+            title: `طلب حجز #${ordNo} — ${client || 'عميل'}`,
+            subtitle: `العاملة: ${worker || '—'} • جوال: ${maskSensitiveValue(phone)} • الحالة: ${ord.status || 'جديد'}`,
+            href: 'orders',
+            kind: 'record',
+            badge: 'الطلبات SLA',
+            personName: client || worker,
+            personRole: ord.request_type || 'طلب حجز',
+          });
+        }
+      });
+    }
+
+    // 2C. Arrival Flights Schedule (`movement_arrival_flights_matrix` — by flight no, airport, delegate)
+    if (authService.isTabAuthorizedForUser(currentUser, 'fleet-movement-hub')) {
+      readTable('movement_arrival_flights_matrix').forEach((fl) => {
+        const flightNo = String(fl.flight_number || '');
+        const airport = String(fl.airport || '');
+        const delegate = String(fl.delegate_name || '');
+        const nat = String(fl.nationality || '');
+        if (
+          flightNo.toLowerCase().includes(q) ||
+          airport.toLowerCase().includes(q) ||
+          delegate.toLowerCase().includes(q) ||
+          nat.toLowerCase().includes(q)
+        ) {
+          results.push({
+            id: `rec-flight-${fl.id}`,
+            title: `رحلة وصول ${flightNo} — مطار ${airport} (${fl.arrival_date || ''})`,
+            subtitle: `العدد: ${fl.total_count || 0} • المندوب: ${delegate || 'غير معين'} • الحالة: ${fl.reception_status || 'مجدولة'}`,
+            href: 'fleet-movement-hub',
+            kind: 'record',
+            badge: 'جدول الوصول',
+            personName: delegate || flightNo,
+            personRole: `مطار ${airport}`,
           });
         }
       });
@@ -652,6 +776,26 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
       return;
     }
     if (item.href) {
+      if (item.kind === 'record') {
+        recordRecentWorkedEntity({
+          id: item.id,
+          entityType: item.id.includes('order')
+            ? 'order'
+            : item.id.includes('contract')
+            ? 'contract'
+            : item.id.includes('client')
+            ? 'client'
+            : item.id.includes('cv')
+            ? 'cv'
+            : item.id.includes('flight')
+            ? 'flight'
+            : 'other',
+          title: item.title,
+          subtitle: item.subtitle,
+          href: item.href,
+          companyId: userCompanyUpper || 'SAF',
+        });
+      }
       recordRecentTab({ href: item.href, title: item.title, category: item.subtitle });
       onNavigate(item.href, item.title);
       setQuickSearchOpen(false);

@@ -14,6 +14,11 @@ import {
 import { EmployeePhotoAvatar } from '../auth/EmployeePhotoAvatar';
 import { useModuleVisibility } from '../../hooks/useModuleVisibility';
 import {
+  getPinnedTabs,
+  togglePinnedTab,
+  type PinnedTabItem,
+} from '../../utils/pinnedTabs';
+import {
   X, Search, ChevronDown, ChevronLeft, ChevronRight,
   ListTree, Columns, LayoutGrid, CircleDot, Folder,
   LayoutDashboard, Contact, Users, Activity, MessageCircle,
@@ -110,6 +115,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const [displayMode, setDisplayMode] = useState<SidebarDisplayMode>('tree');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [pinnedTabs, setPinnedTabs] = useState<PinnedTabItem[]>(() => getPinnedTabs());
+
+  useEffect(() => {
+    const syncFavorites = () => setPinnedTabs(getPinnedTabs());
+    window.addEventListener('alsulaim-favorites-updated', syncFavorites);
+    return () => window.removeEventListener('alsulaim-favorites-updated', syncFavorites);
+  }, []);
 
   // Keep displayMode synchronized with parent collapse prop
   const effectiveMode: SidebarDisplayMode = isCollapsed ? 'compact' : displayMode;
@@ -468,12 +480,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
     };
 
+    const isLeafPinned = !hasChildren && Boolean(item.href && pinnedTabs.some((p) => p.href === item.href));
+
     return (
-      <div key={item.id} className="my-0.5">
+      <div key={item.id} className="my-0.5 group/leaf flex items-center gap-0.5">
         <button
           type="button"
           onClick={handleLeafOrSubClick}
-          className={`w-full flex items-center justify-between px-3 py-2 rounded-full text-xs transition-colors cursor-pointer ${
+          className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2 rounded-full text-xs transition-colors cursor-pointer ${
             isDirectActive
               ? 'bg-[#141414] text-[#ffffff] font-semibold'
               : isBranchActive
@@ -515,6 +529,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
         </button>
+
+        {!hasChildren && item.href && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const next = togglePinnedTab({
+                href: item.href!,
+                title: getItemTitle(item),
+              });
+              setPinnedTabs(next);
+            }}
+            title={isLeafPinned ? 'إزالة من المفضلة المثبتة' : 'تثبيت الشاشة في المفضلة'}
+            aria-label={isLeafPinned ? 'إزالة من المفضلة' : 'تثبيت في المفضلة'}
+            className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-opacity cursor-pointer ${
+              isLeafPinned
+                ? 'opacity-100 text-[#141414] bg-[#f3f3f3]'
+                : 'opacity-0 group-hover/leaf:opacity-100 text-[#707070] hover:bg-[#f3f3f3] hover:text-[#141414]'
+            }`}
+          >
+            <Star className={`w-3 h-3 ${isLeafPinned ? 'fill-[#141414]' : ''}`} />
+          </button>
+        )}
 
         {hasChildren && isExpanded && (
           <div
@@ -698,6 +735,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 2. Navigation Content */}
       <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+        {effectiveMode === 'tree' &&
+          !searchQuery.trim() &&
+          (() => {
+            const authPinned = pinnedTabs
+              .filter((p) => authService.isTabAuthorizedForUser(effectiveProfile, p.href))
+              .slice(0, 5);
+            if (authPinned.length === 0) return null;
+            return (
+              <div className="mb-2.5 p-2 rounded-[16px] bg-[#f3f3f3] border border-[#e0e0e0] space-y-1">
+                <div className="px-2 py-0.5 flex items-center justify-between text-[10.5px] font-bold text-[#707070]">
+                  <span className="inline-flex items-center gap-1 text-[#141414]">
+                    <Star className="w-3 h-3 fill-[#141414] text-[#141414]" />
+                    <span>المفضلة المثبتة</span>
+                  </span>
+                  <span>{authPinned.length}/5</span>
+                </div>
+                <div className="space-y-0.5">
+                  {authPinned.map((pin) => {
+                    const isPinActive = activeTab === pin.href;
+                    return (
+                      <div key={pin.href} className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectTab(pin.href, pin.title);
+                            if (onClose && window.innerWidth < 1024) onClose();
+                          }}
+                          className={`flex-1 min-w-0 text-right px-2.5 py-1.5 rounded-full text-[11.5px] font-semibold truncate transition-colors cursor-pointer ${
+                            isPinActive
+                              ? 'bg-[#141414] text-[#ffffff]'
+                              : 'bg-[#ffffff] hover:bg-[#e0e0e0] text-[#141414]'
+                          }`}
+                        >
+                          {pin.title}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPinnedTabs(togglePinnedTab(pin))}
+                          title="إلغاء التثبيت"
+                          className="w-6 h-6 rounded-full hover:bg-[#e0e0e0] text-[#707070] hover:text-[#141414] flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
         {effectiveMode === 'tree' && filteredMenu.map((item) => renderTreeItem(item, 0))}
 
         {effectiveMode === 'compact' && (

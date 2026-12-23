@@ -14,8 +14,20 @@ import { EnterpriseErrorMonitorPanel } from '../monitoring/EnterpriseErrorMonito
 import { EmployeePhotoAvatar } from '../auth/EmployeePhotoAvatar';
 import { NotificationDropdown } from '../common/NotificationDropdown';
 import { InterDepartmentHandoffInbox } from '../common/InterDepartmentHandoffInbox';
+import { HeaderQuickHospitalityMenu } from '../hospitality/HeaderQuickHospitalityMenu';
 import { runStartupGlobalSmartAlertsScan } from '../../services/hrSmartAlertsEngine';
 import { errorMonitorService } from '../../services/errorMonitorService';
+import {
+  EMPLOYEE_UX_UPDATED_EVENT,
+  getRecentWorkedRecords,
+  type RecentWorkedRecord,
+} from '../../services/employeeExperienceEngine';
+import {
+  getPinnedTabs,
+  getRecentTabs,
+  togglePinnedTab,
+  type PinnedTabItem,
+} from '../../utils/pinnedTabs';
 import { SIDEBAR_MENU } from '../../data/sidebarMenu';
 import { SLUG_ARABIC_TITLES } from '../../data/slugArabicTitles';
 import {
@@ -39,6 +51,8 @@ import {
   LogOut,
   Palette,
   SlidersHorizontal,
+  History,
+  Star,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -121,6 +135,12 @@ export const Header: React.FC<HeaderProps> = ({
   const [showBranchDropdown, setShowBranchDropdown] = useState<boolean>(false);
   const [showLangDropdown, setShowLangDropdown] = useState<boolean>(false);
   const [showNotifications, setShowNotifications] = useState<boolean>(false);
+  const [showRecentWorkMenu, setShowRecentWorkMenu] = useState<boolean>(false);
+  const [pinnedHeaderTabs, setPinnedHeaderTabs] = useState<PinnedTabItem[]>(() => getPinnedTabs());
+  const [recentHeaderTabs, setRecentHeaderTabs] = useState<PinnedTabItem[]>(() => getRecentTabs());
+  const [recentRecords, setRecentRecords] = useState<RecentWorkedRecord[]>(() =>
+    getRecentWorkedRecords()
+  );
   const [showDataHubModal, setShowDataHubModal] = useState<boolean>(false);
   const [showErrorMonitorModal, setShowErrorMonitorModal] = useState<boolean>(false);
   const [openErrorCount, setOpenErrorCount] = useState<number>(
@@ -216,17 +236,26 @@ export const Header: React.FC<HeaderProps> = ({
     const handleToggleMobileNotifications = () => {
       setShowNotifications((prev) => !prev);
     };
+    const handleSyncEmployeeUx = () => {
+      setPinnedHeaderTabs(getPinnedTabs());
+      setRecentHeaderTabs(getRecentTabs());
+      setRecentRecords(getRecentWorkedRecords());
+    };
     window.addEventListener('open-document-extractor', handleOpenDocExtractor);
     window.addEventListener('open-universal-extractor', handleOpenDocExtractor);
     window.addEventListener('erp-error-monitor-updated', handleSyncErrorMonitor);
     window.addEventListener('open-error-monitor', handleOpenErrorMonitor);
     window.addEventListener('toggle-mobile-notifications', handleToggleMobileNotifications);
+    window.addEventListener('alsulaim-favorites-updated', handleSyncEmployeeUx);
+    window.addEventListener(EMPLOYEE_UX_UPDATED_EVENT, handleSyncEmployeeUx);
     return () => {
       window.removeEventListener('open-document-extractor', handleOpenDocExtractor);
       window.removeEventListener('open-universal-extractor', handleOpenDocExtractor);
       window.removeEventListener('erp-error-monitor-updated', handleSyncErrorMonitor);
       window.removeEventListener('open-error-monitor', handleOpenErrorMonitor);
       window.removeEventListener('toggle-mobile-notifications', handleToggleMobileNotifications);
+      window.removeEventListener('alsulaim-favorites-updated', handleSyncEmployeeUx);
+      window.removeEventListener(EMPLOYEE_UX_UPDATED_EVENT, handleSyncEmployeeUx);
     };
   }, []);
 
@@ -610,11 +639,142 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             className="hidden md:flex w-9 h-9 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] items-center justify-center text-[#141414] transition-colors shrink-0 cursor-pointer"
             onClick={() => setQuickSearchOpen(true)}
-            title="البحث السريع (Ctrl + K)"
+            title="مركز الأوامر والبحث الفوري (Ctrl + K)"
             aria-label="البحث السريع"
           >
             <Search className="w-4 h-4" />
           </button>
+
+          {/* Recent Worked-On Records & Pin Current Screen Popover */}
+          {!isKhalidAnalyticsOnly && (
+            <div className="relative hidden md:block shrink-0">
+              <button
+                type="button"
+                data-slot="header-recent-work-btn"
+                onClick={() => {
+                  setPinnedHeaderTabs(getPinnedTabs());
+                  setRecentHeaderTabs(getRecentTabs());
+                  setRecentRecords(getRecentWorkedRecords());
+                  setShowRecentWorkMenu((prev) => !prev);
+                }}
+                className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
+                  showRecentWorkMenu
+                    ? 'bg-[#141414] text-[#ffffff] border-[#141414]'
+                    : 'bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] border-[#e0e0e0]'
+                }`}
+                title="آخر ما عملت عليه وتثبيت الشاشات المفضلة"
+                aria-label="آخر ما عملت عليه"
+              >
+                <History className="w-4 h-4" />
+              </button>
+
+              {showRecentWorkMenu && (
+                <div
+                  className="absolute top-full mt-2 left-0 bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] w-80 z-[360] p-3.5 space-y-3 text-right"
+                  dir="rtl"
+                >
+                  <div className="flex items-center justify-between border-b border-[#f0f0f0] pb-2">
+                    <span className="text-xs font-bold text-[#141414]">آخر ما عملت عليه والمفضلة</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowRecentWorkMenu(false)}
+                      className="w-7 h-7 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] text-[#141414] flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* 1-Click Pin/Unpin Current Screen */}
+                  {activeTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const updated = togglePinnedTab({
+                          href: activeTab,
+                          title: resolvedTabTitle,
+                        });
+                        setPinnedHeaderTabs(updated);
+                      }}
+                      className="w-full px-3 py-2 rounded-full bg-[#f3f3f3] hover:bg-[#141414] hover:text-[#ffffff] border border-[#e0e0e0] text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <span className="truncate">
+                        {pinnedHeaderTabs.some((p) => p.href === activeTab)
+                          ? `إلغاء تثبيت: ${resolvedTabTitle}`
+                          : `تثبيت الشاشة الحالية: ${resolvedTabTitle}`}
+                      </span>
+                      <Star
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          pinnedHeaderTabs.some((p) => p.href === activeTab) ? 'fill-current' : ''
+                        }`}
+                      />
+                    </button>
+                  )}
+
+                  {recentRecords.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10.5px] font-bold text-[#707070] px-1">
+                        آخر السجلات المفتوحة:
+                      </div>
+                      <div className="max-h-36 overflow-y-auto space-y-1">
+                        {recentRecords.slice(0, 5).map((rec) => (
+                          <button
+                            key={rec.id}
+                            type="button"
+                            onClick={() => {
+                              setShowRecentWorkMenu(false);
+                              navigateGuarded(rec.href, rec.title);
+                            }}
+                            className="w-full text-right px-3 py-1.5 rounded-[14px] bg-[#f3f3f3] hover:bg-[#e0e0e0] text-xs cursor-pointer transition-colors"
+                          >
+                            <div className="font-bold text-[#141414] truncate">{rec.title}</div>
+                            <div className="text-[10px] text-[#707070] truncate">{rec.subtitle}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <div className="text-[10.5px] font-bold text-[#707070] px-1">
+                      آخر الشاشات التي زرتها:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recentHeaderTabs
+                        .filter((r) => authService.isTabAuthorizedForUser(effectiveProfile, r.href))
+                        .slice(0, 6)
+                        .map((tab) => (
+                          <button
+                            key={tab.href}
+                            type="button"
+                            onClick={() => {
+                              setShowRecentWorkMenu(false);
+                              navigateGuarded(tab.href, tab.title);
+                            }}
+                            className="px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#141414] hover:text-[#ffffff] border border-[#e0e0e0] text-[11px] font-semibold text-[#141414] cursor-pointer transition-colors"
+                          >
+                            {tab.title}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 1-Click Quick Office Hospitality Button */}
+          {!isKhalidAnalyticsOnly && (
+            <HeaderQuickHospitalityMenu
+              companyId={resolvedScope.companyId}
+              employeeName={effectiveProfile?.full_name || 'موظف القسم'}
+              branchName={selectedBranch}
+              onOpenFullHospitality={
+                authService.isTabAuthorizedForUser(effectiveProfile, 'hospitality')
+                  ? () => navigateGuarded('hospitality', 'منظومة الضيافة والمطبخ الموحد')
+                  : undefined
+              }
+            />
+          )}
 
           {/* Employee Biometric & Barcode Badge + Registered Device IP Button (Visible on Mobile & Desktop) */}
           <button

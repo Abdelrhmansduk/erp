@@ -11,6 +11,7 @@ import {
   Sparkles, Filter, Check, MessageCircle
 } from 'lucide-react';
 import { realErpDataStore } from '../services/realErpDataStore';
+import { recordRecentWorkedEntity } from '../services/employeeExperienceEngine';
 import { journalEngine } from '../services/accounting/journalEngine';
 import { syncContractToMusanedFollowup } from '../services/externalAgencyMasterService';
 import { BusinessIllustration } from '../components/common/BusinessIllustration';
@@ -300,6 +301,8 @@ export const OrdersPage: React.FC = () => {
     getMappedOrderFilter(storeActiveTab)
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(new Set());
+  const [bulkAssigneeName, setBulkAssigneeName] = useState<string>('');
 
   useEffect(() => {
     setActiveFilter(getMappedOrderFilter(storeActiveTab));
@@ -746,15 +749,131 @@ export const OrdersPage: React.FC = () => {
           </div>
         </div>
 
+        {/* Multi-Row Bulk Actions Bar */}
+        {selectedOrderIds.size > 0 && (
+          <div className="px-4 py-2.5 bg-[#141414] text-[#ffffff] border-b border-[#262626] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">تم تحديد ({selectedOrderIds.size}) طلبات:</span>
+              <select
+                defaultValue=""
+                aria-label="تغيير حالة الطلبات المحددة"
+                onChange={async (e) => {
+                  const nextStatus = e.target.value as OrderRecord['status'];
+                  if (!nextStatus) return;
+                  e.target.value = '';
+                  const ids = Array.from(selectedOrderIds);
+                  await Promise.all(
+                    ids.map((id) =>
+                      updateItem.mutateAsync({
+                        id,
+                        data: {
+                          status: nextStatus,
+                          contract_status: nextStatus === 'تم التعاقد' ? 'تم التعاقد' : 'بدون عقد',
+                        },
+                      })
+                    )
+                  );
+                  setSelectedOrderIds(new Set());
+                  addNotification({
+                    title: 'تحديث جماعي لحالة الطلبات',
+                    message: `تم تحويل حالة (${ids.length}) طلبات إلى «${nextStatus}» دفعة واحدة.`,
+                    type: 'success',
+                  });
+                }}
+                className="px-3 py-1 rounded-full bg-[#ffffff] text-[#141414] text-xs font-bold outline-none cursor-pointer"
+              >
+                <option value="" disabled>
+                  تغيير الحالة دفعة واحدة...
+                </option>
+                <option value="جديد">جديد</option>
+                <option value="تحت الإجراء">تحت الإجراء</option>
+                <option value="تم التعاقد">تم التعاقد</option>
+                <option value="ملغي">ملغي</option>
+              </select>
+
+              <div className="inline-flex items-center gap-1 bg-[#262626] rounded-full p-0.5 pl-1">
+                <input
+                  type="text"
+                  value={bulkAssigneeName}
+                  onChange={(e) => setBulkAssigneeName(e.target.value)}
+                  placeholder="إسناد لموظف..."
+                  className="px-2.5 py-0.5 rounded-full bg-transparent text-[#ffffff] placeholder-[#adadad] text-xs outline-none w-32"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const emp = bulkAssigneeName.trim();
+                    if (!emp) return;
+                    const ids = Array.from(selectedOrderIds);
+                    await Promise.all(
+                      ids.map((id) =>
+                        updateItem.mutateAsync({
+                          id,
+                          data: { responsible_employee: emp, status: 'تحت الإجراء' },
+                        })
+                      )
+                    );
+                    setBulkAssigneeName('');
+                    setSelectedOrderIds(new Set());
+                    addNotification({
+                      title: 'إسناد جماعي للموظف المسؤول',
+                      message: `تم إسناد (${ids.length}) طلبات إلى (${emp}) وتحويلها لتحت الإجراء.`,
+                      type: 'info',
+                    });
+                  }}
+                  className="px-2.5 py-0.5 rounded-full bg-[#ffffff] text-[#141414] text-[11px] font-bold cursor-pointer"
+                >
+                  تطبيق
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const rows = filteredOrders.filter((o) => selectedOrderIds.has(o.id));
+                  exportData('orders', rows, 'excel');
+                }}
+                className="px-3 py-1 rounded-full bg-[#262626] hover:bg-[#707070] text-[#ffffff] text-[11px] font-bold cursor-pointer"
+              >
+                تصدير المحدد Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedOrderIds(new Set())}
+                className="px-2.5 py-1 rounded-full bg-[#262626] hover:bg-[#707070] text-[#ffffff] text-[11px] cursor-pointer"
+              >
+                إلغاء التحديد
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="overflow-x-auto">
           <table className="w-full text-right text-xs text-[#141414]">
             <thead className="bg-[#f3f3f3] text-[#141414] font-bold border-b border-[#e0e0e0]">
               <tr>
+                <th className="p-3.5 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    aria-label="تحديد جميع الطلبات المعروضة"
+                    checked={filteredOrders.length > 0 && selectedOrderIds.size === filteredOrders.length}
+                    onChange={() => {
+                      if (selectedOrderIds.size === filteredOrders.length) {
+                        setSelectedOrderIds(new Set());
+                      } else {
+                        setSelectedOrderIds(new Set(filteredOrders.map((o) => o.id)));
+                      }
+                    }}
+                    className="accent-[#141414] cursor-pointer"
+                  />
+                </th>
                 <th className="p-3.5">رقم الطلب</th>
                 <th className="p-3.5">بيانات العميل</th>
                 <th className="p-3.5">المواصفات والجنسية</th>
-                <th className="p-3.5">المكتب الخارجي</th>
-                <th className="p-3.5">نوع الطلب</th>
+                <th className="p-3.5">الموظف / المكتب</th>
+                <th className="p-3.5">حالة الطلب الفورية</th>
                 <th className="p-3.5">مهلة المعالجة</th>
                 <th className="p-3.5">حالة العقد</th>
                 <th className="p-3.5 text-center">إجراءات</th>
@@ -763,19 +882,38 @@ export const OrdersPage: React.FC = () => {
             <tbody className="divide-y divide-[#e0e0e0]">
               {isLoading ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-[#707070]">
+                  <td colSpan={9} className="py-10 text-center text-[#707070]">
                     جاري استرجاع الطلبات...
                   </td>
                 </tr>
               ) : filteredOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-[#707070]">
+                  <td colSpan={9} className="py-10 text-center text-[#707070]">
                     لا توجد طلبات مسجلة مطابقة للبحث
                   </td>
                 </tr>
               ) : (
                 filteredOrders.map((ord) => (
-                  <tr key={ord.id} className="hover:bg-[#f3f3f3] transition-colors">
+                  <tr
+                    key={ord.id}
+                    className={`hover:bg-[#f3f3f3] transition-colors ${
+                      selectedOrderIds.has(ord.id) ? 'bg-[#f3f3f3]' : ''
+                    }`}
+                  >
+                    <td className="p-3.5 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`تحديد الطلب ${ord.id}`}
+                        checked={selectedOrderIds.has(ord.id)}
+                        onChange={() => {
+                          const next = new Set(selectedOrderIds);
+                          if (next.has(ord.id)) next.delete(ord.id);
+                          else next.add(ord.id);
+                          setSelectedOrderIds(next);
+                        }}
+                        className="accent-[#141414] cursor-pointer"
+                      />
+                    </td>
                     <td className="p-3.5 font-mono font-bold text-[#141414]">#{ord.id}</td>
                     <td className="p-3.5">
                       <div className="flex items-center gap-2">
@@ -795,9 +933,41 @@ export const OrdersPage: React.FC = () => {
                         </div>
                       </div>
                     </td>
-                    <td className="p-3.5 text-[#707070] font-semibold">{ord.office_name || 'مكتب مانيلا'}</td>
                     <td className="p-3.5">
-                      <Badge text={ord.request_type} type="purple" />
+                      <div className="font-semibold text-[#141414]">
+                        {ord.responsible_employee || 'غير مسند'}
+                      </div>
+                      <div className="text-[11px] text-[#707070]">{ord.office_name || 'مكتب خارجي'}</div>
+                    </td>
+                    <td className="p-3.5">
+                      <select
+                        value={ord.status}
+                        aria-label={`تغيير حالة الطلب ${ord.id}`}
+                        onChange={async (e) => {
+                          const nextSt = e.target.value as OrderRecord['status'];
+                          await updateItem.mutateAsync({
+                            id: ord.id,
+                            data: {
+                              status: nextSt,
+                              contract_status: nextSt === 'تم التعاقد' ? 'تم التعاقد' : ord.contract_status,
+                            },
+                          });
+                          recordRecentWorkedEntity({
+                            id: ord.id,
+                            entityType: 'order',
+                            title: `طلب حجز #${ord.id} — ${ord.client_name}`,
+                            subtitle: `الحالة: ${nextSt}`,
+                            href: 'orders',
+                            companyId: ord.company_id || 'SAF',
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[11px] font-bold text-[#141414] outline-none cursor-pointer"
+                      >
+                        <option value="جديد">جديد</option>
+                        <option value="تحت الإجراء">تحت الإجراء</option>
+                        <option value="تم التعاقد">تم التعاقد</option>
+                        <option value="ملغي">ملغي</option>
+                      </select>
                     </td>
                     <td className="p-3.5">
                       {(() => {
