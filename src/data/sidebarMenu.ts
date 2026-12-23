@@ -20,6 +20,7 @@ export const SIDEBAR_MENU: NavItem[] = [
       { id: 'group-command-center', title: 'مركز القيادة الموحد للمجموعة (5 شركات)', icon: 'Radio', href: 'group-command-center', badge: '5 كيانات', badgeType: 'primary' },
       { id: 'exec-contract-management', title: 'نظام إدارة العقود السارية والتقرير التنفيذي', icon: 'FileSignature', href: 'contract-management-system', badge: '2,060 عقد', badgeType: 'primary' },
       { id: 'multi-agent-orchestrator', title: 'مركز تنسيق الوكلاء المتعددين (AI)', icon: 'Layers', href: 'multi-agent-orchestrator', badge: '7 وكلاء', badgeType: 'primary' },
+      { id: 'ai-gateway', title: 'بوابة النماذج والوكلاء الخارجية (ChatGPT / AI API)', icon: 'Sparkles', href: 'ai-gateway', badge: 'API', badgeType: 'primary' },
       { id: 'executive-interview-scheduler', title: 'رفع وتقييم المقابلات التنفيذية (خالد • ناصر • هاني)', icon: 'CalendarCheck', href: 'executive-interview-scheduler', badge: 'خاص بالقيادة', badgeType: 'primary' },
       { id: 'dashboard-exec', title: 'لوحة المؤشرات التنفيذية الحية', icon: 'LayoutDashboard', href: 'dashboard' },
       { id: 'reports', title: 'التقارير التحليلية ومؤشرات كافة الأقسام', icon: 'BarChart3', href: 'reports', badge: 'شامل', badgeType: 'primary' },

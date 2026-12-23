@@ -10,6 +10,7 @@ import { realErpDataStore } from './realErpDataStore';
 import { downloadThemedXlsxWorkbook } from './excelThemeEngine';
 import { RealZatcaEngine } from './realZatcaEngine';
 import { journalEngine } from './accounting/journalEngine';
+import { callUnifiedAiVision, extractJsonFromAiOutput } from './aiGatewayClientService';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -1745,6 +1746,99 @@ export async function extractAndStageMultipleFiles(
 
   for (let fIdx = 0; fIdx < files.length; fIdx++) {
     const file = files[fIdx];
+    const isImageFile =
+      file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+
+    // 1. Real Multimodal AI Vision Extraction (OpenAI ChatGPT Vision / Claude / Gemini / Custom Agent / Cloudflare Vision)
+    if (isImageFile) {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let bin = '';
+        for (let b = 0; b < bytes.length; b += 1) bin += String.fromCharCode(bytes[b]);
+        const dataUrl = `data:${file.type || 'image/jpeg'};base64,${btoa(bin)}`;
+        const aiVis = await callUnifiedAiVision({
+          imageDataUrl: dataUrl,
+          documentType: 'auto',
+          module: 'document_ocr',
+          companyId,
+        });
+        const parsedAi = aiVis?.content ? extractJsonFromAiOutput<any>(aiVis.content) : null;
+        const aiRecords: any[] = Array.isArray(parsedAi?.records) ? parsedAi.records : [];
+        if (aiRecords.length > 0) {
+          const detectedCat = String(parsedAi.documentCategory || '').toLowerCase();
+          const targetEntity =
+            options.preferredEntityKey ||
+            (detectedCat.includes('voucher')
+              ? 'vouchers'
+              : detectedCat.includes('client')
+                ? 'clients'
+                : detectedCat.includes('cv')
+                  ? 'cvs'
+                  : detectedCat.includes('contract')
+                    ? 'contracts'
+                    : 'invoices');
+          const classification = autoClassifyDocument(file.name, [], [], targetEntity);
+          const template =
+            IMPORT_TEMPLATES.find((t) => t.entityKey === targetEntity) || IMPORT_TEMPLATES[0];
+
+          aiRecords.forEach((rec, rIdx) => {
+            const total = Number(rec.totalAmount || rec.subtotal || 0);
+            const vat = Number(
+              rec.vatAmount ??
+                (targetEntity === 'invoices' && total > 0
+                  ? Math.round((total - total / 1.15) * 100) / 100
+                  : 0)
+            );
+            const subtotal = Number(rec.subtotal || Math.max(0, Math.round((total - vat) * 100) / 100));
+            const refNo = String(rec.referenceNo || `${companyId}-AI-${fIdx + 1}-${rIdx + 1}`);
+            const party = String(rec.partyName || rec.description || file.name.replace(/\.[^.]+$/, ''));
+            const dt = String(rec.dateIso || new Date().toISOString().slice(0, 10));
+
+            staged.push({
+              id: `stg-ai-${Date.now()}-${fIdx}-${rIdx}`,
+              sourceFileName: file.name,
+              fileFormat: `AI Vision (${aiVis?.model || 'OCR'})`,
+              companyId,
+              entityKey: template.entityKey,
+              templateName: template.displayName,
+              departmentId: classification.departmentId,
+              departmentNameAr: classification.departmentNameAr,
+              smaccDivisionBadge: classification.smaccDivisionBadge,
+              sourceSystemLabel: `استخلاص ذكي عبر API (${aiVis?.model || 'Vision AI'})`,
+              primaryRef: refNo,
+              partyOrTitle: party,
+              amountOrValue: total,
+              vatAmount: vat,
+              date: dt,
+              attachmentUrl: dataUrl,
+              mappedRecord: {
+                company_id: companyId,
+                invoice_number: refNo,
+                contract_number: refNo,
+                reference: refNo,
+                client_name: party,
+                name: party,
+                tax_number: rec.taxNumber || '',
+                phone: rec.phone || '',
+                nationality: rec.nationality || '',
+                passport_number: rec.passportNumber || '',
+                invoice_date: dt,
+                date: dt,
+                subtotal,
+                vat_amount: vat,
+                total,
+                amount: total,
+                description: rec.description || `مستخلص بالذكاء الاصطناعي من ${file.name}`,
+              },
+            });
+          });
+          continue;
+        }
+      } catch {
+        // Fall through to deterministic parser below
+      }
+    }
+
     const parsed = await parseImportFile(file, companyId);
     const classification = options.autoDetectDepartment !== false
       ? autoClassifyDocument(file.name, parsed.headers, parsed.rows, options.preferredEntityKey || 'invoices')

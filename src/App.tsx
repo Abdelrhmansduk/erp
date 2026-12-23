@@ -930,6 +930,9 @@ const MainContent: React.FC = () => {
       case 'general-settings':
       case 'company-profile':
       case 'integrations':
+      case 'ai-gateway':
+      case 'ai-providers':
+      case 'chatgpt-api':
       case 'quick-links-settings':
       case 'system-backup':
       case 'module-visibility':

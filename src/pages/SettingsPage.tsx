@@ -16,6 +16,7 @@ import { ModuleVisibilityManager } from '../components/settings/ModuleVisibility
 import { AppearanceDisplayCustomizer } from '../components/settings/AppearanceDisplayCustomizer';
 import { GoogleTwoFactorHub } from '../components/settings/GoogleTwoFactorHub';
 import { CloudflareEdgeStatusCard } from '../components/settings/CloudflareEdgeStatusCard';
+import { AiProvidersGatewaySettingsHub } from '../components/settings/AiProvidersGatewaySettingsHub';
 import { sanitizeSafeHref, sanitizeSafeMediaSrc } from '../utils/securitySanitizers';
 import { authService } from '../services/authService';
 import {
@@ -66,6 +67,14 @@ export const SettingsPage: React.FC = () => {
       tabKey === 'theme'
     ) {
       return 'appearance-display';
+    }
+    if (
+      tabKey === 'ai-gateway' ||
+      tabKey === 'ai-providers' ||
+      tabKey === 'ai-models' ||
+      tabKey === 'chatgpt-api'
+    ) {
+      return 'ai-gateway';
     }
     if (tabKey === 'security-2fa') return 'security-2fa';
     if (tabKey === 'system-backup' || tabKey === 'backup' || tabKey === 'database-backup') return 'system-backup';
@@ -300,6 +309,7 @@ export const SettingsPage: React.FC = () => {
   const isAdminUser = authService.isAdmin(currentAuthUser);
 
   const ALL_SECTIONS = [
+    { id: 'ai-gateway', name: 'بوابة الذكاء الاصطناعي والوكلاء (ChatGPT & API)', icon: Sparkles },
     { id: 'appearance-display', name: 'تخصيص الألوان والمظهر والعرض', icon: Palette },
     { id: 'security-2fa', name: 'المصادقة الثنائية (Google) والبصمة', icon: ShieldCheck },
     { id: 'module-visibility', name: 'إظهار وإخفاء الأقسام والواجهات', icon: EyeOff },
@@ -564,6 +574,21 @@ export const SettingsPage: React.FC = () => {
           <span className="px-1.5 py-0.5 rounded-full bg-[#e0e0e0] text-[#141414] text-[10px] font-mono font-bold">2FA</span>
           <span>المصادقة الثنائية عبر Google بالإنترنت و Authenticator</span>
         </button>
+        {isAdminUser && (
+          <button
+            type="button"
+            data-slot="quick-switch-ai-gateway-btn"
+            onClick={() => setActiveSection('ai-gateway')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold transition-all cursor-pointer ${
+              activeSection === 'ai-gateway'
+                ? 'bg-[#141414] text-white'
+                : 'bg-[#f3f3f3] text-[#141414] hover:bg-[#e8e8e8]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>ربط النماذج والوكلاء (ChatGPT / Claude / Gemini / Agent API)</span>
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
@@ -605,6 +630,9 @@ export const SettingsPage: React.FC = () => {
 
         {/* Right Side Settings Form View */}
         <div className="card-pricing md:col-span-3" style={{ padding: '28px', borderRadius: '24px', background: '#ffffff' }}>
+
+          {/* -2. Unified External AI Models & Agents API Gateway */}
+          {activeSection === 'ai-gateway' && <AiProvidersGatewaySettingsHub />}
           
           {/* -1. Appearance, Brand Colors & Display Customization Studio */}
           {activeSection === 'appearance-display' && <AppearanceDisplayCustomizer />}

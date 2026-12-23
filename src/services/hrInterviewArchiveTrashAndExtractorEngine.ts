@@ -920,10 +920,15 @@ export async function parseInterviewUniversalFiles(
 
       if (extractedPreview.rowCount === 0 && rawText.trim().length > 20 && typeof fetch === 'function') {
         try {
+          const { buildAuthenticatedAiHeaders } = await import('./aiGatewayClientService');
+          const authHeaders = await buildAuthenticatedAiHeaders();
           const aiResp = await fetch('/api/ai-chat', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            headers: authHeaders,
             body: JSON.stringify({
+              module: 'document_ocr',
+              preferJson: true,
               messages: [
                 {
                   role: 'system',
@@ -1085,12 +1090,15 @@ export async function parseInterviewUniversalFiles(
       const { mimeType, dataUrl } = await extractDocumentTextUniversal(file);
       let imagePreview: DetectedWorkbookSheetPreview | null = null;
 
-      // 1. Try Cloud / Dev Vision AI OCR (`/api/hr-extract-candidates-vision`)
+      // 1. Try Cloud / Dev Vision AI OCR (`/api/hr-extract-candidates-vision` via Unified AI Gateway)
       if (typeof fetch === 'function') {
         try {
+          const { buildAuthenticatedAiHeaders } = await import('./aiGatewayClientService');
+          const authHeaders = await buildAuthenticatedAiHeaders();
           const visionResp = await fetch('/api/hr-extract-candidates-vision', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            headers: authHeaders,
             body: JSON.stringify({ imageDataUrl: dataUrl, fileName: file.name }),
           });
           if (visionResp.ok) {

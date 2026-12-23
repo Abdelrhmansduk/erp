@@ -79,18 +79,23 @@ const TONE_LABELS: Record<string, string> = {
   trust: 'ضمان مساند والشفافية',
 };
 
+import { buildAuthenticatedAiHeaders } from '../../services/aiGatewayClientService';
+
 async function callEdgeAiChat(systemPrompt: string, userPrompt: string): Promise<string | null> {
   try {
+    const headers = await buildAuthenticatedAiHeaders();
     const resp = await fetch('/api/ai-chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers,
       body: JSON.stringify({
+        module: 'marketing_crm',
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
         ],
       }),
-      signal: AbortSignal.timeout(14000),
+      signal: AbortSignal.timeout(18000),
     });
     if (!resp.ok) return null;
     const json = await resp.json().catch(() => null);

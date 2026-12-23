@@ -258,7 +258,7 @@ export const TendersBOQPage: React.FC = () => {
 
   const initialSeedTenders = useMemo<TenderRecord[]>(() => {
     const novTenders = kasNovemberWorkbooksService.getTenders();
-    return novTenders.length > 0 ? [...novTenders, ...DEFAULT_MOCK_TENDERS] : DEFAULT_MOCK_TENDERS;
+    return novTenders.length > 0 ? novTenders : DEFAULT_MOCK_TENDERS;
   }, []);
 
   const [establishments, setEstablishments] = useState<KasEstablishmentRow[]>(() =>
@@ -566,12 +566,7 @@ export const TendersBOQPage: React.FC = () => {
         ]);
         if (isMounted) {
           if (fullNovData.tenders && fullNovData.tenders.length > 0) {
-            const merged = [...fullNovData.tenders];
-            DEFAULT_MOCK_TENDERS.forEach((mockT) => {
-              if (!merged.some((t) => t.id === mockT.id)) {
-                merged.push(mockT);
-              }
-            });
+            const merged = fullNovData.tenders.filter((t) => t.id !== 'TND-2026-001');
             setTendersList(merged);
             setSelectedTender((prev) => merged.find((t) => t.id === prev.id) || merged[0]);
             setCurrentItems((prev) => {
@@ -598,12 +593,7 @@ export const TendersBOQPage: React.FC = () => {
     const unsubscribe = kasNovemberWorkbooksService.subscribe((payload) => {
       if (!isMounted) return;
       setEstablishments([...payload.establishments]);
-      const merged = [...payload.tenders];
-      DEFAULT_MOCK_TENDERS.forEach((mockT) => {
-        if (!merged.some((t) => t.id === mockT.id)) {
-          merged.push(mockT);
-        }
-      });
+      const merged = payload.tenders.filter((t) => t.id !== 'TND-2026-001');
       setTendersList(merged);
       if (payload.workbooks && payload.workbooks.length > 0) {
         setWorkbooksMeta([...payload.workbooks]);
@@ -846,7 +836,7 @@ export const TendersBOQPage: React.FC = () => {
   const handleResetToDefaults = () => {
     pushUndoSnapshot('استعادة البيانات الأصلية لمصنفات شهر 11');
     const defaults = kasNovemberWorkbooksService.getDefaultSeedSnapshot();
-    const merged = [...defaults.tenders, ...DEFAULT_MOCK_TENDERS];
+    const merged = defaults.tenders.length > 0 ? [...defaults.tenders] : [...DEFAULT_MOCK_TENDERS];
     setEstablishments(defaults.establishments);
     setTendersList(merged);
     setSelectedTender(merged[0]);
@@ -857,7 +847,7 @@ export const TendersBOQPage: React.FC = () => {
     persistWorkbookState(merged, defaults.establishments);
     void kasNovemberWorkbooksService.ensureFullWorkbooksLoaded().then((full) => {
       if (full.tenders.length > 0) {
-        const fullMerged = [...full.tenders, ...DEFAULT_MOCK_TENDERS];
+        const fullMerged = [...full.tenders];
         setTendersList(fullMerged);
         setSelectedTender(fullMerged[0]);
         setCurrentItems(fullMerged[0].items);

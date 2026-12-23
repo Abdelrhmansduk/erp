@@ -16,21 +16,56 @@ import {
 interface ConstantItem {
   id: string;
   title: string;
+  name_ar?: string;
+  name_en?: string;
   code?: string;
+  iata_code?: string;
+  city?: string;
+  country?: string;
+  category?: string;
+  stage_order?: number;
+  sla_days?: number;
   subtext?: string;
   status: 'نشط' | 'معطل';
-  icon?: string;
+}
+
+function normalizeConstantItem(raw: any): ConstantItem {
+  const title = String(
+    raw?.title || raw?.name_ar || raw?.constant_name || raw?.name || raw?.name_en || ''
+  ).trim();
+  const code = String(raw?.code || raw?.iata_code || raw?.constant_code || '').trim();
+  const subParts: string[] = [];
+  if (raw?.name_en && String(raw.name_en).trim() !== title) {
+    subParts.push(String(raw.name_en).trim());
+  }
+  if (raw?.country || raw?.city) {
+    subParts.push([raw.country, raw.city].filter(Boolean).join(' - '));
+  }
+  if (raw?.category) subParts.push(String(raw.category));
+  if (raw?.stage_order) subParts.push(`المرحلة ${raw.stage_order}`);
+  if (raw?.sla_days) subParts.push(`مهلة ${raw.sla_days} يوم`);
+  const subtext = String(raw?.subtext || subParts.join(' • ') || '').trim();
+
+  return {
+    ...raw,
+    id: String(raw?.id || `item-${Math.random()}`),
+    title: title || code || 'بند معتمد',
+    name_ar: raw?.name_ar || title,
+    code: code || undefined,
+    subtext: subtext || undefined,
+    status: raw?.status === 'معطل' ? 'معطل' : 'نشط',
+  };
 }
 
 const INITIAL_NATIONALITIES: ConstantItem[] = [
-  { id: '1', title: 'إثيوبيا', code: 'ETH', subtext: 'متاحة للاستقدام والتأجير', status: 'نشط', icon: '🇪🇹' },
-  { id: '2', title: 'الفلبين', code: 'PHL', subtext: 'متاحة للاستقدام والتأجير', status: 'نشط', icon: '🇵🇭' },
-  { id: '3', title: 'الهند', code: 'IND', subtext: 'متاحة للاستقدام', status: 'نشط', icon: '🇮🇳' },
-  { id: '4', title: 'أوغندا', code: 'UGA', subtext: 'متاحة للاستقدام والتأجير', status: 'نشط', icon: '🇺🇬' },
-  { id: '5', title: 'بنغلاديش', code: 'BGD', subtext: 'متاحة للاستقدام', status: 'نشط', icon: '🇧🇩' },
-  { id: '6', title: 'كينيا', code: 'KEN', subtext: 'متاحة للاستقدام والتأجير', status: 'نشط', icon: '🇰🇪' },
-  { id: '7', title: 'سيريلانكا', code: 'LKA', subtext: 'متاحة للاستقدام', status: 'نشط', icon: '🇱🇰' },
-  { id: '8', title: 'ألبانيا', code: 'ALB', subtext: 'متاحة للاستقدام والتنازل', status: 'نشط', icon: '🇦🇱' },
+  { id: '1', title: 'إثيوبيا', name_ar: 'إثيوبيا', name_en: 'Ethiopia', code: 'ETH', subtext: 'متاحة للاستقدام والتأجير', status: 'نشط' },
+  { id: '2', title: 'الفلبين', name_ar: 'الفلبين', name_en: 'Philippines', code: 'PHL', subtext: 'متاحة للاستقدام والتأجير', status: 'نشط' },
+  { id: '3', title: 'الهند', name_ar: 'الهند', name_en: 'India', code: 'IND', subtext: 'متاحة للاستقدام', status: 'نشط' },
+  { id: '4', title: 'أوغندا', name_ar: 'أوغندا', name_en: 'Uganda', code: 'UGA', subtext: 'متاحة للاستقدام والتأجير', status: 'نشط' },
+  { id: '5', title: 'بنغلاديش', name_ar: 'بنغلاديش', name_en: 'Bangladesh', code: 'BGD', subtext: 'متاحة للاستقدام', status: 'نشط' },
+  { id: '6', title: 'كينيا', name_ar: 'كينيا', name_en: 'Kenya', code: 'KEN', subtext: 'متاحة للاستقدام والتأجير', status: 'نشط' },
+  { id: '7', title: 'سيريلانكا', name_ar: 'سيريلانكا', name_en: 'Sri Lanka', code: 'LKA', subtext: 'متاحة للاستقدام', status: 'نشط' },
+  { id: '8', title: 'ألبانيا', name_ar: 'ألبانيا', name_en: 'Albania', code: 'ALB', subtext: 'متاحة للاستقدام والتنازل', status: 'نشط' },
 ];
 
 const INITIAL_PROFESSIONS: ConstantItem[] = [
@@ -111,13 +146,14 @@ export const MasterConstantsPage: React.FC = () => {
   const [stages, setStages] = useState<ConstantItem[]>(INITIAL_STAGES);
 
   useEffect(() => {
-    realErpDataStore.getRecords<ConstantItem>('constants_nationalities', INITIAL_NATIONALITIES).then(d => setNationalities(d));
-    realErpDataStore.getRecords<ConstantItem>('constants_professions', INITIAL_PROFESSIONS).then(d => setProfessions(d));
-    realErpDataStore.getRecords<ConstantItem>('constants_religions', INITIAL_RELIGIONS).then(d => setReligions(d));
-    realErpDataStore.getRecords<ConstantItem>('constants_skills', INITIAL_SKILLS).then(d => setSkills(d));
-    realErpDataStore.getRecords<ConstantItem>('constants_airports', INITIAL_AIRPORTS).then(d => setAirports(d));
-    realErpDataStore.getRecords<ConstantItem>('constants_social_statuses', INITIAL_SOCIAL_STATUSES).then(d => setSocialStatuses(d));
-    realErpDataStore.getRecords<ConstantItem>('constants_stages', INITIAL_STAGES).then(d => setStages(d));
+    const mapList = (rows: any[]) => (Array.isArray(rows) ? rows.map(normalizeConstantItem) : []);
+    realErpDataStore.getRecords<ConstantItem>('constants_nationalities', INITIAL_NATIONALITIES).then(d => setNationalities(mapList(d)));
+    realErpDataStore.getRecords<ConstantItem>('constants_professions', INITIAL_PROFESSIONS).then(d => setProfessions(mapList(d)));
+    realErpDataStore.getRecords<ConstantItem>('constants_religions', INITIAL_RELIGIONS).then(d => setReligions(mapList(d)));
+    realErpDataStore.getRecords<ConstantItem>('constants_skills', INITIAL_SKILLS).then(d => setSkills(mapList(d)));
+    realErpDataStore.getRecords<ConstantItem>('constants_airports', INITIAL_AIRPORTS).then(d => setAirports(mapList(d)));
+    realErpDataStore.getRecords<ConstantItem>('constants_social_statuses', INITIAL_SOCIAL_STATUSES).then(d => setSocialStatuses(mapList(d)));
+    realErpDataStore.getRecords<ConstantItem>('constants_stages', INITIAL_STAGES).then(d => setStages(mapList(d)));
   }, []);
 
   const handleAddItem = async (e: React.FormEvent) => {
@@ -126,8 +162,10 @@ export const MasterConstantsPage: React.FC = () => {
 
     const newItem: ConstantItem = {
       id: `item-${Date.now()}`,
-      title: newTitle,
-      code: newCode || 'CUSTOM',
+      title: newTitle.trim(),
+      name_ar: newTitle.trim(),
+      name_en: (newCode || newTitle).trim(),
+      code: (newCode || 'CUSTOM').trim().toUpperCase(),
       status: 'نشط',
     };
 
@@ -213,7 +251,13 @@ export const MasterConstantsPage: React.FC = () => {
       case 'stages': list = stages; break;
     }
     if (!searchTerm) return list;
-    return list.filter(i => i.title.toLowerCase().includes(searchTerm.toLowerCase()) || i.code?.toLowerCase().includes(searchTerm.toLowerCase()));
+    const q = searchTerm.toLowerCase();
+    return list.filter(
+      (i) =>
+        (i.title || i.name_ar || '').toLowerCase().includes(q) ||
+        (i.subtext || i.name_en || '').toLowerCase().includes(q) ||
+        (i.code || '').toLowerCase().includes(q)
+    );
   };
 
   const activeList = getActiveList();
@@ -342,15 +386,11 @@ export const MasterConstantsPage: React.FC = () => {
             className={`p-4 bg-white rounded-2xl border border-[#e0e0e0] flex items-center justify-between transition-opacity ${item.status === 'معطل' ? 'opacity-50' : 'opacity-100'}`}
           >
             <div className="flex items-center gap-3">
-              {item.icon ? (
-                <span className="text-2xl">{item.icon}</span>
-              ) : (
-                <div className="w-8 h-8 rounded-full bg-[#141414] text-white flex items-center justify-center text-xs font-bold">
-                  <Check className="w-4 h-4" />
-                </div>
-              )}
+              <div className="w-8 h-8 rounded-full bg-[#141414] text-white flex items-center justify-center text-xs font-bold shrink-0">
+                <Check className="w-4 h-4" />
+              </div>
               <div>
-                <h2 className="text-xs font-bold text-[#141414] m-0">{item.title}</h2>
+                <h2 className="text-xs font-bold text-[#141414] m-0">{item.title || item.name_ar}</h2>
                 {item.subtext && <p className="text-[11px] text-[#707070] m-0 mt-0.5">{item.subtext}</p>}
                 {item.code && (
                   <span className="text-[10px] text-[#707070] font-mono block mt-0.5">

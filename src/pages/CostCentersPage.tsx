@@ -53,7 +53,7 @@ const DEFAULT_MOCK_COST_CENTERS: CostCenterRecord[] = [
     company_id: 'SAF',
     code: 'CC-OPS-01',
     name: 'مركز تكلفة عمليات الاستقدام ومساند',
-    manager_name: 'فهد العتيبي',
+    manager_name: 'إدارة الاستقدام والتشغيل',
     budget: 0,
     actual_spent: 0,
     created_at: new Date().toISOString(),
@@ -63,7 +63,7 @@ const DEFAULT_MOCK_COST_CENTERS: CostCenterRecord[] = [
     company_id: 'SAF',
     code: 'CC-RENT-02',
     name: 'مركز تكلفة عقود التأجير والتشغيل',
-    manager_name: 'محمد مصطفى',
+    manager_name: 'إدارة التأجير والتشغيل المرن',
     budget: 0,
     actual_spent: 0,
     created_at: new Date().toISOString(),
@@ -72,8 +72,8 @@ const DEFAULT_MOCK_COST_CENTERS: CostCenterRecord[] = [
     id: 'cc-3',
     company_id: 'SAF',
     code: 'CC-SHELTER-03',
-    name: 'مركز إيواء وتغذية حي الرمال',
-    manager_name: 'سهام الشاذلي',
+    name: 'مركز إيواء وتغذية الرياض',
+    manager_name: 'إدارة الإيواء والحركة',
     budget: 0,
     actual_spent: 0,
     created_at: new Date().toISOString(),
@@ -121,17 +121,22 @@ export const CostCentersPage: React.FC = () => {
   const { createItem, updateItem, deleteItem } = useTableMutation('cost_centers');
   const { addNotification } = useAppStore();
 
+  const LEGACY_DEMO_CC_MANAGERS = new Set(['فهد العتيبي', 'محمد مصطفى', 'سهام الشاذلي']);
   const costCenters: CostCenterRecord[] = scopeRecordsForCompany(
     rawCostCenters.length > 0 ? rawCostCenters : DEFAULT_MOCK_COST_CENTERS,
     activeCompanyId,
     KAS_DEFAULT_COST_CENTERS
-  ).map((c: any) => ({
-    ...c,
-    code: String(c.code || c.id || 'CC-00'),
-    name: String(c.name || c.name_ar || 'مركز تكلفة'),
-    budget: Number(c.budget ?? c.annual_budget ?? 0),
-    actual_spent: Number(c.actual_spent ?? c.spent ?? 0),
-  }));
+  ).map((c: any) => {
+    const rawMgr = String(c.manager_name || '').trim();
+    return {
+      ...c,
+      code: String(c.code || c.id || 'CC-00'),
+      name: String(c.name || c.name_ar || 'مركز تكلفة'),
+      manager_name: LEGACY_DEMO_CC_MANAGERS.has(rawMgr) ? 'إدارة القسم المختص' : rawMgr || undefined,
+      budget: Number(c.budget ?? c.annual_budget ?? 0),
+      actual_spent: Number(c.actual_spent ?? c.spent ?? 0),
+    };
+  });
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);

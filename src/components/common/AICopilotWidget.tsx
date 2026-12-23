@@ -36,6 +36,12 @@ import { notificationPopupEngine } from '../../services/notificationPopupEngine'
 import { CorporateAvatar } from './CorporateAvatar';
 import { BusinessIllustration } from './BusinessIllustration';
 import type { MultiAgentExecutionTrace } from '../../services/multiAgentOrchestratorService';
+import {
+  fetchAiGatewayPublicConfig,
+  getActiveModelLabelForModule,
+  AI_GATEWAY_UPDATED_EVENT,
+  type AiGatewayPublicConfigResponse,
+} from '../../services/aiGatewayClientService';
 
 interface ChatMessage {
   id: string;
@@ -303,6 +309,24 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
   }, []);
 
   // Monitor local AI daemon availability (only in local dev to save battery & network)
+  const [aiGatewayConfig, setAiGatewayConfig] = useState<AiGatewayPublicConfigResponse | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    fetchAiGatewayPublicConfig().then((cfg) => {
+      if (mounted && cfg) setAiGatewayConfig(cfg);
+    });
+    const onGatewayUpdated = () => {
+      fetchAiGatewayPublicConfig(true).then((cfg) => {
+        if (mounted && cfg) setAiGatewayConfig(cfg);
+      });
+    };
+    window.addEventListener(AI_GATEWAY_UPDATED_EVENT, onGatewayUpdated);
+    return () => {
+      mounted = false;
+      window.removeEventListener(AI_GATEWAY_UPDATED_EVENT, onGatewayUpdated);
+    };
+  }, []);
+
   useEffect(() => {
     const isLocal = typeof window !== 'undefined' && (
       window.location.hostname === 'localhost' || 
@@ -1644,6 +1668,28 @@ export const AICopilotWidget: React.FC<AICopilotWidgetProps> = ({ onNavigate }) 
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+          </div>
+
+          {/* Active Connected AI Model / External Agent Strip */}
+          <div className="px-3.5 py-1.5 bg-[#f3f3f3] border-b border-[#e0e0e0] flex items-center justify-between gap-2 text-[10.5px] shrink-0">
+            <div className="flex items-center gap-1.5 text-[#141414] font-semibold truncate">
+              <Sparkles className="w-3 h-3 text-[#141414] shrink-0" />
+              <span className="truncate">
+                النموذج النشط: {getActiveModelLabelForModule(aiGatewayConfig, 'copilot')}
+              </span>
+            </div>
+            {authService.isAdmin(authService.getCurrentUser()) && (
+              <button
+                type="button"
+                onClick={() => {
+                  useAppStore.getState().setActiveTab('ai-gateway', 'بوابة الذكاء الاصطناعي والوكلاء');
+                  setIsOpen(false);
+                }}
+                className="px-2.5 py-0.5 rounded-full bg-[#ffffff] hover:bg-[#141414] text-[#141414] hover:text-[#ffffff] border border-[#e0e0e0] font-bold transition-colors shrink-0 cursor-pointer"
+              >
+                ربط ChatGPT / API
+              </button>
+            )}
           </div>
 
           {/* Saudi Neural TTS & VoiceStudio Generator Panel */}

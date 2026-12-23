@@ -5,7 +5,11 @@ import {
   isDemoOrSimulatedEmployeeRecord,
   sanitizeHrDemoDataPreservingUserAdditions,
 } from '../hrUserAddedDataSanitizer';
-import { realErpDataStore, isBannedLegacyDemoRecord } from '../realErpDataStore';
+import {
+  realErpDataStore,
+  isBannedLegacyDemoRecord,
+  normalizeTableRecordFields,
+} from '../realErpDataStore';
 
 describe('HR Demo Sanitizer & User-Added Data Inspector', () => {
   beforeEach(() => {
@@ -140,5 +144,66 @@ describe('HR Demo Sanitizer & User-Added Data Inspector', () => {
         compliance_hash: 'A8F991C2B01E4432FF1098CC',
       })
     ).toBe(false);
+  });
+
+  it('normalizes cloud PostgreSQL column names to React UI properties across 22+ entity tables', () => {
+    const nat = normalizeTableRecordFields('constants_nationalities', {
+      id: 'NAT-PH',
+      name_ar: 'الفلبين',
+      name_en: 'Philippines',
+      code: 'PH',
+      status: 'نشط',
+    });
+    expect(nat.title).toBe('الفلبين');
+    expect(nat.code).toBe('PH');
+    expect(nat.subtext).toContain('Philippines');
+
+    const pkg = normalizeTableRecordFields('rent_packages', {
+      id: 'PKG-REAL-01',
+      package_name: 'باقة شهرية - إقامة كاملة',
+      duration_months: 3,
+      price: 2400,
+      status: 'نشط',
+    });
+    expect(pkg.title).toBe('باقة شهرية - إقامة كاملة');
+    expect(pkg.name).toBe('باقة شهرية - إقامة كاملة');
+    expect(pkg.price_before_tax).toBe(2400);
+    expect(pkg.tax).toBe(360);
+    expect(pkg.total_price).toBe(2760);
+    expect(pkg.is_visible).toBe(true);
+
+    const off = normalizeTableRecordFields('offices', {
+      id: 'OFF-REAL-1',
+      office_name: 'مكتب مانيلا الدولي',
+      country: 'الفلبين',
+      contact_person: 'Ricardo Santos',
+      license_number: 'LIC-9910',
+      commission_usd: 1150,
+    });
+    expect(off.name).toBe('مكتب مانيلا الدولي');
+    expect(off.nationality).toBe('الفلبين');
+    expect(off.manager).toBe('Ricardo Santos');
+    expect(off.license_no).toBe('LIC-9910');
+    expect(off.cost_usd).toBe(1150);
+
+    const cust = normalizeTableRecordFields('custodies', {
+      id: 'CUST-REAL-9',
+      emp_name: 'سلطان الحربي',
+      serial_no: 'SN-88210',
+      handover_date: '2026-12-20',
+    });
+    expect(cust.employee_name).toBe('سلطان الحربي');
+    expect(cust.serial_number).toBe('SN-88210');
+    expect(cust.received_date).toBe('2026-12-20');
+
+    const cc = normalizeTableRecordFields('cost_centers', {
+      id: 'CC-SAF-01',
+      manager_name: 'فهد العتيبي',
+      budget_limit: 500000,
+      spent: 120000,
+    });
+    expect(cc.manager_name).toBe('إدارة القسم المختص');
+    expect(cc.budget).toBe(500000);
+    expect(cc.actual_spent).toBe(120000);
   });
 });

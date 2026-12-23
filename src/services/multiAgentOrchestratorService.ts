@@ -32,6 +32,7 @@ import {
   type CompanyScopeContext,
 } from './localAiService';
 import { inferToolCallFromArabicPrompt, type ToolCallParsed } from './aiToolExecutor';
+import { callUnifiedAiChat } from './aiGatewayClientService';
 
 export type MultiAgentId =
   | 'supervisor-orchestrator'
@@ -134,6 +135,8 @@ export interface MultiAgentExecutionTrace {
   ttlTimeoutMs: number;
   suggestedActionButton?: { label: string; actionKey: string };
   toolCall?: ToolCallParsed | null;
+  aiExecutiveSynthesisAr?: string;
+  aiModelUsed?: string;
   createdAt: string;
 }
 
@@ -1642,6 +1645,32 @@ export const multiAgentOrchestratorService = {
 
     const inferredTool = inferToolCallFromArabicPrompt(options.prompt, normCompany);
 
+    let aiExecutiveSynthesisAr: string | undefined;
+    let aiModelUsed: string | undefined;
+    if (criticReport.verdict !== 'BLOCKED_COMPLIANCE' && specialistOutputs.length > 0) {
+      const aiOut = await callUnifiedAiChat({
+        module: 'multi_agent',
+        companyId: normCompany,
+        persona,
+        timeoutMs: 12000,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'أنت المنسق الاستراتيجي التنفيذي لمجموعة خالد السليم القابضة. بناءً على الأرقام المحاسبية والتشغيلية الموثقة أدناه، قدم 3 توصيات تنفيذية مركزة ومختصرة باللغة العربية دون تغيير أي رقم، وباستخدام رمز الريال ⃁ فقط.',
+          },
+          {
+            role: 'user',
+            content: `سؤال المستخدم: ${options.prompt}\nالشركة: ${options.company.name} (${normCompany})\nمخرجات الوكلاء:\n${finalResponseAr.slice(0, 3800)}`,
+          },
+        ],
+      });
+      if (aiOut?.content) {
+        aiExecutiveSynthesisAr = aiOut.content;
+        aiModelUsed = aiOut.model;
+      }
+    }
+
     const primarySuggestedTab = specialistOutputs[0]?.suggestedActionTab;
     const spokenSummaryAr =
       criticReport.verdict === 'BLOCKED_COMPLIANCE'
@@ -1670,6 +1699,8 @@ export const multiAgentOrchestratorService = {
         ? { label: primarySuggestedTab.label, actionKey: primarySuggestedTab.tab }
         : { label: 'فتح مركز تنسيق الوكلاء المتعددين', actionKey: 'multi-agent-orchestrator' },
       toolCall: inferredTool,
+      aiExecutiveSynthesisAr,
+      aiModelUsed,
       createdAt: new Date().toISOString(),
     };
 

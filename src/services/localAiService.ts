@@ -16,6 +16,7 @@ import {
 import { authService, CORPORATE_DEPARTMENTS, type DepartmentId } from './authService';
 import { startGenAiSpan } from './appInsightsService';
 import { decryptStoragePayload } from '../utils/securitySanitizers';
+import { buildAuthenticatedAiHeaders } from './aiGatewayClientService';
 
 import type { AssistantPersona } from '../types';
 import type { MultiAgentExecutionTrace } from './multiAgentOrchestratorService';
@@ -1247,10 +1248,18 @@ ${privacyRulePrompt}
         fallbackTimeoutId = window.setTimeout(() => ac.abort(), 12000);
         requestSignal = ac.signal;
       }
+      const authHeaders = await buildAuthenticatedAiHeaders();
       const gwRes = await fetch('/api/ai-chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: targetModel, messages, persona }),
+        credentials: 'same-origin',
+        headers: authHeaders,
+        body: JSON.stringify({
+          model: targetModel,
+          messages,
+          persona,
+          module: 'copilot',
+          companyId: company.id,
+        }),
         signal: requestSignal,
       });
       if (fallbackTimeoutId) window.clearTimeout(fallbackTimeoutId);

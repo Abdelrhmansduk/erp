@@ -16,6 +16,7 @@
 /*__KAS_WEBRTC_SOFTPHONE_GATEWAY__*/
 /*__KAS_GSM_ANDROID_GATEWAY__*/
 /*__KAS_SAUDI_NEURAL_TTS_ENGINE__*/
+/*__KAS_UNIFIED_AI_GATEWAY__*/
 
 const SECURITY_HEADERS = {
   'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload',
@@ -1274,7 +1275,22 @@ async function handleAiChat(request, env, ctx) {
     return jsonResponse({ ok: false, error: 'invalid_messages' }, 400, cors);
   }
 
-  if (!env.AI || typeof env.AI.run !== 'function') {
+  const hasUnifiedGateway = typeof executeUnifiedAiChat === 'function';
+  let unifiedState = null;
+  if (hasUnifiedGateway) {
+    // eslint-disable-next-line no-undef
+    unifiedState = await loadUnifiedAiRuntimeState(env);
+  }
+
+  const requestedModule = typeof body?.module === 'string' ? body.module.trim() : 'copilot';
+  const activeProv = unifiedState?.config?.activeProvider || 'cloudflare_ai';
+  const boundProv =
+    unifiedState?.config?.moduleBindings?.[requestedModule] &&
+    unifiedState.config.moduleBindings[requestedModule] !== 'inherit'
+      ? unifiedState.config.moduleBindings[requestedModule]
+      : activeProv;
+
+  if (boundProv === 'cloudflare_ai' && (!env.AI || typeof env.AI.run !== 'function')) {
     return jsonResponse({ ok: false, error: 'ai_not_configured' }, 503, cors);
   }
 
@@ -1282,6 +1298,40 @@ async function handleAiChat(request, env, ctx) {
   const dailyCap = Number(env.AI_CHAT_DAILY_REQUEST_CAP || AI_LIMITS.defaultDailyChatRequests);
   if (!(await bumpCounter(env, `budget:chat:${day}`, 1, dailyCap, 172800))) {
     return jsonResponse({ ok: false, error: 'daily_budget_exceeded' }, 429, cors);
+  }
+
+  if (hasUnifiedGateway) {
+    try {
+      // eslint-disable-next-line no-undef
+      const out = await executeUnifiedAiChat({
+        messages,
+        moduleId: requestedModule,
+        companyId: typeof body?.companyId === 'string' ? body.companyId : 'SAF',
+        persona: body?.persona === 'faris' ? 'faris' : 'noura',
+        preferJson: Boolean(body?.preferJson),
+        overrideProvider: typeof body?.provider === 'string' ? body.provider : undefined,
+        overrideModel: typeof body?.overrideModel === 'string' ? body.overrideModel : undefined,
+        env,
+      });
+      if (out?.content) {
+        return jsonResponse(
+          {
+            content: out.content,
+            model: out.model,
+            provider: out.provider,
+            fallbackUsed: Boolean(out.fallbackUsed),
+          },
+          200,
+          cors
+        );
+      }
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (msg.includes('Cloudflare AI not configured')) {
+        return jsonResponse({ ok: false, error: 'ai_not_configured' }, 503, cors);
+      }
+      return jsonResponse({ ok: false, error: 'ai_upstream_error', detail: msg.slice(0, 160) }, 502, cors);
+    }
   }
 
   for (const model of CF_AI_MODELS) {
@@ -2694,9 +2744,138 @@ export default {
       return handleVoiceTts(request, env, ctx, url);
     }
 
-    // 7f. Faris & Noura Secure Cloud Brain (/api/ai-chat) — Azure OpenAI (key never leaves the edge)
+    // 7f. Faris & Noura & System-Wide Unified AI Brain (/api/ai-chat)
     if (path === '/api/ai-chat') {
       return handleAiChat(request, env, ctx);
+    }
+
+    // 7f-providers. Unified External AI Models & Agents Control Plane (/api/ai-providers/*)
+    if (path.startsWith('/api/ai-providers/')) {
+      const reqOrigin = String(request.headers.get('Origin') || '').trim();
+      if (reqOrigin && !isAllowedAiOrigin(reqOrigin)) {
+        return jsonResponse({ ok: false, error: 'forbidden_origin' }, 403);
+      }
+      const cors = reqOrigin ? aiCorsHeaders(reqOrigin) : {};
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: { ...SECURITY_HEADERS, ...cors } });
+      }
+      // eslint-disable-next-line no-undef
+      if (typeof loadUnifiedAiRuntimeState !== 'function') {
+        return jsonResponse({ ok: false, error: 'gateway_not_inlined' }, 503, cors);
+      }
+
+      if (path === '/api/ai-providers/config' && request.method === 'GET') {
+        // eslint-disable-next-line no-undef
+        const { config, secrets } = await loadUnifiedAiRuntimeState(env);
+        // eslint-disable-next-line no-undef
+        return jsonResponse(buildPublicAiConfigResponse(config, secrets, env), 200, cors);
+      }
+
+      if (
+        (path === '/api/ai-providers/config' || path === '/api/ai-providers/test') &&
+        request.method === 'POST'
+      ) {
+        const session = await requireAuthorizedKasSession(request, env);
+        if (!session.authorized) {
+          return jsonResponse({ ok: false, error: session.error || 'unauthorized' }, session.status || 401, cors);
+        }
+        const emailLower = String(session.email || '').trim().toLowerCase();
+        // eslint-disable-next-line no-undef
+        const empDept = typeof KAS_EMPLOYEE_METADATA !== 'undefined' ? KAS_EMPLOYEE_METADATA?.[emailLower]?.department_id : '';
+        const isEdgeAdmin =
+          EDGE_ADMIN_EMAILS.has(emailLower) ||
+          emailLower === 'n.alshetwi@kas.sa' ||
+          emailLower === 'chairman@alsulaim.sa' ||
+          empDept === 'executive';
+        if (!isEdgeAdmin) {
+          return jsonResponse({ ok: false, error: 'forbidden_admin_only' }, 403, cors);
+        }
+
+        const body = await request.json().catch(() => ({}));
+        if (path === '/api/ai-providers/config') {
+          try {
+            // eslint-disable-next-line no-undef
+            const updated = await saveUnifiedAiRuntimeState({
+              incomingConfig: body?.config,
+              incomingSecrets: body?.secrets,
+              actorEmail: emailLower,
+              env,
+            });
+            return jsonResponse(updated, 200, cors);
+          } catch (err) {
+            return jsonResponse({ ok: false, error: String(err?.message || err).slice(0, 180) }, 500, cors);
+          }
+        }
+
+        try {
+          // eslint-disable-next-line no-undef
+          const pingRes = await testUnifiedAiProviderConnection({
+            providerId: body?.providerId,
+            draftConfig: body?.config,
+            draftApiKey: body?.apiKey,
+            testPrompt: body?.testPrompt,
+            env,
+          });
+          return jsonResponse(pingRes, 200, cors);
+        } catch (err) {
+          return jsonResponse(
+            { ok: false, error: String(err?.message || err).slice(0, 220) },
+            502,
+            cors
+          );
+        }
+      }
+
+      return jsonResponse({ ok: false, error: 'not_found' }, 404, cors);
+    }
+
+    // 7f-universal-vision. Universal Multimodal Vision & Document OCR (/api/ai-vision)
+    if (path === '/api/ai-vision' && (request.method === 'POST' || request.method === 'OPTIONS')) {
+      const reqOrigin = String(request.headers.get('Origin') || '').trim();
+      if (reqOrigin && !isAllowedAiOrigin(reqOrigin)) {
+        return jsonResponse({ ok: false, error: 'forbidden_origin' }, 403);
+      }
+      const cors = reqOrigin ? aiCorsHeaders(reqOrigin) : {};
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: { ...SECURITY_HEADERS, ...cors } });
+      }
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error || 'unauthorized' }, session.status || 401, cors);
+      }
+      try {
+        const body = await request.json().catch(() => ({}));
+        const imageDataUrl = typeof body?.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+        if (!imageDataUrl.startsWith('data:image/') || imageDataUrl.length > 7 * 1024 * 1024) {
+          return jsonResponse({ ok: false, error: 'invalid_image' }, 400, cors);
+        }
+        // eslint-disable-next-line no-undef
+        if (typeof executeUnifiedAiVision !== 'function') {
+          return jsonResponse({ ok: false, error: 'vision_gateway_not_inlined' }, 503, cors);
+        }
+        // eslint-disable-next-line no-undef
+        const out = await executeUnifiedAiVision({
+          imageDataUrl,
+          visionPrompt: typeof body?.prompt === 'string' ? body.prompt.slice(0, 4000) : undefined,
+          documentType: typeof body?.documentType === 'string' ? body.documentType : 'auto',
+          moduleId: typeof body?.module === 'string' ? body.module : 'document_ocr',
+          companyId: typeof body?.companyId === 'string' ? body.companyId : session.companyId || 'SAF',
+          env,
+        });
+        return jsonResponse(
+          {
+            ok: true,
+            content: out.content,
+            model: out.model,
+            provider: out.provider,
+            fallbackUsed: Boolean(out.fallbackUsed),
+          },
+          200,
+          cors
+        );
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err?.message || err).slice(0, 200) }, 502, cors);
+      }
     }
 
     // 7f-office-scene. Wide-Angle Office Environment & Monitor Scene AI Verifier (/api/hr-verify-office-scene)
@@ -2748,8 +2927,25 @@ export default {
               ].join('\n');
 
         let rawContent = '';
-        try {
-          const scoutRes = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
+        // eslint-disable-next-line no-undef
+        if (typeof executeUnifiedAiVision === 'function') {
+          try {
+            // eslint-disable-next-line no-undef
+            const uVis = await executeUnifiedAiVision({
+              imageDataUrl,
+              visionPrompt: scenePrompt,
+              moduleId: 'office_vision',
+              companyId: session.companyId || 'SAF',
+              env,
+            });
+            rawContent = uVis?.content || '';
+          } catch {
+            rawContent = '';
+          }
+        }
+        if (!rawContent) {
+          try {
+            const scoutRes = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
             messages: [
               {
                 role: 'user',
@@ -2760,25 +2956,26 @@ export default {
               },
             ],
             temperature: 0.1,
-            max_tokens: 350,
-          });
-          rawContent =
-            scoutRes?.response ||
-            scoutRes?.choices?.[0]?.message?.content ||
-            '';
-        } catch {
-          // fallback to llama-3.2-11b-vision-instruct
-          const commaIdx = imageDataUrl.indexOf(',');
-          if (commaIdx > 0) {
-            const binary = atob(imageDataUrl.slice(commaIdx + 1));
-            const bytes = new Array(binary.length);
-            for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-            const vRes = await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', {
-              prompt: scenePrompt,
-              image: bytes,
               max_tokens: 350,
             });
-            rawContent = vRes?.response || vRes?.description || '';
+            rawContent =
+              scoutRes?.response ||
+              scoutRes?.choices?.[0]?.message?.content ||
+              '';
+          } catch {
+            // fallback to llama-3.2-11b-vision-instruct
+            const commaIdx = imageDataUrl.indexOf(',');
+            if (commaIdx > 0) {
+              const binary = atob(imageDataUrl.slice(commaIdx + 1));
+              const bytes = new Array(binary.length);
+              for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+              const vRes = await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', {
+                prompt: scenePrompt,
+                image: bytes,
+                max_tokens: 350,
+              });
+              rawContent = vRes?.response || vRes?.description || '';
+            }
           }
         }
 
@@ -2843,14 +3040,40 @@ export default {
         if (!imageDataUrl.startsWith('data:image/') || imageDataUrl.length > 7 * 1024 * 1024) {
           return jsonResponse({ ok: false, error: 'invalid_image' }, 400);
         }
-        if (!env.AI || typeof env.AI.run !== 'function') {
-          return jsonResponse({ ok: false, error: 'ai_not_configured' }, 503);
-        }
         const visionPrompt = [
           'استخرج جميع بيانات المرشحين أو المتقدمين أو الأسماء الموجودة في هذه الصورة بدقة كاملة (سواء كانت جدول أسماء، لقطة شاشة، أو سيرة ذاتية فردية).',
           'أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي على الشكل التالي:',
           '{"candidates":[{"candidateName":"","phone":"","email":"","jobTitle":"","department":"","nationality":"","nationalId":"","notes":""}]}',
         ].join('\n');
+
+        // eslint-disable-next-line no-undef
+        if (typeof executeUnifiedAiVision === 'function') {
+          try {
+            // eslint-disable-next-line no-undef
+            const uVis = await executeUnifiedAiVision({
+              imageDataUrl,
+              visionPrompt,
+              documentType: 'candidates_sheet',
+              moduleId: 'document_ocr',
+              companyId: session.companyId || 'SAF',
+              env,
+            });
+            if (uVis?.content) {
+              return jsonResponse({
+                ok: true,
+                content: uVis.content,
+                model: uVis.model,
+                provider: uVis.provider,
+              });
+            }
+          } catch {
+            // fallback to native Cloudflare AI below if available
+          }
+        }
+
+        if (!env.AI || typeof env.AI.run !== 'function') {
+          return jsonResponse({ ok: false, error: 'ai_not_configured' }, 503);
+        }
 
         try {
           const scoutRes = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {

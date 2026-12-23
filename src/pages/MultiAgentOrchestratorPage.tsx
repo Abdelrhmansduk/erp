@@ -15,10 +15,18 @@ import {
   Lock,
   Scale,
   Activity,
+  Sparkles,
 } from 'lucide-react';
 import { useCompany } from '../contexts/CompanyContext';
 import { useAppStore } from '../stores/appStore';
 import { ExportDropdown } from '../components/common/ExportDropdown';
+import { authService } from '../services/authService';
+import {
+  fetchAiGatewayPublicConfig,
+  getActiveModelLabelForModule,
+  AI_GATEWAY_UPDATED_EVENT,
+  type AiGatewayPublicConfigResponse,
+} from '../services/aiGatewayClientService';
 import {
   multiAgentOrchestratorService,
   PATTERN_LABELS_AR,
@@ -43,6 +51,24 @@ export const MultiAgentOrchestratorPage: React.FC = () => {
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const [latestTrace, setLatestTrace] = useState<MultiAgentExecutionTrace | null>(null);
   const [checkpoints, setCheckpoints] = useState<MultiAgentCheckpointSummary[]>([]);
+  const [aiGatewayConfig, setAiGatewayConfig] = useState<AiGatewayPublicConfigResponse | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    fetchAiGatewayPublicConfig().then((cfg) => {
+      if (mounted && cfg) setAiGatewayConfig(cfg);
+    });
+    const onUpdated = () => {
+      fetchAiGatewayPublicConfig(true).then((cfg) => {
+        if (mounted && cfg) setAiGatewayConfig(cfg);
+      });
+    };
+    window.addEventListener(AI_GATEWAY_UPDATED_EVENT, onUpdated);
+    return () => {
+      mounted = false;
+      window.removeEventListener(AI_GATEWAY_UPDATED_EVENT, onUpdated);
+    };
+  }, []);
 
   const allRegistry = useMemo(() => multiAgentOrchestratorService.getRegistry(), []);
   const isKasScope = String(activeCompanyId || '').toUpperCase() === 'KAS';
@@ -259,6 +285,21 @@ export const MultiAgentOrchestratorPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-xs font-semibold text-[#141414]">
+              <Sparkles className="w-3.5 h-3.5 text-[#141414]" />
+              <span>{getActiveModelLabelForModule(aiGatewayConfig, 'multi_agent')}</span>
+            </div>
+
+            {authService.isAdmin(authService.getCurrentUser()) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('ai-gateway', 'بوابة الذكاء الاصطناعي والوكلاء')}
+                className="px-3.5 py-1.5 rounded-full bg-[#141414] hover:bg-[#262626] text-[#ffffff] text-xs font-bold transition-colors cursor-pointer"
+              >
+                ربط النماذج والوكلاء (ChatGPT / API)
+              </button>
+            )}
+
             {/* Persona Toggle */}
             <div className="inline-flex items-center bg-[#f3f3f3] p-1 rounded-full border border-[#e0e0e0]">
               <button
@@ -486,6 +527,25 @@ export const MultiAgentOrchestratorPage: React.FC = () => {
                   <div className="p-4 rounded-[18px] bg-[#f3f3f3] border border-[#e0e0e0] text-xs sm:text-sm text-[#141414] whitespace-pre-wrap leading-relaxed">
                     {latestTrace.finalResponseAr}
                   </div>
+
+                  {latestTrace.aiExecutiveSynthesisAr && (
+                    <div className="p-4 rounded-[18px] bg-[#ffffff] border border-[#141414] space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#141414]">
+                        <span className="flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-[#141414]" />
+                          <span>التوصية الاستراتيجية من النموذج/الوكيل المرتبط عبر API</span>
+                        </span>
+                        {latestTrace.aiModelUsed && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] font-mono text-[10.5px]">
+                            {latestTrace.aiModelUsed}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs sm:text-sm text-[#141414] whitespace-pre-wrap leading-relaxed">
+                        {latestTrace.aiExecutiveSynthesisAr}
+                      </div>
+                    </div>
+                  )}
 
                   {latestTrace.suggestedActionButton && (
                     <div className="flex items-center justify-end">

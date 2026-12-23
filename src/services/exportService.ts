@@ -2795,6 +2795,8 @@ defineSection(
     'master_constants_religions',
     'master_constants_skills',
     'master_constants_airports',
+    'master_constants_social_statuses',
+    'master_constants_stages',
     'master_constants_branches',
     'master_constants_countries',
   ]

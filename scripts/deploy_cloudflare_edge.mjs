@@ -326,6 +326,14 @@ async function deployMainEdgeWorker(assetsJwt) {
     workerSource = workerSource.replace('/*__KAS_SAUDI_NEURAL_TTS_ENGINE__*/', `${saudiTtsSrc}\n`);
     console.log('  [OK] Saudi Neural Edge TTS Engine inlined (/api/tts)');
   }
+
+  // Inline the Unified External AI Models & Agents API Gateway (OpenAI ChatGPT, Assistants, Claude, Gemini, Azure, Custom Agent)
+  const unifiedAiPath = path.join(ROOT, 'scripts', 'lib', 'unifiedAiGateway.mjs');
+  if (workerSource.includes('/*__KAS_UNIFIED_AI_GATEWAY__*/') && fs.existsSync(unifiedAiPath)) {
+    const unifiedAiSrc = fs.readFileSync(unifiedAiPath, 'utf8').replace(/^export\s+/gm, '');
+    workerSource = workerSource.replace('/*__KAS_UNIFIED_AI_GATEWAY__*/', `${unifiedAiSrc}\n`);
+    console.log('  [OK] Unified External AI Models & Agents Gateway inlined (/api/ai-chat, /api/ai-vision, /api/ai-providers/*)');
+  }
   const metadata = {
     main_module: 'edge-worker.mjs',
     compatibility_date: '2026-11-01',
@@ -413,6 +421,17 @@ async function syncEncryptedSecrets() {
     ELEVENLABS_VOICE_NOURA: pick('ELEVENLABS_VOICE_NOURA'),
     TTS_DAILY_CHAR_CAP: pick('TTS_DAILY_CHAR_CAP'),
     AI_CHAT_DAILY_REQUEST_CAP: pick('AI_CHAT_DAILY_REQUEST_CAP'),
+    // Optional External AI Models & Agents Secrets (can also be configured live via encrypted Edge KV vault)
+    OPENAI_API_KEY: pick('OPENAI_API_KEY'),
+    ANTHROPIC_API_KEY: pick('ANTHROPIC_API_KEY'),
+    GEMINI_API_KEY: pick('GEMINI_API_KEY'),
+    AZURE_OPENAI_API_KEY: pick('AZURE_OPENAI_API_KEY'),
+    AZURE_OPENAI_ENDPOINT: pick('AZURE_OPENAI_ENDPOINT'),
+    DEEPSEEK_API_KEY: pick('DEEPSEEK_API_KEY'),
+    OPENROUTER_API_KEY: pick('OPENROUTER_API_KEY'),
+    CUSTOM_AGENT_API_KEY: pick('CUSTOM_AGENT_API_KEY'),
+    CUSTOM_AGENT_URL: pick('CUSTOM_AGENT_URL'),
+    AI_DEFAULT_PROVIDER: pick('AI_DEFAULT_PROVIDER'),
     // Phase 2 Recruitment AI Voice (Unifonic Saudi SIP/Voice) & Meta WhatsApp Cloud API
     UNIFONIC_APP_SID: pick('UNIFONIC_APP_SID'),
     UNIFONIC_VOICE_SECRET: pick('UNIFONIC_VOICE_SECRET'),

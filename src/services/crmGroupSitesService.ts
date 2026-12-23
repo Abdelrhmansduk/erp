@@ -1,4 +1,5 @@
 import { realErpDataStore } from './realErpDataStore';
+import { buildAuthenticatedAiHeaders } from './aiGatewayClientService';
 
 export interface GroupWebsiteModules {
   analytics: boolean;
@@ -261,10 +262,14 @@ export async function generateAiSiteGrowthPlan(params: {
 
   let planText = '';
   try {
+    const authHeaders = await buildAuthenticatedAiHeaders();
     const resp = await fetch('/api/ai-chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: authHeaders,
       body: JSON.stringify({
+        module: 'marketing_crm',
+        companyId: site.company_id,
         messages: [
           {
             role: 'system',

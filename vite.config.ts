@@ -304,6 +304,150 @@ const ttsPlugin = () => ({
         return;
       }
 
+      // Unified External AI Models & Agents Control Plane (dev parity with /api/ai-providers/* and /api/ai-vision)
+      if (req.url && req.url.startsWith('/api/ai-providers/')) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+          const fsMod = await import('node:fs');
+          const vaultFile = './.ai-gateway-vault.local';
+          const customKvRead = async () => {
+            if (!fsMod.existsSync(vaultFile)) return null;
+            try {
+              return JSON.parse(fsMod.readFileSync(vaultFile, 'utf8'));
+            } catch {
+              return null;
+            }
+          };
+          const customKvWrite = async (_k: string, val: unknown) => {
+            fsMod.writeFileSync(vaultFile, JSON.stringify(val, null, 2), { mode: 0o600 });
+          };
+          // @ts-ignore - pure ESM Node/Edge helper
+          const uag = await import('./scripts/lib/unifiedAiGateway.mjs');
+          const cleanPath = req.url.split('?')[0];
+
+          if (cleanPath === '/api/ai-providers/config' && req.method === 'GET') {
+            const { config, secrets } = await uag.loadUnifiedAiRuntimeState(process.env, customKvRead);
+            res.statusCode = 200;
+            res.end(JSON.stringify(uag.buildPublicAiConfigResponse(config, secrets, process.env)));
+            return;
+          }
+
+          if (
+            (cleanPath === '/api/ai-providers/config' || cleanPath === '/api/ai-providers/test') &&
+            req.method === 'POST'
+          ) {
+            const rawBody = await new Promise<string>((resolve, reject) => {
+              let data = '';
+              req.on('data', (chunk: any) => {
+                data += chunk;
+                if (data.length > 256 * 1024) {
+                  reject(new Error('Payload too large'));
+                  req.destroy();
+                }
+              });
+              req.on('end', () => resolve(data));
+            });
+            const body = JSON.parse(rawBody || '{}');
+
+            if (cleanPath === '/api/ai-providers/config') {
+              const updated = await uag.saveUnifiedAiRuntimeState({
+                incomingConfig: body?.config,
+                incomingSecrets: body?.secrets,
+                actorEmail: 'local-admin@kas.sa',
+                env: process.env,
+                customKvRead,
+                customKvWrite,
+              });
+              res.statusCode = 200;
+              res.end(JSON.stringify(updated));
+              return;
+            }
+
+            const pingRes = await uag.testUnifiedAiProviderConnection({
+              providerId: body?.providerId,
+              draftConfig: body?.config,
+              draftApiKey: body?.apiKey,
+              testPrompt: body?.testPrompt,
+              env: process.env,
+              customKvRead,
+            });
+            res.statusCode = 200;
+            res.end(JSON.stringify(pingRes));
+            return;
+          }
+
+          res.statusCode = 404;
+          res.end(JSON.stringify({ ok: false, error: 'not_found' }));
+          return;
+        } catch (err: any) {
+          res.statusCode = 502;
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'AI providers gateway error' }));
+          return;
+        }
+      }
+
+      if (req.url && req.url.startsWith('/api/ai-vision') && req.method === 'POST') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+          const rawBody = await new Promise<string>((resolve, reject) => {
+            let data = '';
+            req.on('data', (chunk: any) => {
+              data += chunk;
+              if (data.length > 7 * 1024 * 1024) {
+                reject(new Error('Image payload too large'));
+                req.destroy();
+              }
+            });
+            req.on('end', () => resolve(data));
+          });
+          const body = JSON.parse(rawBody || '{}');
+          const imageDataUrl = String(body?.imageDataUrl || '').trim();
+          if (!imageDataUrl.startsWith('data:image/')) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, error: 'invalid_image' }));
+            return;
+          }
+          const fsMod = await import('node:fs');
+          const vaultFile = './.ai-gateway-vault.local';
+          const customKvRead = async () => {
+            if (!fsMod.existsSync(vaultFile)) return null;
+            try {
+              return JSON.parse(fsMod.readFileSync(vaultFile, 'utf8'));
+            } catch {
+              return null;
+            }
+          };
+          // @ts-ignore - pure ESM Node/Edge helper
+          const uag = await import('./scripts/lib/unifiedAiGateway.mjs');
+          const out = await uag.executeUnifiedAiVision({
+            imageDataUrl,
+            visionPrompt: typeof body?.prompt === 'string' ? body.prompt : undefined,
+            documentType: typeof body?.documentType === 'string' ? body.documentType : 'auto',
+            moduleId: typeof body?.module === 'string' ? body.module : 'document_ocr',
+            companyId: typeof body?.companyId === 'string' ? body.companyId : 'SAF',
+            env: process.env,
+            customKvRead,
+          });
+          res.statusCode = 200;
+          res.end(
+            JSON.stringify({
+              ok: true,
+              content: out.content,
+              model: out.model,
+              provider: out.provider,
+              fallbackUsed: Boolean(out.fallbackUsed),
+            })
+          );
+          return;
+        } catch (err: any) {
+          res.statusCode = 502;
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'vision_gateway_error' }));
+          return;
+        }
+      }
+
       if (req.url && req.url.startsWith('/api/ai-chat') && req.method === 'POST') {
         try {
           const body = await new Promise<string>((resolve, reject) => {
@@ -328,7 +472,51 @@ const ttsPlugin = () => ({
             return;
           }
 
-          // 1. Try local Ollama first if running
+          const fsMod = await import('node:fs');
+          const vaultFile = './.ai-gateway-vault.local';
+          const customKvRead = async () => {
+            if (!fsMod.existsSync(vaultFile)) return null;
+            try {
+              return JSON.parse(fsMod.readFileSync(vaultFile, 'utf8'));
+            } catch {
+              return null;
+            }
+          };
+
+          // 1. Unified External AI Models & Agents Router (OpenAI ChatGPT, Assistants, Claude, Gemini, Azure, Custom Agent, Cloudflare AI)
+          try {
+            // @ts-ignore - pure ESM Node/Edge helper
+            const uag = await import('./scripts/lib/unifiedAiGateway.mjs');
+            const out = await uag.executeUnifiedAiChat({
+              messages,
+              moduleId: typeof payload?.module === 'string' ? payload.module : 'copilot',
+              companyId: typeof payload?.companyId === 'string' ? payload.companyId : 'SAF',
+              persona: payload?.persona === 'faris' ? 'faris' : 'noura',
+              preferJson: Boolean(payload?.preferJson),
+              overrideProvider: typeof payload?.provider === 'string' ? payload.provider : undefined,
+              overrideModel: typeof payload?.overrideModel === 'string' ? payload.overrideModel : undefined,
+              env: process.env,
+              customKvRead,
+            });
+            if (out?.content) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(
+                JSON.stringify({
+                  content: out.content,
+                  model: out.model,
+                  provider: out.provider,
+                  fallbackUsed: Boolean(out.fallbackUsed),
+                })
+              );
+              return;
+            }
+          } catch {
+            // Proceed to local Ollama fallback below if configured provider/Cloudflare REST unavailable
+          }
+
+          // 2. Fallback to local Ollama if running
           try {
             const ollamaCtrl = new AbortController();
             const ollamaTimer = setTimeout(() => ollamaCtrl.abort(), 1200);
@@ -355,24 +543,12 @@ const ttsPlugin = () => ({
               }
             }
           } catch (_) {
-            // Ollama not running locally, proceed to smart cloud LLM gateway
-          }
-
-          // 2. Cloudflare Workers AI (secure cloud brain via existing account; no external third-party LLMs)
-          // @ts-ignore - Dynamic import of pure ESM Node helper
-          const { chatCloudflareAi } = await import('./src/services/cloudflareAiVoiceServer.mjs');
-          const cfAi = await chatCloudflareAi(messages);
-          if (cfAi?.content) {
-            res.statusCode = 200;
-            res.setHeader('Content-Type', 'application/json');
-            res.setHeader('Cache-Control', 'no-store');
-            res.end(JSON.stringify({ content: cfAi.content, model: cfAi.model }));
-            return;
+            // ignore
           }
 
           res.statusCode = 503;
           res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ error: 'AI brain unavailable (Ollama offline, Cloudflare AI unavailable)' }));
+          res.end(JSON.stringify({ error: 'AI brain unavailable' }));
           return;
         } catch {
           res.statusCode = 500;
@@ -402,6 +578,38 @@ const ttsPlugin = () => ({
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: false, error: 'Invalid imageDataUrl' }));
             return;
+          }
+
+          const fsMod = await import('node:fs');
+          const vaultFile = './.ai-gateway-vault.local';
+          const customKvRead = async () => {
+            if (!fsMod.existsSync(vaultFile)) return null;
+            try {
+              return JSON.parse(fsMod.readFileSync(vaultFile, 'utf8'));
+            } catch {
+              return null;
+            }
+          };
+
+          try {
+            // @ts-ignore - pure ESM Node/Edge helper
+            const uag = await import('./scripts/lib/unifiedAiGateway.mjs');
+            const uVis = await uag.executeUnifiedAiVision({
+              imageDataUrl,
+              documentType: 'candidates_sheet',
+              moduleId: 'document_ocr',
+              env: process.env,
+              customKvRead,
+            });
+            if (uVis?.content) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(JSON.stringify({ ok: true, content: uVis.content, model: uVis.model, provider: uVis.provider }));
+              return;
+            }
+          } catch {
+            // fall through to Cloudflare AI direct helper
           }
 
           // @ts-ignore - Dynamic import of pure ESM Node helper
@@ -970,6 +1178,15 @@ export default defineConfig(({ mode }) => {
         k.startsWith('HR_SMTP_') ||
         k.startsWith('CLOUDFLARE_') ||
         k.startsWith('ELEVENLABS_') ||
+        k.startsWith('OPENAI_') ||
+        k.startsWith('ANTHROPIC_') ||
+        k.startsWith('GEMINI_') ||
+        k.startsWith('AZURE_OPENAI_') ||
+        k.startsWith('DEEPSEEK_') ||
+        k.startsWith('OPENROUTER_') ||
+        k.startsWith('CUSTOM_AGENT_') ||
+        k === 'AI_DEFAULT_PROVIDER' ||
+        k === 'ERP_FIELD_MASTER_KEY' ||
         k.startsWith('RESEND_') ||
         k.startsWith('SUPABASE_') ||
         k === 'VITE_SUPABASE_URL') &&
