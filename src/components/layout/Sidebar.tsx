@@ -322,6 +322,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       'dept-4-rental',
       'dept-5-ats',
       'dept-8-shelter',
+      'dept-9-logistics',
       'musaned-escrow',
       'suppliers-agents',
     ]);
@@ -596,7 +597,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="text-[11px] font-medium text-[#707070] truncate">
                   {resolvedScope.companyId.toUpperCase() === 'KAS'
                     ? 'منظومة التجارة والمنافسات والأميال'
-                    : t('sidebar.nineDepartments', 'الأقسام الإدارية الـ 9')}
+                    : t('sidebar.nineDepartments', 'الأقسام الإدارية الـ 10')}
                 </div>
               </div>
             )}

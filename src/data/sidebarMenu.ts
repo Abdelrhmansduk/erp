@@ -1,8 +1,8 @@
 import { NavItem } from '../types';
 
 /**
- * SIDEBAR_MENU — Organized strictly by the 9 Official Corporate Departments
- * of Khalid Al-Sulaim Holding Group (الأقسام الإدارية الـ 9 المعتمدة).
+ * SIDEBAR_MENU — Organized strictly by the 10 Official Corporate Departments
+ * of Khalid Al-Sulaim Holding Group (الأقسام الإدارية الـ 10 المعتمدة).
  */
 export const SIDEBAR_MENU: NavItem[] = [
   {
@@ -93,12 +93,6 @@ export const SIDEBAR_MENU: NavItem[] = [
       { id: 'trial-period-90', title: 'متابعة ضمان مساند النظامي (90 يوماً)', icon: 'ShieldCheck', href: 'trial-period-90' },
       { id: 'trial-period', title: 'متابعة تجربة نقل الخدمات والعملاء', icon: 'Hourglass', href: 'trial-period' },
       { id: 'contract-insurance', title: 'وثائق التأمين الإلزامي (24 شهراً)', icon: 'Shield', href: 'contract-insurance' },
-      { id: 'travel', title: 'جدول رحلات القدوم واستقبال المطار', icon: 'PlaneLanding', href: 'travel' },
-      { id: 'arrival-matrix-rec', title: 'جدول مواعيد الوصول الموحد (السفير • توباز • ياقوت • الرواد)', icon: 'PlaneLanding', href: 'arrival-matrix', badge: '110 عاملات', badgeType: 'primary' },
-      { id: 'ansam-intercity-rec', title: 'النقل الجماعي — مكتب أنسام الرحيل (التسفير الداخلي)', icon: 'Truck', href: 'ansam-intercity' },
-      { id: 'amyal-tickets-rec', title: 'تذاكر السفر تبع أميال', icon: 'Plane', href: 'amyal-tickets' },
-      { id: 'dispatches', title: 'الإرساليات وتفويج العمالة', icon: 'Truck', href: 'dispatches' },
-      { id: 'group-dispatch', title: 'مركز التوجيه والإرسال الموحد للمجموعة', icon: 'Send', href: 'group-dispatch' },
       { id: 'contract-extension-requests', title: 'طلبات تمديد وتجديد العقود', icon: 'Calendar', href: 'contract-extension-requests' },
       { id: 'contract-return-requests', title: 'طلبات إرجاع العقود والتسوية', icon: 'RotateCcw', href: 'contract-return-requests' },
       { id: 'completed-contracts', title: 'العقود المكتملة والمنجزة', icon: 'CheckCircle2', href: 'completed-contracts' },
@@ -207,18 +201,10 @@ export const SIDEBAR_MENU: NavItem[] = [
   },
   {
     id: 'dept-8-shelter',
-    title: '8. الإيواء والحركة وصيانة السيارات',
+    title: '8. مراكز الإيواء والتسكين والرعاية (Ewaa)',
     icon: 'Hotel',
     href: 'shelter-suite',
     children: [
-      { id: 'fleet-movement', title: 'منظومة الحركة وصيانة السيارات الموحدة', icon: 'Truck', href: 'fleet-movement', badge: 'الحركة والأسطول', badgeType: 'primary' },
-      { id: 'arrival-matrix', title: 'جدول مواعيد الوصول (السفير • توباز • ياقوت • الرواد)', icon: 'PlaneLanding', href: 'arrival-matrix', badge: 'مباشر', badgeType: 'primary' },
-      { id: 'worker-handover-schedules', title: 'مواعيد الاستلام والتسليم (رسائل السائق والسكن)', icon: 'Send', href: 'worker-handover-schedules' },
-      { id: 'ansam-intercity', title: 'النقل الجماعي — مكتب أنسام الرحيل (التسفير الداخلي)', icon: 'Truck', href: 'ansam-intercity', badge: 'أنسام الرحيل', badgeType: 'primary' },
-      { id: 'amyal-tickets', title: 'تذاكر السفر تبع أميال', icon: 'Plane', href: 'amyal-tickets' },
-      { id: 'fleet-vehicles', title: 'حصر السيارات والتصنيفات الأربعة (شركة • بنك • بترومين)', icon: 'Package', href: 'fleet-vehicles' },
-      { id: 'fleet-compliance', title: 'التأمين • الفحص الدوري • رخص السيارات • شريحة واعي', icon: 'ShieldCheck', href: 'fleet-compliance' },
-      { id: 'fleet-maintenance', title: 'صيانة السيارات (بترومين / خارج نطاق بترومين)', icon: 'Sliders', href: 'fleet-maintenance' },
       { id: 'ewaa-portal', title: 'منظومة عمليات الإيواء الكاملة (Ewaa — 15 وحدة)', icon: 'Building2', href: 'ewaa-portal', badge: 'Ewaa 15', badgeType: 'primary' },
       { id: 'shelter-suite', title: 'لوحة إدارة مركز الإيواء الشاملة (دار الرواد)', icon: 'Hotel', href: 'shelter-suite', badge: 'HRSD', badgeType: 'primary' },
       { id: 'shelter', title: 'كشف المقيمات داخل مركز الإيواء', icon: 'Building2', href: 'shelter' },
@@ -230,8 +216,28 @@ export const SIDEBAR_MENU: NavItem[] = [
     ],
   },
   {
+    id: 'dept-9-logistics',
+    title: '9. الحركة واللوجستيات وإدارة الأسطول',
+    icon: 'Truck',
+    href: 'fleet-movement',
+    children: [
+      { id: 'fleet-movement', title: 'منظومة الحركة واللوجستيات وصيانة الأسطول', icon: 'Truck', href: 'fleet-movement', badge: 'الحركة والأسطول', badgeType: 'primary' },
+      { id: 'arrival-matrix', title: 'جدول مواعيد الوصول الموحد (السفير • توباز • ياقوت • الرواد)', icon: 'PlaneLanding', href: 'arrival-matrix', badge: '110 عاملات', badgeType: 'primary' },
+      { id: 'travel', title: 'جدول رحلات القدوم واستقبال المطارات', icon: 'PlaneLanding', href: 'travel' },
+      { id: 'airport-reception', title: 'عمليات استقبال المطارات ومهام المناديب', icon: 'MapPin', href: 'airport-reception' },
+      { id: 'worker-handover-schedules', title: 'أوامر الحركة ومواعيد الاستلام والتسليم (السائق والسكن)', icon: 'Send', href: 'worker-handover-schedules' },
+      { id: 'ansam-intercity', title: 'النقل الجماعي — مكتب أنسام الرحيل (التسفير الداخلي)', icon: 'Truck', href: 'ansam-intercity', badge: 'أنسام الرحيل', badgeType: 'primary' },
+      { id: 'amyal-tickets', title: 'حجوزات وتذاكر السفر (أميال)', icon: 'Plane', href: 'amyal-tickets' },
+      { id: 'dispatches', title: 'الإرساليات وتفويج العمالة', icon: 'Truck', href: 'dispatches' },
+      { id: 'group-dispatch', title: 'مركز التوجيه والإرسال الموحد للمجموعة', icon: 'Send', href: 'group-dispatch' },
+      { id: 'fleet-vehicles', title: 'حصر السيارات والتصنيفات الأربعة (شركة • بنك • بترومين)', icon: 'Package', href: 'fleet-vehicles' },
+      { id: 'fleet-compliance', title: 'التأمين • الفحص الدوري • رخص السيارات • شريحة واعي', icon: 'ShieldCheck', href: 'fleet-compliance' },
+      { id: 'fleet-maintenance', title: 'صيانة السيارات (بترومين / خارج نطاق بترومين)', icon: 'Sliders', href: 'fleet-maintenance' },
+    ],
+  },
+  {
     id: 'dept-9-tenders',
-    title: '9. منظومة شركة كاس للتجارة والمنافسات المستقلة',
+    title: '10. منظومة شركة كاس للتجارة والمنافسات المستقلة',
     icon: 'Briefcase',
     href: 'kas-suite',
     exclusiveToCompany: 'KAS',

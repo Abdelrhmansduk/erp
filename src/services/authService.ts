@@ -101,6 +101,7 @@ export type DepartmentId =
   | 'hr'
   | 'crm'
   | 'shelter'
+  | 'logistics'
   | 'tenders'
   | 'executive';
 
@@ -554,6 +555,40 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'driver-trips',
       'ansam-intercity',
       'amyal-tickets',
+      'fleet-vehicles',
+      'fleet-compliance',
+      'fleet-maintenance',
+      'corporate-mail',
+      'unified-communication',
+      'profile',
+    ],
+  },
+  logistics: {
+    id: 'logistics',
+    nameAr: 'قسم الحركة واللوجستيات وإدارة الأسطول',
+    nameEn: 'Movement, Logistics & Fleet Operations Department',
+    emoji: '',
+    badgeText: 'الحركة واللوجستيات',
+    defaultTab: 'fleet-movement',
+    defaultTabTitle: 'منظومة الحركة واللوجستيات وإدارة الأسطول',
+    descriptionAr: 'إدارة رحلات الوصول واستقبال المطارات، أوامر حركة السائقين والمناديب، النقل الجماعي (أنسام الرحيل)، تذاكر أميال، وحصر وصيانة الأسطول.',
+    allowedSections: ['logistics-group', 'dept-9-logistics'],
+    allowedTabs: [
+      'fleet-movement',
+      'fleet-movement-hub',
+      'arrival-matrix',
+      'travel',
+      'arrival-flights',
+      'deportation-flights',
+      'deportation-travel',
+      'logistics',
+      'airport-reception',
+      'worker-handover-schedules',
+      'driver-trips',
+      'ansam-intercity',
+      'amyal-tickets',
+      'dispatches',
+      'group-dispatch',
       'fleet-vehicles',
       'fleet-compliance',
       'fleet-maintenance',
@@ -1073,6 +1108,19 @@ export function mapDepartmentNameArToDepartmentId(deptAr?: string, systemRole?: 
   const combined = `${deptAr || ''} ${systemRole || ''}`.toLowerCase();
   if (combined.includes('مالي') || combined.includes('محاسب') || combined.includes('financial')) return 'finance';
   if (combined.includes('موارد بشرية') || combined.includes('hr')) return 'hr';
+  if (
+    combined.includes('حركة') ||
+    combined.includes('لوجست') ||
+    combined.includes('أسطول') ||
+    combined.includes('اسطول') ||
+    combined.includes('سائق') ||
+    combined.includes('سواق') ||
+    combined.includes('logistics') ||
+    combined.includes('fleet') ||
+    combined.includes('driver')
+  ) {
+    return 'logistics';
+  }
   if (combined.includes('إيواء') || combined.includes('سكن') || combined.includes('shelter')) return 'shelter';
   if (combined.includes('تأجير') || combined.includes('rental')) return 'rental';
   if (combined.includes('منافسات') || combined.includes('مستودع') || combined.includes('تجارة') || combined.includes('tender')) return 'tenders';
@@ -1866,6 +1914,16 @@ export function resolveDepartmentAndCompany(
   ) {
     departmentId = 'tenders';
   } else if (
+    clean.includes('.driver@') ||
+    clean.startsWith('driver') ||
+    clean.startsWith('fleet') ||
+    clean.startsWith('logistics') ||
+    roleStr.includes('سائق') ||
+    roleStr.includes('حركة') ||
+    roleStr.includes('لوجست')
+  ) {
+    departmentId = 'logistics';
+  } else if (
     clean.startsWith('shelter') ||
     clean.startsWith('warden') ||
     companyId === 'DAR'
@@ -2222,6 +2280,7 @@ export const authService = {
       ...CORPORATE_DEPARTMENTS.rental.allowedTabs.filter((t) => !SHARED_COMMS_AND_UTILITY_TABS.has(t)),
       ...CORPORATE_DEPARTMENTS.ats.allowedTabs.filter((t) => !SHARED_COMMS_AND_UTILITY_TABS.has(t)),
       ...CORPORATE_DEPARTMENTS.shelter.allowedTabs.filter((t) => !SHARED_COMMS_AND_UTILITY_TABS.has(t)),
+      ...CORPORATE_DEPARTMENTS.logistics.allowedTabs.filter((t) => !SHARED_COMMS_AND_UTILITY_TABS.has(t)),
       'foreign-agency-portal',
       'agency-portal',
       'agent-portal',

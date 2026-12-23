@@ -10,7 +10,7 @@ import {
   SlidersHorizontal, GitPullRequest, Radio, FolderSync,
   Cloud, UploadCloud, Clock, UserCog, Settings,
   MessageSquare, Send, Globe, PackageCheck, LucideIcon, Scale, Briefcase,
-  LogOut, Lock, Fingerprint, FileSpreadsheet, Coffee
+  LogOut, Lock, Fingerprint, FileSpreadsheet, Coffee, Truck
 } from 'lucide-react';
 import { SIDEBAR_MENU } from '../data/sidebarMenu';
 import {
@@ -37,7 +37,7 @@ interface AppTile {
   icon: LucideIcon;
   emoji: string;
   href: string;
-  category: 'finance' | 'operations' | 'crm' | 'hr' | 'governance' | 'tech';
+  category: 'finance' | 'operations' | 'logistics' | 'crm' | 'hr' | 'governance' | 'tech';
   categoryLabel: string;
   smaccCode: string;
   metricBadge?: string;
@@ -322,17 +322,59 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     metricBadge: 'نقل الخدمات والتنازل'
   },
   {
+    id: 'fleet-movement',
+    titleKey: 'fleet-movement',
+    defaultTitle: '١. منظومة الحركة واللوجستيات وإدارة الأسطول',
+    subKey: 'fleetMovementSub',
+    defaultSubtitle: 'إدارة أوامر الحركة، إشعار السائق والسكن، حصر السيارات والتصنيفات الأربعة، وصيانة بترومين.',
+    icon: Truck,
+    emoji: '',
+    href: 'fleet-movement',
+    category: 'logistics',
+    categoryLabel: 'قسم الحركة واللوجستيات • الأسطول',
+    smaccCode: 'LOG-01',
+    metricBadge: 'الحركة والأسطول'
+  },
+  {
+    id: 'arrival-matrix',
+    titleKey: 'arrival-matrix',
+    defaultTitle: '٢. جدول مواعيد الوصول الموحد (الشركات الأربع)',
+    subKey: 'arrivalMatrixSub',
+    defaultSubtitle: 'مصفوفة رحلات الوصول بالمطارات وتوزيع المناديب وإشعار سكن الإيواء آلياً.',
+    icon: Plane,
+    emoji: '',
+    href: 'arrival-matrix',
+    category: 'logistics',
+    categoryLabel: 'قسم الحركة واللوجستيات • المطارات',
+    smaccCode: 'LOG-02',
+    metricBadge: 'جدول الوصول الموحد'
+  },
+  {
+    id: 'ansam-intercity',
+    titleKey: 'ansam-intercity',
+    defaultTitle: '٣. النقل الجماعي — مكتب أنسام الرحيل وتذاكر أميال',
+    subKey: 'ansamIntercitySub',
+    defaultSubtitle: 'متابعة تسفير العاملات بين المدن عبر مكتب أنسام الرحيل وحجوزات تذاكر أميال.',
+    icon: Send,
+    emoji: '',
+    href: 'ansam-intercity',
+    category: 'logistics',
+    categoryLabel: 'قسم الحركة واللوجستيات • التسفير الداخلي',
+    smaccCode: 'LOG-03',
+    metricBadge: 'أنسام الرحيل وأميال'
+  },
+  {
     id: 'travel',
     titleKey: 'travel',
-    defaultTitle: '٩. الرحلات الجوية والاستقبال بالمطار',
+    defaultTitle: '٤. الرحلات الجوية والاستقبال بالمطار',
     subKey: 'travelSub',
     defaultSubtitle: 'جدولة رحلات الوصول والاستقبال بالمطار، حجوزات التذاكر، وتتبع الترحيل.',
     icon: Plane,
     emoji: '',
     href: 'travel',
-    category: 'operations',
-    categoryLabel: 'الحركة واللوجستيات',
-    smaccCode: 'OPS-05',
+    category: 'logistics',
+    categoryLabel: 'قسم الحركة واللوجستيات • الرحلات',
+    smaccCode: 'LOG-04',
     metricBadge: 'الرحلات والاستقبال'
   },
   {
@@ -345,7 +387,7 @@ const ALL_SYSTEM_APPS: AppTile[] = [
     emoji: '',
     href: 'shelter-suite',
     category: 'operations',
-    categoryLabel: 'الإيواء والتسكين • الحركة',
+    categoryLabel: 'مراكز الإيواء والتسكين • DAR',
     smaccCode: 'SHL-01',
     metricBadge: 'منظومة الإيواء'
   },
@@ -1181,7 +1223,26 @@ const CATEGORY_STYLES: Record<string, CategoryMeta> = {
   },
   operations: {
     id: 'operations',
-    label: 'العمليات والاستقدام والتأجير',
+    label: 'العمليات والاستقدام والإيواء',
+    emoji: '',
+    cellBg: 'bg-[#ffffff]',
+    cellHover: 'hover:bg-[#ffffff]',
+    titleColor: 'text-[#141414]',
+    subColor: 'text-[#707070]',
+    iconBg: 'bg-[#f3f3f3]',
+    iconColor: 'text-[#141414]',
+    categoryTagBg: 'bg-[#f3f3f3]',
+    categoryTagColor: 'text-[#141414]',
+    metricTagBg: 'bg-[#f3f3f3]',
+    metricTagColor: 'text-[#141414]',
+    footerBorder: 'border-[#f0f0f0]',
+    actionColor: 'text-[#141414]',
+    activePillBg: 'bg-[#141414] border-[#141414]',
+    activePillText: 'text-[#ffffff]'
+  },
+  logistics: {
+    id: 'logistics',
+    label: 'قسم الحركة واللوجستيات والأسطول',
     emoji: '',
     cellBg: 'bg-[#ffffff]',
     cellHover: 'hover:bg-[#ffffff]',
@@ -1279,7 +1340,8 @@ const CATEGORY_STYLES: Record<string, CategoryMeta> = {
 const CATEGORIES = [
   { id: 'all', label: 'كافة الوحدات المصرحة للقسم', emoji: '' },
   { id: 'finance', label: 'الإدارة المالية والمحاسبة', emoji: '' },
-  { id: 'operations', label: 'العمليات والاستقدام والتأجير', emoji: '' },
+  { id: 'operations', label: 'العمليات والاستقدام والإيواء', emoji: '' },
+  { id: 'logistics', label: 'الحركة واللوجستيات والأسطول', emoji: '' },
   { id: 'crm', label: 'العملاء والشكاوى (CRM)', emoji: '' },
   { id: 'hr', label: 'الموارد البشرية والوكلاء', emoji: '' },
   { id: 'governance', label: 'الحوكمة والمنافسات', emoji: '' },
@@ -1368,6 +1430,11 @@ export const AppLauncherPage: React.FC<AppLauncherPageProps> = ({ onSelectApp })
       'sponsorship-transfer',
       'trial-period-90',
       'travel',
+      'fleet-movement',
+      'arrival-matrix',
+      'ansam-intercity',
+      'amyal-tickets',
+      'fleet-vehicles',
       'rent-contracts',
       'create-rent',
       'rent-packages',
@@ -1396,6 +1463,7 @@ export const AppLauncherPage: React.FC<AppLauncherPageProps> = ({ onSelectApp })
       if (sectionId.includes('finance')) return 'finance';
       if (sectionId.includes('hr')) return 'hr';
       if (sectionId.includes('crm')) return 'crm';
+      if (sectionId.includes('logistics')) return 'logistics';
       if (sectionId.includes('executive') || sectionId.includes('tenders')) return 'governance';
       return 'operations';
     };

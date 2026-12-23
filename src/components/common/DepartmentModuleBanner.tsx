@@ -130,12 +130,23 @@ const DEPARTMENT_QUICK_TABS: Record<DepartmentId, Array<{ key: string; label: st
   ],
   shelter: [
     { key: 'shelter-suite', label: 'بوابة دار الرواد للإيواء' },
+    { key: 'ewaa-portal', label: 'منظومة إيواء الكاملة (15 وحدة)' },
     { key: 'inside-shelter', label: 'العاملات داخل الإيواء' },
     { key: 'room-management', label: 'إدارة الغرف والأسرة' },
     { key: 'food-catering', label: 'الإعاشة والرعاية الصحية' },
     { key: 'available-transfer', label: 'جاهزات لنقل الكفالة' },
     { key: 'deportation-stage', label: 'إجراءات الترحيل النظامي' },
-    { key: 'shelter-archive', label: 'أرشيف الخروج النهائي' },
+  ],
+  logistics: [
+    { key: 'fleet-movement', label: 'منظومة الحركة واللوجستيات' },
+    { key: 'arrival-matrix', label: 'جدول مواعيد الوصول الموحد' },
+    { key: 'travel', label: 'رحلات القدوم واستقبال المطارات' },
+    { key: 'worker-handover-schedules', label: 'أوامر الحركة (السائق والسكن)' },
+    { key: 'ansam-intercity', label: 'النقل الجماعي (أنسام الرحيل)' },
+    { key: 'amyal-tickets', label: 'تذاكر السفر (أميال)' },
+    { key: 'fleet-vehicles', label: 'حصر السيارات والتصنيفات' },
+    { key: 'fleet-compliance', label: 'التأمين والفحص وشريحة واعي' },
+    { key: 'fleet-maintenance', label: 'صيانة الأسطول وبترومين' },
   ],
   tenders: [
     { key: 'kas-suite', label: 'بوابة شركة كاس المستقلة' },
@@ -342,6 +353,32 @@ const DEPARTMENT_GUIDED_PLAYBOOKS: Record<
       desc: 'إصدار تأشيرة الخروج النهائي وحجز تذكرة العودة وتوثيق المخالصة.',
       targetTab: 'deportation-stage',
       badge: 'الترحيل',
+    },
+  ],
+  logistics: [
+    {
+      title: 'متابعة جدول مواعيد الوصول الموحد وتوزيع المناديب',
+      desc: 'جدولة استقبال رحلات المطارات للشركات الأربع وإرسال تنبيه مزدوج للسائق والسكن.',
+      targetTab: 'arrival-matrix',
+      badge: 'جدول الوصول',
+    },
+    {
+      title: 'إصدار أوامر حركة العاملات والتسليم والاستلام',
+      desc: 'تنسيق مواعيد الخروج من السكن إلى العملاء أو المطارات مع إشعار واتساب فوري.',
+      targetTab: 'worker-handover-schedules',
+      badge: 'أوامر الحركة',
+    },
+    {
+      title: 'متابعة النقل الجماعي (مكتب أنسام الرحيل) وتذاكر أميال',
+      desc: 'توثيق تسفير العاملات بين المدن وإصدار تذاكر الطيران وحساب التكاليف.',
+      targetTab: 'ansam-intercity',
+      badge: 'أنسام وأميال',
+    },
+    {
+      title: 'إدارة الأسطول والتأمين والفحص الدوري وصيانة بترومين',
+      desc: 'رقابة صلاحية الوثائق وشريحة واعي وجدولة الصيانة الدورية للسيارات.',
+      targetTab: 'fleet-vehicles',
+      badge: 'إدارة الأسطول',
     },
   ],
   tenders: [

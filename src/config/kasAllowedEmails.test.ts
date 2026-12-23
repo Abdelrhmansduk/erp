@@ -198,14 +198,22 @@ describe('KAS Official Email Whitelist & 9-Department / Standalone KAS Trade RBA
     expect(authService.isTabAuthorizedForUser(yaqootManager, 'kas-suite')).toBe(false);
   });
 
-  it('locks Drivers (.driver) to Travel/Airport tabs and Housing Cleaners to Self-Service Profile only', () => {
+  it('locks Drivers (.driver) to Logistics department & Travel/Airport tabs and Housing Cleaners to Self-Service Profile only', () => {
     const driver = buildProfileForKasEmail('a.hindi.driver@kas.sa');
+    expect(driver.department_id).toBe('logistics');
     expect(authService.isTabAuthorizedForUser(driver, 'travel')).toBe(true);
     expect(authService.isTabAuthorizedForUser(driver, 'arrival-flights')).toBe(true);
     expect(authService.isTabAuthorizedForUser(driver, 'airport-reception')).toBe(true);
+    expect(authService.isTabAuthorizedForUser(driver, 'fleet-movement')).toBe(true);
     expect(authService.isTabAuthorizedForUser(driver, 'room-management')).toBe(false);
     expect(authService.isTabAuthorizedForUser(driver, 'shelter-suite')).toBe(false);
     expect(authService.isTabAuthorizedForUser(driver, 'settings')).toBe(false);
+
+    const logisticsSection = SIDEBAR_MENU.find((s) => s.id === 'dept-9-logistics');
+    const shelterSection = SIDEBAR_MENU.find((s) => s.id === 'dept-8-shelter');
+    expect(logisticsSection).toBeDefined();
+    expect(logisticsSection?.children?.some((c) => c.href === 'fleet-movement')).toBe(true);
+    expect(shelterSection?.children?.some((c) => c.href === 'fleet-movement')).toBe(false);
 
     const cleaner = buildProfileForKasEmail('s.adebo.housing@kas.sa');
     expect(authService.isTabAuthorizedForUser(cleaner, 'profile')).toBe(true);

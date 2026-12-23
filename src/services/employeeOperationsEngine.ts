@@ -386,6 +386,19 @@ const DEPARTMENT_OPERATION_BLUEPRINTS: Record<DepartmentId, DepartmentOperationB
       }),
     },
   ],
+  logistics: [
+    {
+      targetTab: 'fleet-movement',
+      buttonLabel: 'توثيق أمر حركة واستقبال رحلة بالمطار',
+      actionType: 'تعديل',
+      moduleName: 'عقود الاستقدام',
+      buildOperation: (staff, refNo) => ({
+        title: `توثيق أمر حركة واستلام مطار #MOV-${refNo.slice(-4)}`,
+        details: `قام (${staff.full_name}) بتوثيق أمر حركة واستقبال رحلة وصول وتنسيق إشعار السائق ومشرف السكن عبر منظومة الحركة واللوجستيات.`,
+        status: 'موثقة إلكترونياً',
+      }),
+    },
+  ],
 };
 
 const EXECUTED_OPS_STORAGE_KEY = 'employee_executed_ops';

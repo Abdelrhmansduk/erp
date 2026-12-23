@@ -138,6 +138,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           title: 'بوابة مراكز الإيواء والتسكين (DAR)',
           icon: HeartHandshake,
         };
+      case 'logistics':
+        return {
+          href: 'fleet-movement',
+          label: 'الحركة واللوجستيات',
+          title: 'منظومة الحركة واللوجستيات وإدارة الأسطول',
+          icon: Truck,
+        };
       case 'tenders':
         return {
           href: 'kas-suite',

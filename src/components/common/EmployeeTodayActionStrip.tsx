@@ -121,7 +121,8 @@ export const EmployeeTodayActionStrip: React.FC<EmployeeTodayActionStripProps> =
   );
   const isFieldEligible =
     currentUser.email?.toLowerCase().includes('.driver@') ||
-    authService.isTabAuthorizedForUser(currentUser, 'fleet-movement-hub') ||
+    currentUser.department_id === 'logistics' ||
+    authService.isTabAuthorizedForUser(currentUser, 'fleet-movement') ||
     authService.isTabAuthorizedForUser(currentUser, 'shelter-suite');
 
   const handleSelectPulse = async (opt: (typeof PULSE_OPTIONS)[number]) => {

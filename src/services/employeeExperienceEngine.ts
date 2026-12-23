@@ -490,21 +490,21 @@ export function computeEmployeeActionsNow(user?: UserProfile | null): EmployeeAc
 
   // C. Today's & Tomorrow's Airport Arrival Flights
   if (
-    authService.isTabAuthorizedForUser(active, 'fleet-movement-hub') ||
+    authService.isTabAuthorizedForUser(active, 'fleet-movement') ||
     authService.isTabAuthorizedForUser(active, 'travel') ||
     authService.isTabAuthorizedForUser(active, 'shelter-suite')
   ) {
     const flights = readLocalEncryptedTable('movement_arrival_flights_matrix');
     const pendingFlights = flights.filter((f) => {
       const recStatus = String(f.reception_status || '');
-      if (recStatus.includes('تم الاستلام') || recStatus.includes('وصلت')) return false;
+      if (recStatus.includes('تم الاستلام') || recStatus.includes('وصل')) return false;
       const arrDate = String(f.arrival_date || '').slice(0, 10);
       return arrDate >= todayIso;
     });
 
     if (pendingFlights.length > 0) {
-      const targetHref = authService.isTabAuthorizedForUser(active, 'fleet-movement-hub')
-        ? 'fleet-movement-hub'
+      const targetHref = authService.isTabAuthorizedForUser(active, 'fleet-movement')
+        ? 'fleet-movement'
         : authService.isTabAuthorizedForUser(active, 'travel')
         ? 'travel'
         : 'shelter-suite';
@@ -518,14 +518,14 @@ export function computeEmployeeActionsNow(user?: UserProfile | null): EmployeeAc
         subtitle: 'توزيع المناديب وإشعار سكن الإيواء وتأكيد الاستقبال بالمطار',
         count: pendingFlights.length,
         targetHref,
-        targetTitle: 'إدارة الحركة والأسطول وجدول الوصول',
+        targetTitle: 'قسم الحركة واللوجستيات وجدول الوصول',
         ctaLabel: 'فتح جدول الوصول',
       });
     }
   }
 
   // D. Worker Movement Schedules Pending Dispatch
-  if (authService.isTabAuthorizedForUser(active, 'fleet-movement-hub')) {
+  if (authService.isTabAuthorizedForUser(active, 'fleet-movement')) {
     const schedules = readLocalEncryptedTable('movement_worker_schedules').filter((s) => {
       const st = String(s.status || '');
       return !st.includes('مكتمل') && !st.includes('تم التسليم');
@@ -539,8 +539,8 @@ export function computeEmployeeActionsNow(user?: UserProfile | null): EmployeeAc
         title: `${schedules.length} أوامر حركة عاملات قيد التنفيذ`,
         subtitle: 'متابعة تنسيق السائق ومشرف السكن ومكتب أنسام الرحيل',
         count: schedules.length,
-        targetHref: 'fleet-movement-hub',
-        targetTitle: 'إدارة الحركة والأسطول',
+        targetHref: 'fleet-movement',
+        targetTitle: 'قسم الحركة واللوجستيات وإدارة الأسطول',
         ctaLabel: 'متابعة الحركة',
       });
     }

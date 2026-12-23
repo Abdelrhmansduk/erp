@@ -732,6 +732,7 @@ const MainContent: React.FC = () => {
         return <TravelPage />;
 
       case 'fleet-movement':
+      case 'fleet-movement-hub':
       case 'arrival-matrix':
       case 'worker-handover-schedules':
       case 'driver-trips':

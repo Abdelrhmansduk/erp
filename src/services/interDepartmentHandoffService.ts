@@ -275,7 +275,7 @@ export function mapAuthDepartmentToHandoffKey(authDeptId?: string | null): Hando
   const clean = authDeptId.trim().toLowerCase();
   if (clean.includes('sale') || clean.includes('crm') || clean.includes('mark')) return 'sales_crm';
   if (clean.includes('fin') || clean.includes('acc')) return 'finance_zatca';
-  if (clean.includes('ewaa') || clean.includes('shelter') || clean.includes('hous')) return 'airport_ewaa';
+  if (clean.includes('ewaa') || clean.includes('shelter') || clean.includes('hous') || clean.includes('log') || clean.includes('fleet')) return 'airport_ewaa';
   if (clean.includes('ext') || clean.includes('disp') || clean.includes('vis')) return 'external_dispatch';
   if (clean.includes('war') || clean.includes('ret') || clean.includes('comp')) return 'warranty_aftersales';
   if (clean.includes('ops') || clean.includes('rec') || clean.includes('musaned')) return 'contracting_musaned';

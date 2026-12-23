@@ -73,6 +73,7 @@ const DEPT_LABELS: Record<KasDepartmentId, string> = {
   rental: 'التأجير والتشغيل',
   ats: 'المتابعة والوكلاء',
   shelter: 'الإيواء والتسكين',
+  logistics: 'الحركة واللوجستيات والأسطول',
   tenders: 'كاس للتجارة والمنافسات',
   crm: 'العملاء والتسويق',
 };

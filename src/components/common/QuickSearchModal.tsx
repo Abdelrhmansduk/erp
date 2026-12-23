@@ -574,7 +574,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
     }
 
     // 2C. Arrival Flights Schedule (`movement_arrival_flights_matrix` — by flight no, airport, delegate)
-    if (authService.isTabAuthorizedForUser(currentUser, 'fleet-movement-hub')) {
+    if (authService.isTabAuthorizedForUser(currentUser, 'fleet-movement')) {
       readTable('movement_arrival_flights_matrix').forEach((fl) => {
         const flightNo = String(fl.flight_number || '');
         const airport = String(fl.airport || '');
@@ -590,9 +590,9 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
             id: `rec-flight-${fl.id}`,
             title: `رحلة وصول ${flightNo} — مطار ${airport} (${fl.arrival_date || ''})`,
             subtitle: `العدد: ${fl.total_count || 0} • المندوب: ${delegate || 'غير معين'} • الحالة: ${fl.reception_status || 'مجدولة'}`,
-            href: 'fleet-movement-hub',
+            href: 'fleet-movement',
             kind: 'record',
-            badge: 'جدول الوصول',
+            badge: 'قسم الحركة واللوجستيات',
             personName: delegate || flightNo,
             personRole: `مطار ${airport}`,
           });

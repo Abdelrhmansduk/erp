@@ -50,6 +50,7 @@ export type VisibilityDepartmentId =
   | 'hr'
   | 'crm'
   | 'shelter'
+  | 'logistics'
   | 'tenders';
 
 export const VISIBILITY_DEPARTMENTS: { id: VisibilityDepartmentId; labelAr: string }[] = [
@@ -60,8 +61,9 @@ export const VISIBILITY_DEPARTMENTS: { id: VisibilityDepartmentId; labelAr: stri
   { id: 'ats', labelAr: '5. المتابعة الخارجية والفرز (ATS)' },
   { id: 'hr', labelAr: '6. الموارد البشرية والرواتب (HR)' },
   { id: 'crm', labelAr: '7. العملاء والمبيعات والشكاوى (CRM)' },
-  { id: 'shelter', labelAr: '8. الإيواء والتسكين والحركة' },
-  { id: 'tenders', labelAr: '9. المنافسات والتجارة (شركة كاس)' },
+  { id: 'shelter', labelAr: '8. مراكز الإيواء والتسكين والرعاية' },
+  { id: 'logistics', labelAr: '9. الحركة واللوجستيات وإدارة الأسطول' },
+  { id: 'tenders', labelAr: '10. المنافسات والتجارة (شركة كاس)' },
 ];
 
 /** Shared interface parts that can be hidden across the whole workspace. */
@@ -216,6 +218,23 @@ export const COMPANION_GRANTED_HREFS_BY_ID: Record<string, string[]> = {
     'domestic-workers',
   ],
   travel: ['travel', 'arrival-flights', 'airport-reception'],
+  'dept-9-logistics': [
+    'fleet-movement',
+    'fleet-movement-hub',
+    'arrival-matrix',
+    'travel',
+    'arrival-flights',
+    'airport-reception',
+    'worker-handover-schedules',
+    'driver-trips',
+    'ansam-intercity',
+    'amyal-tickets',
+    'dispatches',
+    'group-dispatch',
+    'fleet-vehicles',
+    'fleet-compliance',
+    'fleet-maintenance',
+  ],
   'smacc-accounting': [
     'smacc-accounting',
     'finance-home',

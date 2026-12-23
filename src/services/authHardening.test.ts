@@ -424,7 +424,7 @@ describe('authService — session hardening & hybrid email auth characterization
       provisionVerifiedStrongPassword('j.encajas.driver@kas.sa')
     );
     expect(driver.data?.company_id).toBe('DAR');
-    expect(driver.data?.department_id).toBe('shelter');
+    expect(driver.data?.department_id).toBe('logistics');
     expect(driver.data?.default_tab).toBe('travel');
     expect(authService.isTabAuthorizedForUser(driver.data, 'travel')).toBe(true);
     expect(authService.isTabAuthorizedForUser(driver.data, 'finance-home')).toBe(false);
@@ -465,7 +465,7 @@ describe('authService — session hardening & hybrid email auth characterization
       })
     ).toThrow(/رفض أمني/);
 
-    // 4. Official @kas.sa employee (driver) activating with verified password remains strictly locked to DAR/shelter/travel
+    // 4. Official @kas.sa employee (driver) activating with verified password remains strictly locked to DAR/logistics/travel
     const driverPass = provisionVerifiedStrongPassword('j.encajas.driver@kas.sa');
     const rotatedPass = generateStrongClientPassword();
     const activatedDriver = registerCustomStaffAccount({
@@ -478,12 +478,12 @@ describe('authService — session hardening & hybrid email auth characterization
       newStrongPassword: rotatedPass,
     });
     expect(activatedDriver.company_id).toBe('DAR');
-    expect(activatedDriver.department_id).toBe('shelter');
+    expect(activatedDriver.department_id).toBe('logistics');
     expect(activatedDriver.default_tab).toBe('travel');
 
     const signedInDriver = await authService.signIn('j.encajas.driver@kas.sa', rotatedPass);
     expect(signedInDriver.data?.company_id).toBe('DAR');
-    expect(signedInDriver.data?.department_id).toBe('shelter');
+    expect(signedInDriver.data?.department_id).toBe('logistics');
     expect(signedInDriver.data?.default_tab).toBe('travel');
     expect(authService.isAdmin(signedInDriver.data)).toBe(false);
   });

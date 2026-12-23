@@ -12,6 +12,7 @@ export type KasDepartmentId =
   | 'hr'
   | 'crm'
   | 'shelter'
+  | 'logistics'
   | 'tenders'
   | 'executive';
 
@@ -71,7 +72,7 @@ export const KAS_EMAIL_NAMING_STANDARD = [
   { entityAr: 'ياقوت نجد', suffix: 'yaqoot', company_id: 'YAQ' as KasCompanyCode, department_id: 'rental' as KasDepartmentId, defaultTab: 'rent-contracts' },
   { entityAr: 'الاميال', suffix: 'imal', company_id: 'KAS' as KasCompanyCode, department_id: 'crm' as KasDepartmentId, defaultTab: 'kas-imal' },
   { entityAr: 'دار الرواد', suffix: 'daralrowad', company_id: 'DAR' as KasCompanyCode, department_id: 'recruitment' as KasDepartmentId, defaultTab: 'recruitment-contracts' },
-  { entityAr: 'سواق', suffix: 'driver', company_id: 'DAR' as KasCompanyCode, department_id: 'shelter' as KasDepartmentId, defaultTab: 'travel' },
+  { entityAr: 'سواق', suffix: 'driver', company_id: 'DAR' as KasCompanyCode, department_id: 'logistics' as KasDepartmentId, defaultTab: 'travel' },
   { entityAr: 'البرمجة', suffix: 'dev', company_id: 'all' as KasCompanyCode, department_id: 'executive' as KasDepartmentId, defaultTab: 'dashboard' },
 ] as const;
 
@@ -802,12 +803,12 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     nameEn: 'Joriel Condes Encajas',
     titleAr: 'سائق',
     company_id: 'DAR',
-    department_id: 'shelter',
+    department_id: 'logistics',
     defaultTab: 'travel',
     defaultTabTitle: 'بوابة حركة النقل ورحلات المطار والتوصيل',
     branch: 'حركة النقل - الرياض',
     suffixCode: 'driver',
-    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
+    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'fleet-movement-hub', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
   },
   {
     serial: 64,
@@ -818,12 +819,12 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     nameEn: 'Mansour Rahman',
     titleAr: 'سائق',
     company_id: 'DAR',
-    department_id: 'shelter',
+    department_id: 'logistics',
     defaultTab: 'travel',
     defaultTabTitle: 'بوابة حركة النقل ورحلات المطار والتوصيل',
     branch: 'حركة النقل - الرياض',
     suffixCode: 'driver',
-    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
+    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'fleet-movement-hub', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
   },
   {
     serial: 65,
@@ -834,12 +835,12 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     nameEn: 'Abdulrahman Driver Hindi',
     titleAr: 'سائق',
     company_id: 'DAR',
-    department_id: 'shelter',
+    department_id: 'logistics',
     defaultTab: 'travel',
     defaultTabTitle: 'بوابة حركة النقل ورحلات المطار والتوصيل',
     branch: 'حركة النقل - الرياض',
     suffixCode: 'driver',
-    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
+    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'fleet-movement-hub', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
   },
   {
     serial: 66,
@@ -850,12 +851,12 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     nameEn: 'Mahmoud Mostafa Soliman',
     titleAr: 'سائق',
     company_id: 'DAR',
-    department_id: 'shelter',
+    department_id: 'logistics',
     defaultTab: 'travel',
     defaultTabTitle: 'بوابة حركة النقل ورحلات المطار والتوصيل',
     branch: 'حركة النقل - الرياض',
     suffixCode: 'driver',
-    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
+    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'fleet-movement-hub', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
   },
 
   // ─── 8أ. قطاع الأميال المستقل — شركة كاس للتجارة (.imal — منفصل عن معرض السيارات) ──
