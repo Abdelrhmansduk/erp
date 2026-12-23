@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v61-fleet-movement-clean-compliance-20261223';
+const CACHE_NAME = 'khalid-erp-pwa-v63-full-schema-and-demo-audit-20261223';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

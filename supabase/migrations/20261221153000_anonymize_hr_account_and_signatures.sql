@@ -7,14 +7,25 @@
 DO $$
 BEGIN
   IF EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = 'public' AND table_name = 'kas_allowed_emails'
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'kas_allowed_emails' AND column_name = 'full_name_ar'
   ) THEN
     UPDATE public.kas_allowed_emails
     SET
-      name_ar = 'إدارة الموارد البشرية',
-      name_en = 'Human Resources Department'
+      full_name_ar = 'إدارة الموارد البشرية',
+      full_name_en = 'Human Resources Department'
     WHERE LOWER(email) = 'hr@kas.sa' OR id = 'KAS-EMP-004';
+  ELSIF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'kas_allowed_emails' AND column_name = 'name_ar'
+  ) THEN
+    EXECUTE $sql$
+      UPDATE public.kas_allowed_emails
+      SET
+        name_ar = 'إدارة الموارد البشرية',
+        name_en = 'Human Resources Department'
+      WHERE LOWER(email) = 'hr@kas.sa' OR id = 'KAS-EMP-004'
+    $sql$;
   END IF;
 
   IF EXISTS (

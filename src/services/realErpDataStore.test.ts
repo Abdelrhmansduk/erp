@@ -437,4 +437,34 @@ describe('realErpDataStore (Offline & LocalStorage Persistence)', () => {
     expect(mergedWithRemoteUuid).toHaveLength(1);
     expect(mergedWithRemoteUuid[0].id).toBe('22222222-2222-4222-8222-222222222222');
   });
+
+  it('prepares movement_arrival_flights_matrix payloads cleanly with lossless JSONB payload snapshot', () => {
+    const clean = prepareSupabasePayload('movement_arrival_flights_matrix', {
+      id: 'arr-seed-01',
+      company_id: 'DAR',
+      arrival_date: '2026-12-22',
+      day_label: 'Tue',
+      arrival_time: '21:15',
+      airport: 'الرياض',
+      flight_number: 'SV 861',
+      nationality: 'الفلبين',
+      safir_count: 0,
+      topaz_count: 0,
+      yaqoot_count: 2,
+      rowad_count: 2,
+      total_count: 4,
+      delegate_name: 'Mansour',
+      delegate_email: 'm.rahman.driver@kas.sa',
+      delegate_phone: '0540010064',
+      alert_sent: false,
+      alert_sent_at: '',
+      reception_status: 'مجدولة',
+      notes: '',
+      created_at: '2026-12-22T12:00:00.000Z',
+    });
+    expect(clean.id).toBe('arr-seed-01');
+    expect(clean.flight_number).toBe('SV 861');
+    expect(clean.total_count).toBe(4);
+    expect(clean.payload).toBeDefined();
+  });
 });
