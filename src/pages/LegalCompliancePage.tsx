@@ -9,7 +9,7 @@ import {
 import { Badge } from '../components/ui/Badge';
 import { BusinessIllustration } from '../components/common/BusinessIllustration';
 import { CorporateAvatar } from '../components/common/CorporateAvatar';
-import { realErpDataStore } from '../services/realErpDataStore';
+import { realErpDataStore, isBannedLegacyDemoRecord } from '../services/realErpDataStore';
 import { exportData } from '../services/exportService';
 import { useAppStore } from '../stores/appStore';
 import { 
@@ -30,8 +30,20 @@ export const LegalCompliancePage: React.FC = () => {
   const [selectedUndertaking, setSelectedUndertaking] = useState<SignedUndertakingRecord | null>(null);
 
   useEffect(() => {
-    realErpDataStore.getRecords<SignedUndertakingRecord>('legal_undertakings', DEFAULT_MOCK_UNDERTAKINGS)
-      .then(data => setUndertakings(data));
+    try {
+      window.localStorage.removeItem('ALSULAIM_LEGAL_UNDERTAKINGS_V1');
+    } catch {
+      // ignore
+    }
+    realErpDataStore
+      .getRecords<SignedUndertakingRecord>('legal_undertakings', DEFAULT_MOCK_UNDERTAKINGS)
+      .then((data) =>
+        setUndertakings(
+          (Array.isArray(data) ? data : []).filter(
+            (row) => !isBannedLegacyDemoRecord('legal_undertakings', row)
+          )
+        )
+      );
   }, []);
 
   const filteredUndertakings = undertakings.filter(item => {
@@ -232,7 +244,14 @@ export const LegalCompliancePage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#e0e0e0]">
-                {filteredUndertakings.map((item) => (
+                {filteredUndertakings.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="p-10 text-center text-xs text-[#707070]">
+                      لا توجد إقرارات موقعة حالياً. تظهر في هذا السجل حصراً الإقرارات الإلكترونية الموقعة فعلياً من موظفي المجموعة المعتمدين (@kas.sa).
+                    </td>
+                  </tr>
+                ) : (
+                  filteredUndertakings.map((item) => (
                   <tr key={item.id} className="hover:bg-[#f3f3f3] transition-colors">
                     <td className="p-3.5 font-mono font-bold text-[#141414]">
                       <span className="bg-[#f3f3f3] px-2 py-0.5 rounded text-[11px] font-mono text-[#141414] border border-[#e0e0e0]">
@@ -300,7 +319,8 @@ export const LegalCompliancePage: React.FC = () => {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  ))
+                )}
               </tbody>
             </table>
           </div>

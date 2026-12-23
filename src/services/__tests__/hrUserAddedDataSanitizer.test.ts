@@ -5,7 +5,7 @@ import {
   isDemoOrSimulatedEmployeeRecord,
   sanitizeHrDemoDataPreservingUserAdditions,
 } from '../hrUserAddedDataSanitizer';
-import { realErpDataStore } from '../realErpDataStore';
+import { realErpDataStore, isBannedLegacyDemoRecord } from '../realErpDataStore';
 
 describe('HR Demo Sanitizer & User-Added Data Inspector', () => {
   beforeEach(() => {
@@ -115,5 +115,30 @@ describe('HR Demo Sanitizer & User-Added Data Inspector', () => {
     expect(empCat?.items[0].primaryLabel).toContain('نواف الدوسري');
     expect(leaveCat?.count).toBe(1);
     expect(leaveCat?.items[0].primaryLabel).toContain('نواف الدوسري');
+  });
+
+  it('permanently blocks all 5 legacy mock legal undertakings while preserving real @kas.sa employee undertakings', () => {
+    expect(
+      isBannedLegacyDemoRecord('legal_undertakings', {
+        id: 'SIGN-2026-003',
+        employee_name: 'فهد العتيبي',
+        username: 'fahad_shelter',
+        compliance_hash: 'SA-COMPLIANCE-SHL-4102',
+      })
+    ).toBe(true);
+    expect(
+      isBannedLegacyDemoRecord('legal_undertakings', {
+        id: 'random-cloud-uuid',
+        payload: { username: 'sara_crm', compliance_hash: 'SA-COMPLIANCE-CRM-5520' },
+      })
+    ).toBe(true);
+    expect(
+      isBannedLegacyDemoRecord('legal_undertakings', {
+        id: 'UND-1760000000',
+        employee_name: 'عبدالرحمن أبو سالف',
+        username: 'a.salif.dev',
+        compliance_hash: 'A8F991C2B01E4432FF1098CC',
+      })
+    ).toBe(false);
   });
 });

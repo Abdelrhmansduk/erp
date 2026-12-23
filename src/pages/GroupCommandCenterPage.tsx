@@ -2,6 +2,7 @@ import i18n from '../i18n/config';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useCompany } from '../contexts/CompanyContext';
 import { useImpersonation } from '../contexts/ImpersonationContext';
+import { useAppStore } from '../stores/appStore';
 import { CompanyId } from '../types';
 import { BusinessIllustration } from '../components/common/BusinessIllustration';
 import { CorporateAvatar } from '../components/common/CorporateAvatar';
@@ -11,6 +12,7 @@ import { Building2, UserCheck, ShieldCheck, ArrowLeft, Check, X, ShieldAlert, Us
 
 export const GroupCommandCenterPage: React.FC = () => {
   const { companies: allVisibleCompanies, activeCompanyId, setActiveCompanyId } = useCompany();
+  const { setActiveTab } = useAppStore();
   // KAS Trading information & data appear ONLY inside KAS — never in the general Group Recruitment Command Center
   const companies = React.useMemo(
     () =>
@@ -215,6 +217,16 @@ export const GroupCommandCenterPage: React.FC = () => {
               <div className="text-[10px] text-[#141414] leading-tight">رئيس مجلس الإدارة</div>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('contract-management-system', 'نظام وتقرير العقود السارية')}
+            className="button-white-pill"
+            style={{ fontSize: '12px', padding: '6px 18px', minHeight: '38px' }}
+          >
+            <Layers className="w-4 h-4 ml-1 text-[#141414]" />
+            <span>نظام وتقرير العقود السارية (2,060 عقد)</span>
+          </button>
 
           <button
             type="button"

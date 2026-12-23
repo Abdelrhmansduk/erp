@@ -104,6 +104,19 @@ const KNOWN_DEMO_RECORD_IDS_BY_TABLE: Record<string, Set<string>> = {
     'ENPS-RES-106',
   ]),
   hr_career_job_postings: new Set(['JOB-POST-01', 'JOB-POST-02', 'JOB-POST-03']),
+  legal_undertakings: new Set([
+    'SIGN-2026-001',
+    'SIGN-2026-002',
+    'SIGN-2026-003',
+    'SIGN-2026-004',
+    'SIGN-2026-005',
+  ]),
+  activity_log: new Set(['LOG-9001', 'LOG-9002', 'LOG-9003', 'LOG-9004', 'LOG-9005', 'LOG-9006']),
+  activity_logs: new Set(['LOG-9001', 'LOG-9002', 'LOG-9003', 'LOG-9004', 'LOG-9005', 'LOG-9006']),
+  branch_communications: new Set(['m-1', 'm-2', 'm-3', 'tr-101', 'tr-102']),
+  group_dispatches: new Set(['d-1', 'd-2', 'd-3']),
+  unified_correspondence: new Set(['MEMO-101', 'MEMO-102', 'MEMO-103', 'MEMO-104']),
+  website_visitors: new Set(['VIS-101', 'VIS-102', 'VIS-103', 'VIS-104', 'VIS-105']),
 };
 
 const FAKE_DEMO_BIOMETRIC_DEVICE_IDS = new Set([

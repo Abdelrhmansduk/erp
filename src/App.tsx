@@ -81,6 +81,7 @@ const UnifiedCommunicationCenterPage = lazyWithRetry(() => import('./pages/Unifi
 const MicrosoftIntegrationCenterPage = lazyWithRetry(() => import('./pages/MicrosoftIntegrationCenterPage').then(m => ({ default: m.MicrosoftIntegrationCenterPage })));
 
 const RecruitmentContractsPage = lazyWithRetry(() => import('./pages/RecruitmentContractsPage').then(m => ({ default: m.RecruitmentContractsPage })));
+const ContractManagementSystemPage = lazyWithRetry(() => import('./pages/ContractManagementSystemPage').then(m => ({ default: m.ContractManagementSystemPage })));
 const MusanedIntegrationPlanPage = lazyWithRetry(() => import('./pages/MusanedIntegrationPlanPage').then(m => ({ default: m.MusanedIntegrationPlanPage })));
 const GovIntegrationHubPage = lazyWithRetry(() => import('./pages/GovIntegrationHubPage').then(m => ({ default: m.GovIntegrationHubPage })));
 const RentContractsPage = lazyWithRetry(() => import('./pages/RentContractsPage').then(m => ({ default: m.RentContractsPage })));
@@ -93,6 +94,7 @@ const ShelterSuitePortalPage = lazyWithRetry(() => import('./pages/ShelterSuiteP
 const EwaaStandalonePortalPage = lazyWithRetry(() => import('./pages/EwaaStandalonePortalPage').then(m => ({ default: m.EwaaStandalonePortalPage })));
 const SponsorshipTransferPage = lazyWithRetry(() => import('./pages/SponsorshipTransferPage').then(m => ({ default: m.SponsorshipTransferPage })));
 const TravelPage = lazyWithRetry(() => import('./pages/TravelPage').then(m => ({ default: m.TravelPage })));
+const FleetAndMovementHubPage = lazyWithRetry(() => import('./pages/FleetAndMovementHubPage').then(m => ({ default: m.FleetAndMovementHubPage })));
 const ComplaintsPage = lazyWithRetry(() => import('./pages/ComplaintsPage').then(m => ({ default: m.ComplaintsPage })));
 const HospitalityPage = lazyWithRetry(() => import('./pages/HospitalityPage').then(m => ({ default: m.HospitalityPage })));
 const OfficesPage = lazyWithRetry(() => import('./pages/OfficesPage').then(m => ({ default: m.OfficesPage })));
@@ -614,6 +616,10 @@ const MainContent: React.FC = () => {
       case 'branches':
         return <BranchDepartmentsPage />;
 
+      case 'contract-management-system':
+      case 'active-contracts-report':
+        return <ContractManagementSystemPage />;
+
       case 'recruitment-contracts':
       case 'create-contract':
       case 'current-contracts':
@@ -728,6 +734,17 @@ const MainContent: React.FC = () => {
       case 'logistics':
       case 'airport-reception':
         return <TravelPage />;
+
+      case 'fleet-movement':
+      case 'arrival-matrix':
+      case 'worker-handover-schedules':
+      case 'driver-trips':
+      case 'ansam-intercity':
+      case 'amyal-tickets':
+      case 'fleet-vehicles':
+      case 'fleet-compliance':
+      case 'fleet-maintenance':
+        return <FleetAndMovementHubPage initialRouteTab={activeTab} />;
 
       case 'complaints':
       case 'complaints-list':

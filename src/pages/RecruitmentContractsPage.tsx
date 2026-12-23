@@ -1436,6 +1436,19 @@ export const RecruitmentContractsPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() =>
+                useAppStore
+                  .getState()
+                  .setActiveTab('contract-management-system', 'نظام إدارة العقود والتقرير التنفيذي')
+              }
+              className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#141414] text-[#ffffff] border border-[#141414] flex items-center gap-1.5 transition-all cursor-pointer"
+              title="فتح نظام إدارة العقود السارية والتقرير الإحصائي التنفيذي للشركات الأربع"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>نظام إدارة العقود والتقرير التنفيذي (2,060)</span>
+            </button>
             {activeUrgentBucket !== 'none' && (
               <button
                 type="button"

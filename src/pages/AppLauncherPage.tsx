@@ -168,6 +168,20 @@ const ALL_SYSTEM_APPS: AppTile[] = [
   // 2. Operations & Recruitment (النظام المالي والمحاسبي الموحد - العمليات والاستقدام والتأجير)
   // ============================================================================
   {
+    id: 'contract-management-system',
+    titleKey: 'contract-management-system',
+    defaultTitle: 'نظام إدارة العقود السارية والتقرير الإحصائي التنفيذي',
+    subKey: 'contractManagementSystemSub',
+    defaultSubtitle: 'إحصاءات وإدارة العقود السارية للشركات الأربع حسب الجنس والمدد (<60، >60، >90، ومطلوب تأكيد الوصول) مع طباعة PDF وExcel.',
+    icon: FileSpreadsheet,
+    emoji: '',
+    href: 'contract-management-system',
+    category: 'operations',
+    categoryLabel: 'الاستقدام • نظام إدارة العقود',
+    smaccCode: 'OPS-00',
+    metricBadge: '2,060 عقد ساري'
+  },
+  {
     id: 'recruitment-contracts',
     titleKey: 'recruitment-contracts',
     defaultTitle: '١. عقود الاستقدام الموثقة (مساند)',
@@ -1339,6 +1353,8 @@ export const AppLauncherPage: React.FC<AppLauncherPageProps> = ({ onSelectApp })
       'etmad',
     ]);
     const recOnlyHrefs = new Set([
+      'contract-management-system',
+      'active-contracts-report',
       'recruitment-contracts',
       'create-contract',
       'current-contracts',

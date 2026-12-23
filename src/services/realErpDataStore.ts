@@ -205,6 +205,61 @@ export function setDataMode(mode: ErpDataMode): void {
 
 const inMemoryStoreCache = new Map<string, any[]>();
 
+const BANNED_LEGACY_DEMO_IDS_BY_TABLE: Record<string, ReadonlySet<string>> = {
+  legal_undertakings: new Set([
+    'SIGN-2026-001',
+    'SIGN-2026-002',
+    'SIGN-2026-003',
+    'SIGN-2026-004',
+    'SIGN-2026-005',
+  ]),
+  activity_log: new Set(['LOG-9001', 'LOG-9002', 'LOG-9003', 'LOG-9004', 'LOG-9005', 'LOG-9006']),
+  activity_logs: new Set(['LOG-9001', 'LOG-9002', 'LOG-9003', 'LOG-9004', 'LOG-9005', 'LOG-9006']),
+  branch_communications: new Set(['m-1', 'm-2', 'm-3', 'tr-101', 'tr-102']),
+  group_dispatches: new Set(['d-1', 'd-2', 'd-3']),
+  unified_correspondence: new Set(['MEMO-101', 'MEMO-102', 'MEMO-103', 'MEMO-104']),
+  website_visitors: new Set(['VIS-101', 'VIS-102', 'VIS-103', 'VIS-104', 'VIS-105']),
+  visitor_cv_requests: new Set(['CV-1', 'CV-2', 'CV-3']),
+};
+
+const BANNED_LEGACY_LEGAL_HASHES = new Set([
+  'SA-COMPLIANCE-ADMIN-8821',
+  'SA-COMPLIANCE-OPS-9932',
+  'SA-COMPLIANCE-SHL-4102',
+  'SA-COMPLIANCE-FIN-7719',
+  'SA-COMPLIANCE-CRM-5520',
+]);
+
+const BANNED_LEGACY_LEGAL_USERNAMES = new Set([
+  'admin',
+  'abdelfattah_ops',
+  'fahad_shelter',
+  'mohammed',
+  'sara_crm',
+]);
+
+export function isBannedLegacyDemoRecord(entityOrTableKey: string, row: any): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const idStr = String(row.id || '').trim();
+  const idSet = BANNED_LEGACY_DEMO_IDS_BY_TABLE[entityOrTableKey];
+  if (idSet && idSet.has(idStr)) return true;
+
+  if (entityOrTableKey === 'legal_undertakings') {
+    const unpacked = row.payload && typeof row.payload === 'object' ? { ...row.payload, ...row } : row;
+    const hash = String(unpacked.compliance_hash || '').trim().toUpperCase();
+    const sigUrl = String(unpacked.signature_data_url || '').trim();
+    const uname = String(unpacked.username || '').trim().toLowerCase();
+    const natId = String(unpacked.national_id || '').trim();
+    if (hash.startsWith('SA-COMPLIANCE-') || BANNED_LEGACY_LEGAL_HASHES.has(hash)) return true;
+    if (sigUrl.startsWith('BIOMETRIC_TOUCH_ID_AUTHORIZED_177219')) return true;
+    if (BANNED_LEGACY_LEGAL_USERNAMES.has(uname)) return true;
+    if (['1012345678', '1092837410', '1088273641', '1077283940', '1066283910'].includes(natId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function getLocalStore<T>(key: string, initialSeed: T[] = []): T[] {
   const isTestRuntime = (import.meta as any)?.env?.MODE === 'test';
   try {
@@ -226,8 +281,18 @@ function getLocalStore<T>(key: string, initialSeed: T[] = []): T[] {
       }
       return defaultData;
     }
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
+    const rawParsed = JSON.parse(raw);
+    if (Array.isArray(rawParsed)) {
+      const parsed = rawParsed.filter((item) => !isBannedLegacyDemoRecord(key, item));
+      if (parsed.length !== rawParsed.length) {
+        localStorage.setItem(
+          STORAGE_PREFIX + key,
+          encryptStoragePayload(JSON.stringify(parsed))
+        );
+        if (!isTestRuntime && erpIndexedStorage.isIndexedDbSupported()) {
+          void erpIndexedStorage.setIdbOnlyAsync(STORAGE_PREFIX + key, parsed);
+        }
+      }
       if (!isTestRuntime) {
         inMemoryStoreCache.set(key, parsed);
       }
@@ -493,7 +558,23 @@ function unpackRowPayload(row: any): Record<string, any> {
 }
 
 function normalizeRemoteRows(tableName: string, rows: any[]): any[] {
-  const unpacked = rows.map((r) => unpackRowPayload(r));
+  const rawUnpacked = rows.map((r) => unpackRowPayload(r));
+  const bannedRemoteIds: string[] = [];
+  const unpacked = rawUnpacked.filter((r) => {
+    if (isBannedLegacyDemoRecord(tableName, r)) {
+      if (r?.id) bannedRemoteIds.push(String(r.id));
+      return false;
+    }
+    return true;
+  });
+  if (
+    bannedRemoteIds.length > 0 &&
+    !isDummySupabase &&
+    !isSupabaseCircuitOpen() &&
+    canSyncEntityWithCloud(tableName, tableName, 'write')
+  ) {
+    void supabase.from(tableName).delete().in('id', bannedRemoteIds);
+  }
   if (tableName === 'hr_interview_schedules' || tableName === 'executive_interview_schedules') {
     return unpacked.map((r) => ({
       ...r,
@@ -1748,6 +1829,12 @@ const DEMO_TABLES_TO_PURGE = [
   'crm_promo_referrals', 'promo-referrals',
   'crm_csat_surveys', 'csat-surveys',
   'crm_group_websites',
+  'legal_undertakings',
+  'branch_communications',
+  'group_dispatches',
+  'unified_correspondence',
+  'website_visitors',
+  'visitor_cv_requests',
 ];
 
 function runOneTimeZeroDemoMigration(): void {
@@ -2149,7 +2236,8 @@ export const realErpDataStore = {
       if (currentLocal.length === 0) {
         const idbRows = await erpIndexedStorage.getIdbOnlyAsync<T[]>(STORAGE_PREFIX + entityKey);
         if (Array.isArray(idbRows) && idbRows.length > 0) {
-          saveLocalStore(entityKey, idbRows);
+          const cleanIdbRows = idbRows.filter((item) => !isBannedLegacyDemoRecord(entityKey, item));
+          saveLocalStore(entityKey, cleanIdbRows);
         }
       }
     }

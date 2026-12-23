@@ -807,7 +807,7 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     defaultTabTitle: 'بوابة حركة النقل ورحلات المطار والتوصيل',
     branch: 'حركة النقل - الرياض',
     suffixCode: 'driver',
-    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'profile'],
+    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
   },
   {
     serial: 64,
@@ -823,7 +823,7 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     defaultTabTitle: 'بوابة حركة النقل ورحلات المطار والتوصيل',
     branch: 'حركة النقل - الرياض',
     suffixCode: 'driver',
-    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'profile'],
+    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
   },
   {
     serial: 65,
@@ -839,7 +839,7 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     defaultTabTitle: 'بوابة حركة النقل ورحلات المطار والتوصيل',
     branch: 'حركة النقل - الرياض',
     suffixCode: 'driver',
-    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'profile'],
+    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
   },
   {
     serial: 66,
@@ -855,7 +855,7 @@ export const KAS_ALLOWED_EMPLOYEES: KasAllowedEmployee[] = [
     defaultTabTitle: 'بوابة حركة النقل ورحلات المطار والتوصيل',
     branch: 'حركة النقل - الرياض',
     suffixCode: 'driver',
-    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'profile'],
+    allowedTabsOverride: ['travel', 'arrival-flights', 'deportation-flights', 'airport-reception', 'fleet-movement', 'arrival-matrix', 'worker-handover-schedules', 'driver-trips', 'profile'],
   },
 
   // ─── 8أ. قطاع الأميال المستقل — شركة كاس للتجارة (.imal — منفصل عن معرض السيارات) ──

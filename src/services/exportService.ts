@@ -71,6 +71,159 @@ export const SECTION_CONFIGS: Record<string, SectionExportConfig> = {
     ]
   },
 
+  active_contracts_matrix: {
+    sectionTitle: 'عدد العقود السارية حسب نوع العقد والشركات والمدد الزمنية',
+    headers: [
+      'الشركة',
+      'الجنس',
+      'أقل من 60 يوم',
+      'أكثر من 60 يوم',
+      'أكثر من 90 يوم',
+      'مطلوب تأكيد الوصول',
+      'الإجمالي الكلي',
+    ],
+    dataMapper: (r: any) => [
+      r.company_name || '',
+      r.gender_label || '',
+      Number(r.under_60 ?? 0),
+      Number(r.over_60 ?? 0),
+      Number(r.over_90 ?? 0),
+      Number(r.arrival_confirmation_required ?? 0),
+      Number(r.total ?? 0),
+    ],
+  },
+
+  arrival_flights_matrix: {
+    sectionTitle: 'جدول مواعيد الوصول الموحد (السفير - توباز - ياقوت - الرواد)',
+    headers: ['التاريخ', 'الساعة', 'المطار', 'رقم الرحلة', 'الجنسية', 'السفير', 'توباز', 'ياقوت', 'الرواد', 'الإجمالي', 'المندوب'],
+    dataMapper: (r: any) => {
+      const safir = Number(r.safir_count || 0);
+      const topaz = Number(r.topaz_count || 0);
+      const yaqoot = Number(r.yaqoot_count || 0);
+      const rowad = Number(r.rowad_count || 0);
+      const total = Number(r.total_count ?? safir + topaz + yaqoot + rowad);
+      const dtLabel = r.day_label ? `${r.arrival_date} ${r.day_label}` : r.arrival_date || '';
+      return [
+        dtLabel,
+        r.arrival_time || '',
+        r.airport || '',
+        r.flight_number || '',
+        r.nationality || '',
+        safir || '',
+        topaz || '',
+        yaqoot || '',
+        rowad || '',
+        total,
+        r.delegate_name || 'غير معين',
+      ];
+    },
+  },
+
+  movement_schedules: {
+    sectionTitle: 'جدول مواعيد استلام وتسليم العاملات وإشعارات السائق وسكن الإيواء',
+    headers: ['رقم المهمة', 'التاريخ', 'الساعة', 'اسم العاملة', 'الجنسية', 'رقم الجواز', 'مكتب الاستقدام', 'نوع الحركة', 'الوجهة', 'السائق المكلف', 'السيارة', 'حالة تجهيز السكن', 'حالة التنفيذ'],
+    dataMapper: (r: any) => [
+      r.schedule_code || r.id || '',
+      r.scheduled_date || '',
+      r.scheduled_time || '',
+      r.worker_name || '',
+      r.nationality || '',
+      r.passport_number || '',
+      r.recruitment_office_name || '',
+      r.movement_type || '',
+      r.destination_location || '',
+      r.driver_name || '',
+      r.vehicle_plate || '',
+      r.shelter_prep_status || '',
+      r.status || 'مجدول',
+    ],
+  },
+
+  ansam_intercity: {
+    sectionTitle: 'كشف التسفير الداخلي للنقل الجماعي - مكتب أنسام الرحيل',
+    headers: ['رقم الإيصال / التذكرة', 'اسم العاملة', 'الجنسية', 'رقم الجواز', 'مكتب الاستقدام', 'تاريخ تسليم أنسام الرحيل', 'الساعة', 'السائق المسلم', 'من مدينة', 'إلى مدينة', 'اسم العميل', 'جوال العميل', 'قيمة التذكرة (⃁)', 'حالة التسليم'],
+    dataMapper: (r: any) => [
+      r.receipt_no || r.id || '',
+      r.worker_name || '',
+      r.nationality || '',
+      r.passport_number || '',
+      r.recruitment_office_name || '',
+      r.handed_to_ansam_date || '',
+      r.handed_to_ansam_time || '',
+      r.delivering_driver_name || '',
+      r.departure_city || 'الرياض',
+      r.destination_city || '',
+      r.client_name || '',
+      r.client_phone || '',
+      Number(r.ticket_cost_sar || 0),
+      r.ansam_status || '',
+    ],
+  },
+
+  amyal_tickets: {
+    sectionTitle: 'كشف تذاكر السفر الصادرة تبع أميال',
+    headers: ['مرجع التذكرة', 'رقم الحجز PNR', 'رقم التذكرة', 'تصنيف الرحلة', 'اسم العاملة', 'رقم الجواز', 'مكتب الاستقدام', 'شركة الطيران', 'من', 'إلى', 'تاريخ الرحلة', 'الوقت', 'قيمة التذكرة (⃁)', 'الحالة'],
+    dataMapper: (r: any) => [
+      r.ticket_ref || r.id || '',
+      r.pnr_code || '',
+      r.ticket_number || '',
+      r.ticket_scope || '',
+      r.worker_name || '',
+      r.passport_number || '',
+      r.recruitment_office_name || '',
+      r.airline || '',
+      r.from_city || '',
+      r.to_city || '',
+      r.flight_date || '',
+      r.flight_time || '',
+      Number(r.ticket_cost_sar || 0),
+      r.status || '',
+    ],
+  },
+
+  fleet_vehicles: {
+    sectionTitle: 'كشف حصر وتصنيف السيارات والتأمين والفحص الدوري ورخص السير وشريحة واعي',
+    headers: ['كود السيارة', 'رقم اللوحة', 'النوع والموديل', 'سنة الصنع', 'تصنيف الملكية', 'تصنيف الصيانة', 'شركة التأمين', 'انتهاء التأمين', 'انتهاء الفحص الدوري', 'انتهاء رخصة السير', 'رقم شريحة واعي', 'حالة شريحة واعي', 'سقف واعي (⃁)', 'السائق المستلم', 'العداد (كم)'],
+    dataMapper: (r: any) => [
+      r.vehicle_code || r.id || '',
+      r.plate_number || '',
+      r.make_model || '',
+      r.model_year || '',
+      r.ownership_category === 'BANK' ? `تابعة للبنك (${r.bank_name || ''})` : 'تابعة للشركة',
+      r.maintenance_scope === 'OUTSIDE_PETROMIN' ? 'خارج نطاق بترومين' : 'تابعة لشركة بترومين',
+      r.insurance_company || '',
+      r.insurance_expiry || '',
+      r.mvpi_expiry || '',
+      r.license_expiry || '',
+      r.waaie_chip_number || 'غير مسجلة',
+      r.waaie_chip_status || '',
+      Number(r.waaie_monthly_limit_sar || 0),
+      r.assigned_driver_name || '',
+      Number(r.current_odometer_km || 0),
+    ],
+  },
+
+  fleet_maintenance: {
+    sectionTitle: 'سجل صيانة السيارات - بترومين وخارج نطاق بترومين',
+    headers: ['رقم الأمر', 'التاريخ', 'رقم اللوحة', 'السيارة', 'قناة الصيانة', 'المركز / الورشة', 'رقم أمر العمل / الفاتورة', 'نوع الخدمة', 'عداد الدخول (كم)', 'عداد الصيانة القادمة (كم)', 'التكلفة قبل الضريبة (⃁)', 'الضريبة (⃁)', 'الإجمالي (⃁)', 'الحالة'],
+    dataMapper: (r: any) => [
+      r.order_no || r.id || '',
+      r.service_date || '',
+      r.plate_number || '',
+      r.make_model || '',
+      r.maintenance_channel || '',
+      r.workshop_or_branch_name || '',
+      r.work_order_or_invoice_no || '',
+      r.service_type || '',
+      Number(r.odometer_km || 0),
+      Number(r.next_due_km || 0),
+      Number(r.cost_before_vat || 0),
+      Number(r.vat_amount || 0),
+      Number(r.total_cost_sar || 0),
+      r.status || 'مكتمل',
+    ],
+  },
+
   marketing_campaigns: {
     sectionTitle: 'تقرير الحملات الإعلانية الممولة والعائد على الإنفاق (ROAS)',
     headers: ['كود الحملة', 'اسم الحملة', 'الشركة', 'المنصة الإعلانية', 'الميزانية (⃁)', 'المنصرف (⃁)', 'النقرات', 'نسبة CTR', 'العملاء المحتملون', 'العقود المغلقة', 'تكلفة العقد CPA (⃁)', 'العائد ROAS', 'توصية المحلل'],

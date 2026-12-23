@@ -20,6 +20,8 @@ export const SLUG_ARABIC_TITLES: Record<string, string> = {
   'cost-centers': 'مراكز التكلفة وتوزيع المشاريع',
   custodies: 'العهد النقدية والعينية للموظفين',
   recruitment: 'إدارة عقود الاستقدام الموحدة (مساند)',
+  'contract-management-system': 'نظام إدارة العقود السارية والتقرير الإحصائي التنفيذي',
+  'active-contracts-report': 'تقرير العقود السارية حسب الشركات والمدد الزمنية',
   'recruitment-contracts': 'عقود الاستقدام الموثقة (مساند)',
   'new-recruitment-contract': 'إنشاء عقد استقدام مساند جديد',
   'current-contracts': 'عقود الاستقدام السارية',

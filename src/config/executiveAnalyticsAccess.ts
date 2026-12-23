@@ -78,6 +78,8 @@ export const KHALID_ALLOWED_ANALYTICS_TABS: ReadonlySet<string> = new Set([
   'financial-reports',
   'sales-reports',
   'recruitment-reports',
+  'contract-management-system',
+  'active-contracts-report',
   'ifrs-engine',
   'income-statement',
   'balance-sheet',
