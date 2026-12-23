@@ -216,6 +216,7 @@ export interface HospDevice {
 export interface HospPairingCode {
   code: string;
   expires_at: string;
+  is_permanent?: boolean;
 }
 
 export interface HospArchiveResult {
@@ -321,6 +322,7 @@ export interface HospBootstrap {
 
 export interface HospPairResult extends HospBootstrap {
   device_token: string;
+  permanent_code?: string;
 }
 
 /* ---------- Orders, KDS, Delivery & Monthly Accounting ---------- */

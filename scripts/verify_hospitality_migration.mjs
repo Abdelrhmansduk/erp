@@ -20,6 +20,7 @@ const MIGRATIONS = [
   'supabase/migrations/20261219000000_unified_group_main_kitchen.sql',
   'supabase/migrations/20261220000000_hospitality_add_company_engine.sql',
   'supabase/migrations/20261221170000_link_module_visibility_to_hospitality_rls.sql',
+  'supabase/migrations/20261223213000_persistent_tablet_barcode_and_session.sql',
 ];
 const db = new PGlite({ extensions: { pgcrypto } });
 
@@ -194,7 +195,19 @@ check('bootstrap includes location + menu', paired.location?.name === 'Office 20
 check('bootstrap hides unit_cost from tablets', !('unit_cost' in paired.menu.items[0]));
 check('bootstrap returns topics', !!paired.topics.company && !!paired.topics.location);
 
-await as('service_role', null, () => expectError('pairing code single use', () => db.query(`SELECT public.hosp_pair_device($1)`, [code]), /expired or already used/));
+// Permanent barcode & non-disconnecting active token checks:
+const codeAgain = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_issue_pairing_code($1, 'a.salif.dev@kas.sa', 'HOLDING') AS r`, [ids.dev])).r.code);
+check('re-opening barcode returns identical permanent code without changing', codeAgain === code, `${code} === ${codeAgain}`);
+
+const repairedSameTablet = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_pair_device($1, '1.0.1') AS r`, [code])).r);
+check('re-scanning permanent barcode keeps identical active device_token (zero disconnect)', repairedSameTablet.device_token === token);
+
+const rotatedCode = await as('service_role', null, async () =>
+  (await one(`SELECT public.hosp_admin_issue_pairing_code($1, 'a.salif.dev@kas.sa', 'HOLDING', TRUE) AS r`, [ids.dev])).r.code);
+check('explicit force-rotate generates new barcode while keeping paired tablet token alive', rotatedCode !== code && rotatedCode.length === 12);
+await as('service_role', null, () => expectError('old rotated barcode rejected after explicit force-rotate', () => db.query(`SELECT public.hosp_pair_device($1)`, [code]), /expired or already used/));
 await as('service_role', null, async () => {
   const hb = (await one(`SELECT public.hosp_device_heartbeat($1) AS r`, [token])).r;
   check('heartbeat with valid token', hb.ok === true);

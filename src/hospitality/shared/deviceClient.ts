@@ -21,9 +21,125 @@ import type {
 import { classifyHospError, normalizeClaimCode, normalizePairingCode } from './hospitalityLogic';
 import { enqueueHospitalityAction, flushHospitalityOfflineQueue } from './hospOfflineQueue';
 
-export const HOSP_APP_VERSION = '0.2.0';
+export const HOSP_APP_VERSION = '0.3.0';
 const TOKEN_STORAGE_KEY = 'kas-hosp-device-token';
+const PERMANENT_CODE_STORAGE_KEY = 'kas-hosp-permanent-code';
+const BOOTSTRAP_CACHE_KEY = 'kas-hosp-bootstrap-cache-v1';
+const SELF_CLAIM_STORAGE_KEY = 'kas-hosp-self-claim-v1';
 const SESSION_STORAGE_KEY = 'kas-hosp-guest-session-id';
+const TOKEN_COOKIE_NAME = 'kas_hosp_device_token';
+const CODE_COOKIE_NAME = 'kas_hosp_permanent_code';
+const VAULT_DB_NAME = 'kas_hosp_device_vault_v1';
+const VAULT_STORE_NAME = 'credentials';
+
+function readCookieValue(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  try {
+    const prefix = `${name}=`;
+    const parts = document.cookie.split(';');
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        const val = decodeURIComponent(trimmed.slice(prefix.length)).trim();
+        return val || null;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeCookieValue(name: string, value: string | null): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const secureFlag =
+      typeof window !== 'undefined' && window.location?.protocol === 'https:' ? '; Secure' : '';
+    if (value) {
+      // 10-year first-party persistent cookie so iPad Safari / Android Chrome never drops the pairing
+      document.cookie = `${name}=${encodeURIComponent(value)}; Max-Age=315360000; Path=/; SameSite=Lax${secureFlag}`;
+    } else {
+      document.cookie = `${name}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag}`;
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function openVaultDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(VAULT_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(VAULT_STORE_NAME)) {
+          db.createObjectStore(VAULT_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeVaultRecord(key: string, value: string | null): Promise<void> {
+  const db = await openVaultDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(VAULT_STORE_NAME);
+      if (value) store.put(value, key);
+      else store.delete(key);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+async function readVaultRecord(key: string): Promise<string | null> {
+  const db = await openVaultDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_STORE_NAME, 'readonly');
+      const req = tx.objectStore(VAULT_STORE_NAME).get(key);
+      req.onsuccess = () => {
+        db.close();
+        resolve(typeof req.result === 'string' && req.result ? req.result : null);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+function requestPersistentTabletStorage(): void {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      void navigator.storage.persist();
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export class HospDeviceRevokedError extends Error {
   constructor(message = 'hosp: device revoked or unknown') {
@@ -50,10 +166,21 @@ export function getHospClient(): SupabaseClient {
 
 export function readDeviceToken(): string | null {
   try {
-    return localStorage.getItem(TOKEN_STORAGE_KEY);
+    const fromLs = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (fromLs) return fromLs;
   } catch {
-    return null;
+    // ignore
   }
+  const fromCookie = readCookieValue(TOKEN_COOKIE_NAME);
+  if (fromCookie) {
+    try {
+      localStorage.setItem(TOKEN_STORAGE_KEY, fromCookie);
+    } catch {
+      // ignore
+    }
+    return fromCookie;
+  }
+  return null;
 }
 
 function writeDeviceToken(token: string | null): void {
@@ -63,6 +190,97 @@ function writeDeviceToken(token: string | null): void {
   } catch {
     // ignore
   }
+  writeCookieValue(TOKEN_COOKIE_NAME, token);
+  void writeVaultRecord(TOKEN_STORAGE_KEY, token);
+  if (token) requestPersistentTabletStorage();
+}
+
+export function readSavedPairingCode(): string | null {
+  try {
+    const fromLs = localStorage.getItem(PERMANENT_CODE_STORAGE_KEY);
+    if (fromLs) return normalizePairingCode(fromLs);
+  } catch {
+    // ignore
+  }
+  const fromCookie = readCookieValue(CODE_COOKIE_NAME);
+  if (fromCookie) {
+    const norm = normalizePairingCode(fromCookie);
+    try {
+      localStorage.setItem(PERMANENT_CODE_STORAGE_KEY, norm);
+    } catch {
+      // ignore
+    }
+    return norm;
+  }
+  return null;
+}
+
+function writeSavedPairingCode(code: string | null): void {
+  const norm = code ? normalizePairingCode(code) : null;
+  try {
+    if (norm) localStorage.setItem(PERMANENT_CODE_STORAGE_KEY, norm);
+    else localStorage.removeItem(PERMANENT_CODE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  writeCookieValue(CODE_COOKIE_NAME, norm);
+  void writeVaultRecord(PERMANENT_CODE_STORAGE_KEY, norm);
+}
+
+export function readCachedBootstrap(): HospBootstrap | null {
+  try {
+    const raw = localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as HospBootstrap;
+    return parsed && parsed.device?.id && parsed.company?.company_id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedBootstrap(data: HospBootstrap | null): void {
+  try {
+    if (data) localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(data));
+    else localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Hydrates `localStorage` + cookies from IndexedDB vault if Safari ITP or browser memory
+ * evicted `localStorage`, ensuring paired tablets never drop back to the barcode screen.
+ */
+export async function hydrateDeviceCredentialsFromVault(): Promise<{
+  token: string | null;
+  permanentCode: string | null;
+}> {
+  let token = readDeviceToken();
+  let permanentCode = readSavedPairingCode();
+
+  if (!token) {
+    const vaultToken = await readVaultRecord(TOKEN_STORAGE_KEY);
+    if (vaultToken) {
+      writeDeviceToken(vaultToken);
+      token = vaultToken;
+    }
+  } else {
+    void writeVaultRecord(TOKEN_STORAGE_KEY, token);
+    writeCookieValue(TOKEN_COOKIE_NAME, token);
+  }
+
+  if (!permanentCode) {
+    const vaultCode = await readVaultRecord(PERMANENT_CODE_STORAGE_KEY);
+    if (vaultCode) {
+      writeSavedPairingCode(vaultCode);
+      permanentCode = normalizePairingCode(vaultCode);
+    }
+  } else {
+    void writeVaultRecord(PERMANENT_CODE_STORAGE_KEY, permanentCode);
+    writeCookieValue(CODE_COOKIE_NAME, permanentCode);
+  }
+
+  return { token, permanentCode };
 }
 
 export function readStoredSessionId(): string | null {
@@ -84,6 +302,8 @@ export function writeStoredSessionId(sessionId: string | null): void {
 
 export function forgetDevice(): void {
   writeDeviceToken(null);
+  writeSavedPairingCode(null);
+  writeCachedBootstrap(null);
   writeStoredSessionId(null);
 }
 
@@ -97,7 +317,51 @@ function isNetworkFailure(err: unknown): boolean {
   return classifyHospError(err) === 'network';
 }
 
-async function callDeviceGateway<T>(body: Record<string, unknown>): Promise<T> {
+let silentRePairInFlight: Promise<string | null> | null = null;
+
+async function trySilentAutoHealToken(): Promise<string | null> {
+  const savedCode = readSavedPairingCode();
+  if (!savedCode || savedCode.length !== 12) return null;
+  if (silentRePairInFlight) return silentRePairInFlight;
+
+  silentRePairInFlight = (async () => {
+    try {
+      const resp = await fetch('/api/hospitality-device', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'pair',
+          code: savedCode,
+          appVersion: HOSP_APP_VERSION,
+        }),
+      });
+      const payload = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        data?: HospPairResult;
+      } | null;
+      if (resp.ok && payload?.ok && payload.data?.device_token) {
+        writeDeviceToken(payload.data.device_token);
+        if (payload.data.permanent_code) {
+          writeSavedPairingCode(payload.data.permanent_code);
+        }
+        const { device_token: _omit, permanent_code: _omitCode, ...bootstrap } = payload.data;
+        void _omit;
+        void _omitCode;
+        writeCachedBootstrap(bootstrap);
+        return payload.data.device_token;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      silentRePairInFlight = null;
+    }
+  })();
+
+  return silentRePairInFlight;
+}
+
+async function callDeviceGateway<T>(body: Record<string, unknown>, allowAutoHeal = true): Promise<T> {
   let resp: Response;
   try {
     resp = await fetch('/api/hospitality-device', {
@@ -113,7 +377,14 @@ async function callDeviceGateway<T>(body: Record<string, unknown>): Promise<T> {
   if (!resp.ok || !payload || payload.ok === false) {
     const message = payload?.error || (resp.status >= 502 ? `network: HTTP ${resp.status}` : `HTTP ${resp.status}`);
     if (classifyHospError(message) === 'revoked') {
-      writeDeviceToken(null);
+      // Before disconnecting the tablet, attempt silent auto-heal via its permanent device barcode!
+      if (allowAutoHeal && body.action !== 'pair') {
+        const healedToken = await trySilentAutoHealToken();
+        if (healedToken) {
+          return callDeviceGateway<T>({ ...body, token: healedToken }, false);
+        }
+      }
+      forgetDevice();
       throw new HospDeviceRevokedError(message);
     }
     throw new Error(message);
@@ -152,18 +423,55 @@ function generateClaimSecretHex(): string {
     .join('');
 }
 
-export async function startDeviceClaim(): Promise<HospDeviceClaimSession> {
-  const claimSecret = generateClaimSecretHex();
+export function readPersistedSelfClaimSession(): HospDeviceClaimSession | null {
+  try {
+    const raw = localStorage.getItem(SELF_CLAIM_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as HospDeviceClaimSession;
+    if (
+      parsed &&
+      typeof parsed.code === 'string' &&
+      parsed.code.length === 6 &&
+      typeof parsed.claimSecret === 'string' &&
+      /^[0-9a-f]{64}$/.test(parsed.claimSecret)
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistedSelfClaimSession(): void {
+  try {
+    localStorage.removeItem(SELF_CLAIM_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function startDeviceClaim(forceNewCode = false): Promise<HospDeviceClaimSession> {
+  const existing = !forceNewCode ? readPersistedSelfClaimSession() : null;
+  const claimSecret = existing?.claimSecret || generateClaimSecretHex();
+  const preferredCode = existing?.code ? normalizeClaimCode(existing.code) : undefined;
   const res = await callDeviceGateway<{ code: string; expires_at: string }>({
     action: 'start_claim',
     claimSecret,
+    preferredCode,
     appVersion: HOSP_APP_VERSION,
   });
-  return {
+  const session: HospDeviceClaimSession = {
     code: normalizeClaimCode(res.code),
     claimSecret,
     expires_at: res.expires_at,
   };
+  try {
+    localStorage.setItem(SELF_CLAIM_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // ignore
+  }
+  return session;
 }
 
 export async function pollDeviceClaim(code: string, claimSecret: string): Promise<HospDeviceClaimPollResult> {
@@ -175,21 +483,32 @@ export async function pollDeviceClaim(code: string, claimSecret: string): Promis
 }
 
 export async function pairDevice(code: string): Promise<HospBootstrap> {
+  const normalizedCode = normalizePairingCode(code);
   const result = await callDeviceGateway<HospPairResult>({
     action: 'pair',
-    code: normalizePairingCode(code),
+    code: normalizedCode,
     appVersion: HOSP_APP_VERSION,
   });
   writeDeviceToken(result.device_token);
+  writeSavedPairingCode(result.permanent_code || normalizedCode);
+  clearPersistedSelfClaimSession();
   writeStoredSessionId(null);
-  const { device_token: _omit, ...bootstrap } = result;
+  const { device_token: _omit, permanent_code: _omitCode, ...bootstrap } = result;
   void _omit;
+  void _omitCode;
+  writeCachedBootstrap(bootstrap);
   return bootstrap;
 }
 
 export async function bootstrapDevice(): Promise<HospBootstrap> {
   const token = requireToken();
-  return callDeviceGateway<HospBootstrap>({ action: 'bootstrap', token, appVersion: HOSP_APP_VERSION });
+  const data = await callDeviceGateway<HospBootstrap>({
+    action: 'bootstrap',
+    token,
+    appVersion: HOSP_APP_VERSION,
+  });
+  writeCachedBootstrap(data);
+  return data;
 }
 
 export async function sendHeartbeat(): Promise<void> {
@@ -436,37 +755,67 @@ export function subscribeToTopics(
   onStatus: (status: HospRealtimeStatus) => void
 ): () => void {
   const supabase = getHospClient();
-  const channels: RealtimeChannel[] = [];
+  const channels = new Map<string, RealtimeChannel>();
   const statuses = new Map<string, HospRealtimeStatus>();
+  const retryTimers = new Map<string, number>();
+  let disposed = false;
 
   const report = () => {
+    if (disposed) return;
     const all = [...statuses.values()];
     if (all.length && all.every(s => s === 'connected')) onStatus('connected');
     else if (all.some(s => s === 'disconnected')) onStatus('disconnected');
     else onStatus('connecting');
   };
 
-  for (const topic of topics) {
+  const attachTopic = (topic: string) => {
+    if (disposed) return;
+    const prev = channels.get(topic);
+    if (prev) {
+      channels.delete(topic);
+      void supabase.removeChannel(prev);
+    }
     statuses.set(topic, 'connecting');
     const channel = supabase
       .channel(topic, { config: { broadcast: { self: false } } })
-      .on('broadcast', { event: '*' }, msg => onEvent(String(msg.event), (msg.payload ?? {}) as Record<string, unknown>))
+      .on('broadcast', { event: '*' }, msg => {
+        if (!disposed) {
+          onEvent(String(msg.event), (msg.payload ?? {}) as Record<string, unknown>);
+        }
+      })
       .subscribe(status => {
-        statuses.set(
-          topic,
+        if (disposed) return;
+        const mapped: HospRealtimeStatus =
           status === 'SUBSCRIBED'
             ? 'connected'
             : status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED'
               ? 'disconnected'
-              : 'connecting'
-        );
+              : 'connecting';
+        statuses.set(topic, mapped);
         report();
+
+        // Automatically self-heal dead/timed-out WebSocket channels so the tablet never stays disconnected
+        if (mapped === 'disconnected' && !retryTimers.has(topic)) {
+          const tid = window.setTimeout(() => {
+            retryTimers.delete(topic);
+            attachTopic(topic);
+          }, 4500);
+          retryTimers.set(topic, tid);
+        }
       });
-    channels.push(channel);
+    channels.set(topic, channel);
+  };
+
+  for (const topic of topics) {
+    attachTopic(topic);
   }
   report();
 
   return () => {
-    for (const channel of channels) void supabase.removeChannel(channel);
+    disposed = true;
+    for (const tid of retryTimers.values()) window.clearTimeout(tid);
+    retryTimers.clear();
+    for (const channel of channels.values()) void supabase.removeChannel(channel);
+    channels.clear();
   };
 }

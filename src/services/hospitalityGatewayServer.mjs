@@ -142,7 +142,14 @@ export function buildAdminRpc(body, actorArgs) {
   switch (action) {
     case 'issue_pairing_code':
       if (!isUuid(body.deviceId)) return { error: 'Invalid deviceId', status: 400 };
-      return { rpcName: 'hosp_admin_issue_pairing_code', rpcArgs: { p_device_id: body.deviceId.trim(), ...actorArgs } };
+      return {
+        rpcName: 'hosp_admin_issue_pairing_code',
+        rpcArgs: {
+          p_device_id: body.deviceId.trim(),
+          p_force_rotate: Boolean(body.forceRotate),
+          ...actorArgs,
+        },
+      };
     case 'revoke_device':
       if (!isUuid(body.deviceId)) return { error: 'Invalid deviceId', status: 400 };
       return {

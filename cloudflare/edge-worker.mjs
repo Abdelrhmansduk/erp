@@ -2293,14 +2293,47 @@ export default {
               return jsonResponse({ ok: false, error: 'hosp: invalid claim secret' }, 400);
             }
             const secretHash = await sha256HexEdge(`VERIFY:${claimSecret}`);
+            const preferredCode = normalizeClaimCodeEdge(body.preferredCode);
             const now = Date.now();
             const createdAt = new Date(now).toISOString();
-            const expiresAt = new Date(now + 15 * 60 * 1000).toISOString();
-            for (let attempt = 0; attempt < 4; attempt += 1) {
+            const expiresAt = new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
+            if (isValidClaimCodeEdge(preferredCode)) {
+              const keyParam = encodeURIComponent(`CLAIM:${preferredCode}`);
+              const existingRes = await fetch(
+                `${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}&select=value`,
+                { method: 'GET', headers: kvHeaders }
+              ).catch(() => null);
+              if (existingRes?.ok) {
+                const rows = await existingRes.json().catch(() => []);
+                const existingVal = Array.isArray(rows) && rows[0] ? rows[0].value : null;
+                if (existingVal && existingVal.secret_hash === secretHash && existingVal.status !== 'approved') {
+                  const renewedVal = { ...existingVal, expires_at: expiresAt, app_version: appVersion };
+                  const serialized = JSON.stringify(renewedVal);
+                  const patchRes = await fetch(
+                    `${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}`,
+                    {
+                      method: 'PATCH',
+                      headers: { ...kvHeaders, Prefer: 'return=minimal' },
+                      body: JSON.stringify({
+                        value: renewedVal,
+                        byte_size: serialized.length,
+                        updated_by: 'hosp-ipad-claim',
+                        updated_at: createdAt,
+                      }),
+                    }
+                  ).catch(() => null);
+                  if (patchRes?.ok) {
+                    return jsonResponse({ ok: true, data: { code: preferredCode, expires_at: expiresAt } });
+                  }
+                }
+              }
+            }
+            for (let attempt = 0; attempt < 5; attempt += 1) {
               const rnd = new Uint8Array(6);
               crypto.getRandomValues(rnd);
-              let code = '';
-              for (let i = 0; i < 6; i += 1) code += CLAIM_ALPHABET[rnd[i] % CLAIM_ALPHABET.length];
+              let generated = '';
+              for (let i = 0; i < 6; i += 1) generated += CLAIM_ALPHABET[rnd[i] % CLAIM_ALPHABET.length];
+              const code = attempt === 0 && isValidClaimCodeEdge(preferredCode) ? preferredCode : generated;
               const value = { code, secret_hash: secretHash, status: 'waiting', app_version: appVersion, created_at: createdAt, expires_at: expiresAt };
               const serialized = JSON.stringify(value);
               const ins = await fetch(`${supabaseUrl}/rest/v1/erp_cloud_kv_store`, {
@@ -2562,7 +2595,11 @@ export default {
           } else if (action === 'issue_pairing_code') {
             if (!isUuid(body.deviceId)) return jsonResponse({ ok: false, error: 'Invalid deviceId' }, 400);
             rpcName = 'hosp_admin_issue_pairing_code';
-            rpcPayload = { p_device_id: body.deviceId.trim(), ...actorArgs };
+            rpcPayload = {
+              p_device_id: body.deviceId.trim(),
+              p_force_rotate: Boolean(body.forceRotate),
+              ...actorArgs,
+            };
           } else if (action === 'revoke_device') {
             if (!isUuid(body.deviceId)) return jsonResponse({ ok: false, error: 'Invalid deviceId' }, 400);
             rpcName = 'hosp_admin_revoke_device';

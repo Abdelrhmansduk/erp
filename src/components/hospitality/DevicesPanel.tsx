@@ -249,8 +249,8 @@ export function DevicesPanel({ companyId, settings, canManage = true }: Props) {
     }
   };
 
-  const issueAndShowQrForDevice = async (device: HospDevice) => {
-    const code = await issuePairingCode(device.id);
+  const issueAndShowQrForDevice = async (device: HospDevice, forceRotate = false) => {
+    const code = await issuePairingCode(device.id, forceRotate);
     const qr = await QRCode.toDataURL(buildPairingUrl(code.code), {
       width: 320,
       margin: 1,
@@ -924,7 +924,7 @@ export function DevicesPanel({ companyId, settings, canManage = true }: Props) {
                           <div className="flex flex-wrap gap-1.5">
                             <Button variant="outline" className="px-3 py-1 text-xs" onClick={() => openPairing(d)}>
                               <QrCode className="h-3.5 w-3.5" />
-                              {d.paired_at ? 'باركود إعادة الربط' : 'باركود ورمز الربط'}
+                              {d.paired_at ? 'عرض الباركود الثابت' : 'باركود ورمز الربط'}
                             </Button>
                             <Button
                               variant="soft"
@@ -973,7 +973,14 @@ export function DevicesPanel({ companyId, settings, canManage = true }: Props) {
           {...pairing}
           companyId={companyId}
           onRegenerate={async () => {
-            const nextCode = await issuePairingCode(pairing.device.id);
+            if (
+              !window.confirm(
+                'هل تريد تغيير الباركود الثابت لهذا التابلت وإلغاء الباركود المطبوع السابق؟ (لن يفصل التابلت المتصل حاليا)'
+              )
+            ) {
+              return;
+            }
+            const nextCode = await issuePairingCode(pairing.device.id, true);
             const nextQr = await QRCode.toDataURL(buildPairingUrl(nextCode.code), {
               width: 320,
               margin: 1,
@@ -1047,7 +1054,9 @@ function PairingDialog({
     };
   }, [companyId, device.id, baselinePairedAt, pairedNow, onDevicePaired]);
 
-  const expired = remaining <= 0;
+  const isPermanent =
+    Boolean(code.is_permanent) || Date.parse(code.expires_at) - Date.now() > 86400_000 * 30;
+  const expired = !isPermanent && remaining <= 0;
   const mm = Math.floor(remaining / 60000);
   const ss = Math.floor((remaining % 60000) / 1000)
     .toString()
@@ -1161,9 +1170,11 @@ function PairingDialog({
             </div>
 
             <p className={`mt-2.5 text-xs ${expired ? 'text-[#b42318]' : 'text-[#707070]'}`}>
-              {expired
-                ? 'انتهت صلاحية الرمز. اضغط زر توليد باركود ورمز جديد.'
-                : `صالح لمدة ${mm}:${ss} ولمرة واحدة — يتم التحقق من اقتران الآيباد تلقائيا`}
+              {isPermanent
+                ? 'باركود ورمز ثابت ودائم لهذا التابلت — لا يتغير ولا تنتهي صلاحيته ولا يفصل التابلت المتصل'
+                : expired
+                  ? 'انتهت صلاحية الرمز. اضغط زر توليد باركود ورمز جديد.'
+                  : `صالح لمدة ${mm}:${ss} — يتم التحقق من اقتران التابلت تلقائيا`}
             </p>
           </>
         )}
@@ -1171,8 +1182,8 @@ function PairingDialog({
         {regenError && <p className="mt-2 text-xs text-[#b42318]">{regenError}</p>}
 
         {device.paired_at && !pairedNow && (
-          <p className="mt-2 rounded-2xl bg-[#fff4e5] p-2.5 text-xs text-[#8a4b00]">
-            هذا الجهاز مربوط حاليا. عند مسح الباركود أو إدخال الرمز على الآيباد الجديد تنتقل الصلاحية إليه تلقائيا.
+          <p className="mt-2 rounded-2xl bg-[#f3f3f3] p-2.5 text-xs text-[#141414]">
+            هذا التابلت متصل ومربوط حاليا بهذا الباركود الثابت، ولن يفصل اتصاله عند عرض الباركود أو إعادة مسحه.
           </p>
         )}
 
@@ -1180,7 +1191,7 @@ function PairingDialog({
           {!pairedNow && (
             <Button variant={expired ? 'primary' : 'soft'} disabled={regenerating} onClick={() => void handleRegenerate()}>
               <RefreshCw className="h-4 w-4" />
-              {regenerating ? 'جار التوليد...' : 'باركود ورمز جديد'}
+              {regenerating ? 'جار التدوير...' : 'تغيير الباركود يدويا'}
             </Button>
           )}
           <Button variant="outline" onClick={printTentCard}>

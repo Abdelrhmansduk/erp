@@ -4,7 +4,9 @@ import {
   HospDeviceRevokedError,
   bootstrapDevice,
   flushDeviceOfflineQueue,
+  hydrateDeviceCredentialsFromVault,
   pairDevice,
+  readCachedBootstrap,
   readDeviceToken,
   sendHeartbeat,
   subscribeToTopics,
@@ -41,7 +43,18 @@ function stripPairingParam(): void {
 }
 
 export function HospitalityApp() {
-  const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
+  const [phase, setPhase] = useState<Phase>(() => {
+    // Boot immediately into the live tablet screen if a token + cached bootstrap snapshot exist
+    if (typeof window !== 'undefined' && readDeviceToken()) {
+      const cached = readCachedBootstrap();
+      if (cached) {
+        if (cached.companies) registerDynamicHospCompanies(cached.companies);
+        registerDynamicHospCompanies([cached.company]);
+        return { kind: 'ready', data: cached };
+      }
+    }
+    return { kind: 'loading' };
+  });
   const [online, setOnline] = useState<boolean>(typeof navigator === 'undefined' ? true : navigator.onLine);
   const [realtime, setRealtime] = useState<HospRealtimeStatus>('connecting');
   const [pendingQueue, setPendingQueue] = useState(0);
@@ -78,7 +91,16 @@ export function HospitalityApp() {
       }
       failures.current += 1;
       setOnline(false);
-      setPhase(prev => (prev.kind === 'ready' ? prev : { kind: 'error', message: hospErrorMessage(error) }));
+      setPhase(prev => {
+        if (prev.kind === 'ready') return prev;
+        const cached = readCachedBootstrap();
+        if (cached) {
+          if (cached.companies) registerDynamicHospCompanies(cached.companies);
+          registerDynamicHospCompanies([cached.company]);
+          return { kind: 'ready', data: cached };
+        }
+        return { kind: 'error', message: hospErrorMessage(error) };
+      });
     }
   }, [handleRevoked, bumpSync]);
 
@@ -123,19 +145,59 @@ export function HospitalityApp() {
   // Track pending IndexedDB queue count
   useEffect(() => subscribeOfflineQueueCount(setPendingQueue), []);
 
-  // Initial load: a pairing link takes priority
+  // Initial load: hydrate persistent credentials & never disconnect an already-connected tablet on `?pair=` reloads
   useEffect(() => {
-    const urlCode = extractPairingCodeFromUrl(window.location.href);
-    if (urlCode) {
-      setPhase({ kind: 'unpaired', initialCode: urlCode });
-      return;
-    }
-    if (!readDeviceToken()) {
-      setPhase({ kind: 'unpaired' });
-      return;
-    }
-    void refresh();
-  }, [refresh]);
+    let cancelled = false;
+    const boot = async () => {
+      const { token, permanentCode } = await hydrateDeviceCredentialsFromVault();
+      if (cancelled) return;
+
+      const urlCode = extractPairingCodeFromUrl(window.location.href);
+      if (urlCode) {
+        // If this tablet is ALREADY paired with this exact barcode, strip `?pair=` and stay connected seamlessly!
+        if (token && permanentCode && urlCode === permanentCode) {
+          stripPairingParam();
+          void refresh();
+          return;
+        }
+
+        // If already paired to a valid session, try silent background pair; on failure keep existing session alive!
+        if (token) {
+          try {
+            await doPair(urlCode);
+            return;
+          } catch {
+            stripPairingParam();
+            void refresh();
+            return;
+          }
+        }
+
+        setPhase({ kind: 'unpaired', initialCode: urlCode });
+        return;
+      }
+
+      if (!token) {
+        // Last-resort auto-heal if permanentCode survived without token
+        if (permanentCode) {
+          try {
+            await doPair(permanentCode);
+            return;
+          } catch {
+            // fall through to unpaired screen
+          }
+        }
+        setPhase({ kind: 'unpaired' });
+        return;
+      }
+
+      void refresh();
+    };
+    void boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [doPair, refresh]);
 
   const ready = phase.kind === 'ready' ? phase.data : null;
   const topicsKey = ready ? Object.values(ready.topics).filter(Boolean).sort().join('|') : '';
@@ -210,6 +272,17 @@ export function HospitalityApp() {
     };
   }, [topicsKey, refresh, bumpSync]);
 
+  // Fast HTTP sync fallback whenever Realtime WebSocket is temporarily reconnecting
+  useEffect(() => {
+    if (!ready || realtime === 'connected') return;
+    const fallbackPollId = window.setInterval(() => {
+      if (online && readDeviceToken()) {
+        bumpSync('poll_fallback');
+      }
+    }, 12_000);
+    return () => window.clearInterval(fallbackPollId);
+  }, [ready, realtime, online, bumpSync]);
+
   if (phase.kind === 'loading') {
     return (
       <CenteredMessage
@@ -234,7 +307,7 @@ export function HospitalityApp() {
   }
 
   const data = phase.data;
-  const connected = online && realtime !== 'disconnected';
+  const connected = online;
 
   return (
     <div className="flex h-full flex-col">

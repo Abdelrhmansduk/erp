@@ -30,7 +30,7 @@ const isUuid = (v) =>
 
 const CLAIM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CLAIM_COMPANY_ID = '__HOSP_CLAIM__';
-const CLAIM_TTL_MS = 15 * 60 * 1000;
+const CLAIM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function normalizeClaimCodeServer(raw) {
   return String(raw || '')
@@ -78,13 +78,45 @@ export async function handleDeviceClaimAction(body, supabaseUrl, serviceKey) {
       return { status: 400, payload: { ok: false, error: 'hosp: invalid claim secret' } };
     }
     const appVersion = typeof body.appVersion === 'string' ? body.appVersion.slice(0, 40) : null;
+    const preferredCode = normalizeClaimCodeServer(body.preferredCode);
     const secretHash = await sha256HexServer(`VERIFY:${claimSecret}`);
     const now = Date.now();
     const createdAt = new Date(now).toISOString();
     const expiresAt = new Date(now + CLAIM_TTL_MS).toISOString();
 
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const code = generateRandomClaimCode();
+    // If the tablet already displayed a self-claim barcode, renew and preserve the exact same barcode!
+    if (isValidClaimCodeServer(preferredCode)) {
+      const keyParam = encodeURIComponent(`CLAIM:${preferredCode}`);
+      const rowUrl = `${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}&select=value`;
+      const existingRes = await fetch(rowUrl, { method: 'GET', headers }).catch(() => null);
+      if (existingRes?.ok) {
+        const rows = await existingRes.json().catch(() => []);
+        const existingVal = Array.isArray(rows) && rows[0] ? rows[0].value : null;
+        if (existingVal && existingVal.secret_hash === secretHash && existingVal.status !== 'approved') {
+          const renewedVal = { ...existingVal, expires_at: expiresAt, app_version: appVersion };
+          const serialized = JSON.stringify(renewedVal);
+          const patchRes = await fetch(
+            `${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}`,
+            {
+              method: 'PATCH',
+              headers: { ...headers, Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                value: renewedVal,
+                byte_size: serialized.length,
+                updated_by: 'hosp-ipad-claim',
+                updated_at: createdAt,
+              }),
+            }
+          ).catch(() => null);
+          if (patchRes?.ok) {
+            return { status: 200, payload: { ok: true, data: { code: preferredCode, expires_at: expiresAt } } };
+          }
+        }
+      }
+    }
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const code = attempt === 0 && isValidClaimCodeServer(preferredCode) ? preferredCode : generateRandomClaimCode();
       const key = `CLAIM:${code}`;
       const value = {
         code,

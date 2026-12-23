@@ -3,7 +3,7 @@
  * Version: 3.0.0 — Mobile Native Push, App Badging, Background Sync & Periodic Sync Engine
  */
 
-const CACHE_NAME = 'khalid-erp-pwa-v64-unified-ai-models-and-agents-api-20261223';
+const CACHE_NAME = 'khalid-erp-pwa-v65-persistent-tablet-barcode-20261223';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

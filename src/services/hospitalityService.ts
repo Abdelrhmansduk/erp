@@ -2112,8 +2112,12 @@ export async function updateDevice(
   return unwrap(first);
 }
 
-export async function issuePairingCode(deviceId: string): Promise<HospPairingCode> {
-  return callAdminGateway<HospPairingCode>({ action: 'issue_pairing_code', deviceId });
+export async function issuePairingCode(deviceId: string, forceRotate = false): Promise<HospPairingCode> {
+  return callAdminGateway<HospPairingCode>({
+    action: 'issue_pairing_code',
+    deviceId,
+    forceRotate,
+  });
 }
 
 export async function approveDeviceClaim(

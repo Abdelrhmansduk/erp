@@ -72,12 +72,12 @@ export function PairingScreen({ onPair, onCancel, message, initialCode, required
     }
   }, [initialCode, pinUnlocked, submit]);
 
-  const initSelfClaim = useCallback(async () => {
+  const initSelfClaim = useCallback(async (forceNewCode = false) => {
     setClaimLoading(true);
     setClaimError(null);
     setClaimCopied(false);
     try {
-      const session = await startDeviceClaim();
+      const session = await startDeviceClaim(forceNewCode);
       const qrDataUrl = await QRCode.toDataURL(buildClaimQrPayload(session.code), {
         width: 280,
         margin: 1,
@@ -122,7 +122,8 @@ export function PairingScreen({ onPair, onCancel, message, initialCode, required
           setCode(formatPairingCode(res.pairing_code));
           await submit(res.pairing_code);
         } else if (res.status === 'expired') {
-          setClaimRemainingMs(0);
+          // Silently renew the exact same barcode without changing it on the tablet screen!
+          void initSelfClaim(false);
         }
       } catch {
         // Keep polling across transient Wi-Fi blips
@@ -133,7 +134,7 @@ export function PairingScreen({ onPair, onCancel, message, initialCode, required
       cancelled = true;
       window.clearInterval(pollId);
     };
-  }, [pinUnlocked, tab, claimSession, busy, submit]);
+  }, [pinUnlocked, tab, claimSession, busy, submit, initSelfClaim]);
 
   if (!pinUnlocked) {
     return (
@@ -185,10 +186,6 @@ export function PairingScreen({ onPair, onCancel, message, initialCode, required
   }
 
   const claimExpired = Boolean(claimSession && claimRemainingMs <= 0);
-  const claimMm = Math.floor(claimRemainingMs / 60000);
-  const claimSs = Math.floor((claimRemainingMs % 60000) / 1000)
-    .toString()
-    .padStart(2, '0');
 
   return (
     <div className="relative flex min-h-full flex-col items-center justify-center p-6 landscape:p-4">
@@ -357,22 +354,20 @@ export function PairingScreen({ onPair, onCancel, message, initialCode, required
                       {claimCopied ? <Check className="h-4 w-4 text-[#146c43]" /> : <Copy className="h-4 w-4" />}
                     </button>
                   </div>
-                  <p className={`mt-2 text-xs ${claimExpired ? 'text-[#b42318]' : 'text-[#707070]'}`}>
+                  <p className="mt-2 text-xs text-[#707070]">
                     {busy
-                      ? 'تم اعتماد الآيباد — جار فتح شاشة الضيافة...'
-                      : claimExpired
-                        ? 'انتهت صلاحية الرمز. اضغط لتوليد باركود ورمز جديد.'
-                        : `بانتظار التفعيل من الإدارة (${claimMm}:${claimSs}) — سيتم الدخول تلقائيا فور الربط`}
+                      ? 'تم اعتماد التابلت — جار فتح شاشة الضيافة وتثبيت الاتصال الدائم...'
+                      : 'باركود التابلت ثابت وبانتظار التفعيل من الإدارة — سيتم الدخول وتثبيت الاتصال تلقائيا دون فصل'}
                   </p>
                   <div className="mt-3 flex flex-wrap justify-center gap-2">
                     <button
                       type="button"
                       disabled={claimLoading || busy}
-                      onClick={() => void initSelfClaim()}
+                      onClick={() => void initSelfClaim(true)}
                       className="inline-flex items-center gap-1.5 rounded-full bg-[#f3f3f3] px-4 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      <span>توليد باركود ورمز جديد</span>
+                      <span>تغيير رمز التابلت يدويا</span>
                     </button>
                     {onCancel && (
                       <button

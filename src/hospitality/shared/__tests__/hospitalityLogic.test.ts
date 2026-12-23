@@ -648,3 +648,70 @@ describe('menu reordering, client category visibility & menu illustrations pack'
     expect(resolveInitialClientCategoryId(visibleCoffeeOnly, cfg)).toBe('cat-coffee');
   });
 });
+
+describe('persistent tablet barcode & zero-disconnect session storage', () => {
+  it('defaults issue_pairing_code to permanent non-rotating mode (p_force_rotate = false)', () => {
+    const devUuid = '11111111-2222-4333-8444-555555555555';
+    const defaultRpc = buildAdminRpc(
+      { action: 'issue_pairing_code', deviceId: devUuid },
+      { p_actor_email: 'a.salif.dev@kas.sa', p_actor_company: 'ALL' }
+    );
+    expect(defaultRpc.rpcName).toBe('hosp_admin_issue_pairing_code');
+    expect(defaultRpc.rpcArgs?.p_force_rotate).toBe(false);
+
+    const rotatedRpc = buildAdminRpc(
+      { action: 'issue_pairing_code', deviceId: devUuid, forceRotate: true },
+      { p_actor_email: 'a.salif.dev@kas.sa', p_actor_company: 'ALL' }
+    );
+    expect(rotatedRpc.rpcArgs?.p_force_rotate).toBe(true);
+  });
+
+  it('recovers tablet device_token and permanent_code from persistent cookie if localStorage is evicted', async () => {
+    const { pairDevice, readDeviceToken, readSavedPairingCode, forgetDevice } = await import(
+      '../deviceClient'
+    );
+    forgetDevice();
+
+    const mockFetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            device_token: 'tok_persistent_tablet_session_1234567890abcdef',
+            permanent_code: 'ABCD2345JKMN',
+            device: { id: 'dev-1', name: 'آيباد الاستقبال', role: 'location', company_id: 'SAF' },
+            company: {
+              company_id: 'SAF',
+              enabled: true,
+              languages: ['ar'],
+              idle_seconds: 60,
+              session_idle_minutes: 30,
+              max_items_per_order: 10,
+              max_items_per_session: 30,
+              timezone: 'Asia/Riyadh',
+            },
+            location: { id: 'loc-1', name: 'مكتب الاستقبال', kind: 'reception', archived: false },
+            station: null,
+            topics: { company: 'hosp:c:saf', location: 'hosp:l:loc1' },
+            menu: { categories: [], items: [], stations: [] },
+            server_time: new Date().toISOString(),
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    await pairDevice('ABCD-2345-JKMN');
+    expect(readDeviceToken()).toBe('tok_persistent_tablet_session_1234567890abcdef');
+    expect(readSavedPairingCode()).toBe('ABCD2345JKMN');
+
+    // Simulate Safari ITP evicting localStorage completely
+    localStorage.clear();
+    expect(readDeviceToken()).toBe('tok_persistent_tablet_session_1234567890abcdef');
+    expect(readSavedPairingCode()).toBe('ABCD2345JKMN');
+
+    forgetDevice();
+    vi.unstubAllGlobals();
+  });
+});
