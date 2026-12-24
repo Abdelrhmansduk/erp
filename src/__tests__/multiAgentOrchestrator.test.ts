@@ -10,20 +10,32 @@ import { generateLocalAiResponse } from '../services/localAiService';
 import { resolveConfig, SECTION_CONFIGS } from '../services/exportService';
 import { erpIndexedStorage } from '../services/storage/erpIndexedStorage';
 
-describe('Multi-Agent Architecture Patterns — 7 Isolated Agents (Dedicated Recruitment & Musaned)', () => {
+describe('Multi-Agent Architecture Patterns — 10 Isolated Agents, 3D Office, Secretary & MemPalace', () => {
   beforeEach(() => {
     localStorage.clear();
     erpIndexedStorage.resetSessionRuntimeCaches();
   });
 
-  it('separates Dedicated Recruitment & Musaned specialist from Rental & Ewaa specialist and isolates KAS', () => {
-    expect(multiAgentOrchestratorService.getRegistry()).toHaveLength(7);
+  it('separates Dedicated Recruitment, Logistics/Fleet, Marketing & Secretary specialists and isolates KAS', () => {
+    expect(multiAgentOrchestratorService.getRegistry()).toHaveLength(10);
 
     const recOnly = classifyTargetSpecialists(
       'استعرض مراحل مساند وتأشيرات إنجاز والوكالات الخارجية ورحلات القدوم وغرامات التأخير SLA',
       'SAF'
     );
     expect(recOnly.specialists).toEqual(['agent-recruitment-musaned']);
+
+    const logisticsOnly = classifyTargetSpecialists(
+      'استعرض جدول مواعيد الوصول وحركة السائقين والنقل بين المدن أنسام وأميال وصيانة المركبات بالأسطول',
+      'SAF'
+    );
+    expect(logisticsOnly.specialists).toEqual(['agent-logistics-fleet']);
+
+    const marketingOnly = classifyTargetSpecialists(
+      'استعرض أداء الحملات الإعلانية وباحث السوق ROAS وتكلفة الاستحواذ CAC',
+      'TOP'
+    );
+    expect(marketingOnly.specialists).toEqual(['agent-marketing-research']);
 
     const rentalOnly = classifyTargetSpecialists(
       'استعرض عقود التأجير المرن وإشغال دار الإيواء ونقل الخدمات',
@@ -32,22 +44,24 @@ describe('Multi-Agent Architecture Patterns — 7 Isolated Agents (Dedicated Rec
     expect(rentalOnly.specialists).toEqual(['agent-rental-ewaa']);
 
     const safMixed = classifyTargetSpecialists(
-      'افحص منافسات اعتماد وعقود مساند وإيواء والسيولة البنكية',
+      'افحص منافسات اعتماد وعقود مساند وإيواء وجدول مواعيد الوصول والسيولة البنكية',
       'SAF'
     );
     expect(safMixed.specialists).toContain('agent-finance-zatca');
     expect(safMixed.specialists).toContain('agent-recruitment-musaned');
+    expect(safMixed.specialists).toContain('agent-logistics-fleet');
     expect(safMixed.specialists).toContain('agent-rental-ewaa');
     expect(safMixed.specialists).not.toContain('agent-kas-tenders');
 
     const kasRouting = classifyTargetSpecialists(
-      'افحص منافسات اعتماد وعقود مساند وإيواء والسيولة البنكية',
+      'افحص منافسات اعتماد وعقود مساند وإيواء وجدول مواعيد الوصول والسيولة البنكية',
       'KAS'
     );
     expect(kasRouting.specialists).toContain('agent-finance-zatca');
     expect(kasRouting.specialists).toContain('agent-kas-tenders');
     expect(kasRouting.specialists).not.toContain('agent-recruitment-musaned');
     expect(kasRouting.specialists).not.toContain('agent-rental-ewaa');
+    expect(kasRouting.specialists).not.toContain('agent-logistics-fleet');
   });
 
   it('runs Dedicated Recruitment & Musaned Specialist via Direct Pass-Through with stages, countries, agencies & SLA penalties', async () => {
@@ -205,5 +219,52 @@ describe('Multi-Agent Architecture Patterns — 7 Isolated Agents (Dedicated Rec
     expect(res.multiAgentTrace?.specialistOutputs[0]?.agentId).toBe('agent-recruitment-musaned');
     expect(res.modelUsed).toContain('kas-multi-agent-');
     expect(res.text).toContain('⃁');
+  });
+
+  it('persists MemPalace executive rules per company and prepares instant WhatsApp Secretary deliverables', async () => {
+    const afterAdd = multiAgentOrchestratorService.addExecutiveMemory(
+      'SAF',
+      'التسليم والتواصل مع العملاء بعد العصر عبر واتساب فقط',
+      'clients',
+      'خالد السليم'
+    );
+    expect(afterAdd[0].ruleText).toContain('بعد العصر');
+    expect(afterAdd[0].companyId).toBe('SAF');
+
+    // KAS vault remains isolated from SAF custom rule
+    const kasMemories = multiAgentOrchestratorService.getExecutiveMemories('KAS');
+    expect(kasMemories.some((m) => m.ruleText.includes('بعد العصر'))).toBe(false);
+
+    const trace = await multiAgentOrchestratorService.orchestrateQuery({
+      prompt: 'حلل السيولة البنكية وجدول مواعيد الوصول والحملات التسويقية',
+      company: { id: 'SAF', name: 'شركة السفير الماسي للاستقدام' },
+      mode: 'supervisor_parallel',
+      userOverride: {
+        id: 'KAS-EMP-001',
+        email: 'khalid@kas.sa',
+        department_id: 'executive',
+        role: 'رئيس مجلس الإدارة',
+      },
+    });
+    expect(trace.appliedMemories?.some((m) => m.ruleText.includes('بعد العصر'))).toBe(true);
+    expect(trace.finalResponseAr).toContain('MemPalace');
+    expect(trace.specialistOutputs.some((o) => o.agentId === 'agent-logistics-fleet')).toBe(true);
+    expect(trace.specialistOutputs.some((o) => o.agentId === 'agent-marketing-research')).toBe(true);
+
+    // Secretary Quick Deliverable: Active Contracts 2,060 Matrix
+    const groupContracts = await multiAgentOrchestratorService.executeSecretaryQuickDeliverable(
+      'active_contracts_2060',
+      { id: 'all', name: 'مجموعة خالد السليم القابضة' }
+    );
+    expect(groupContracts.sectionKey).toBe('active_contracts_matrix');
+    expect(groupContracts.rows).toHaveLength(8);
+    expect(groupContracts.whatsappMessageAr).toContain('2,060');
+
+    const safContracts = await multiAgentOrchestratorService.executeSecretaryQuickDeliverable(
+      'active_contracts_2060',
+      { id: 'SAF', name: 'شركة السفير الماسي للاستقدام' }
+    );
+    expect(safContracts.rows).toHaveLength(2);
+    expect(safContracts.whatsappMessageAr).toContain('602');
   });
 });

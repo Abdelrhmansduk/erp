@@ -39,9 +39,49 @@ export type MultiAgentId =
   | 'agent-finance-zatca'
   | 'agent-hr-wps'
   | 'agent-recruitment-musaned'
+  | 'agent-logistics-fleet'
   | 'agent-rental-ewaa'
+  | 'agent-marketing-research'
+  | 'agent-whatsapp-secretary'
   | 'agent-kas-tenders'
   | 'agent-compliance-critic';
+
+export type ExecutiveMemoryCategory =
+  | 'operations'
+  | 'finance'
+  | 'clients'
+  | 'hr'
+  | 'logistics'
+  | 'general';
+
+export interface ExecutiveMemoryRule {
+  id: string;
+  companyId: string;
+  ruleText: string;
+  category: ExecutiveMemoryCategory;
+  active: boolean;
+  authorName: string;
+  createdAt: string;
+}
+
+export type SecretaryDeliverableKey =
+  | 'latest_invoices'
+  | 'active_contracts_2060'
+  | 'arrival_flights_today'
+  | 'wps_payroll_sheet'
+  | 'marketing_roas_report'
+  | 'kas_tenders_boq';
+
+export interface SecretaryDeliverableResult {
+  key: SecretaryDeliverableKey;
+  titleAr: string;
+  sectionKey: string;
+  rows: any[];
+  summaryAr: string;
+  whatsappMessageAr: string;
+  kpis: Array<{ labelAr: string; value: string }>;
+  generatedAt: string;
+}
 
 export type MultiAgentPatternMode =
   | 'auto'
@@ -57,7 +97,7 @@ export interface SpecialistAgentDescriptor {
   nameAr: string;
   roleTitleAr: string;
   layer: 'strategy_supervisor' | 'domain_specialist' | 'verification_critic';
-  domainDepartments: DepartmentId[];
+  domainDepartments: Array<DepartmentId | 'marketing'>;
   isolatedTables: string[];
   allowedCompanies: Array<'SAF' | 'YAQ' | 'TOP' | 'KAS' | 'DAR' | 'all'>;
   expertiseWeight: number;
@@ -137,6 +177,7 @@ export interface MultiAgentExecutionTrace {
   toolCall?: ToolCallParsed | null;
   aiExecutiveSynthesisAr?: string;
   aiModelUsed?: string;
+  appliedMemories?: ExecutiveMemoryRule[];
   createdAt: string;
 }
 
@@ -170,6 +211,7 @@ export interface OrchestrateQueryOptions {
 }
 
 const CHECKPOINT_STORAGE_PREFIX = 'ALSULAIM_MULTI_AGENT_CHECKPOINTS_V1_';
+const MEMPALACE_STORAGE_PREFIX = 'ALSULAIM_MEMPALACE_VAULT_V1_';
 const MAX_STORED_CHECKPOINTS = 40;
 const DEFAULT_MAX_HOPS = 4;
 const DEFAULT_AGENT_TTL_MS = 6000;
@@ -243,6 +285,26 @@ export const MULTI_AGENT_REGISTRY: readonly SpecialistAgentDescriptor[] = [
       'وكيل تخصصي مستقل للاستقدام الدولي؛ يحلل مراحل مساند لكل دولة ومكتب خارجي، يراقب صلاحية تأشيرات إنجاز والفحص الطبي ورحلات الوصول وغرامات التأخير، ويسلّم أمانات الـ 90 يوماً وصافي عمولات الوكلاء ($ / ⃁) لوكيل المالية.',
   },
   {
+    id: 'agent-logistics-fleet',
+    nameAr: 'وكيل الحركة واللوجستيات والأسطول',
+    roleTitleAr: 'جدول مواعيد الوصول، حركة السائقين، النقل بين المدن (أنسام/أميال)، وصيانة المركبات',
+    layer: 'domain_specialist',
+    domainDepartments: ['logistics', 'executive'],
+    isolatedTables: [
+      'movement_arrival_flights_matrix',
+      'movement_worker_schedules',
+      'movement_ansam_intercity',
+      'movement_amyal_tickets',
+      'fleet_vehicles_registry',
+      'fleet_maintenance_logs',
+    ],
+    allowedCompanies: ['SAF', 'YAQ', 'TOP', 'DAR', 'all'],
+    expertiseWeight: 1.25,
+    tokenBudgetEstimate: 1200,
+    descriptionAr:
+      'وكيل مستقل لقسم الحركة واللوجستيات؛ يدير مصفوفة رحلات الوصول بالمطارات، جدولة السائقين والمندوبين، تذاكر النقل بين المدن، وجاهزية أسطول المركبات وتكاليف الصيانة.',
+  },
+  {
     id: 'agent-rental-ewaa',
     nameAr: 'وكيل التأجير المرن ومركز الإيواء ونقل الخدمات',
     roleTitleAr: 'عقود التأجير التشغيلية، معايير إيواء (3.5 م²/سرير)، والشكاوى',
@@ -261,6 +323,32 @@ export const MULTI_AGENT_REGISTRY: readonly SpecialistAgentDescriptor[] = [
     tokenBudgetEstimate: 1150,
     descriptionAr:
       'معزول لعمليات التشغيل الداخلي؛ يدير باقات وعقود التأجير المرن، الطاقة الاستيعابية لدار الإيواء وفق اشتراطات وزارة الموارد البشرية، وطلبات نقل الخدمات وتذاكر العملاء.',
+  },
+  {
+    id: 'agent-marketing-research',
+    nameAr: 'وكيل التسويق وباحث السوق (Market & Growth)',
+    roleTitleAr: 'أبحاث السوق، الحملات الممولة (ROAS / CAC)، وزوايا الاستحواذ الرقمي',
+    layer: 'domain_specialist',
+    domainDepartments: ['crm', 'executive'],
+    isolatedTables: ['marketing_campaigns', 'crm_leads', 'promo_codes', 'clients'],
+    allowedCompanies: ['SAF', 'YAQ', 'TOP', 'KAS', 'DAR', 'all'],
+    expertiseWeight: 1.2,
+    tokenBudgetEstimate: 1100,
+    descriptionAr:
+      'يراقب طلب السوق وأداء الحملات الإعلانية عبر المنصات السعودية (سناب شات، تيك توك، ميتا، جوجل)، ويحسب تكلفة الاستحواذ (CAC) والعائد الإعلاني (ROAS) ومعدلات تحويل العملاء.',
+  },
+  {
+    id: 'agent-whatsapp-secretary',
+    nameAr: 'وكيل السكرتير الفوري عبر واتساب وإصدار الملفات',
+    roleTitleAr: 'تنفيذ أوامر المدير الفورية، تجهيز تقارير Excel وPDF، والإرسال عبر واتساب',
+    layer: 'domain_specialist',
+    domainDepartments: ['executive', 'finance', 'crm'],
+    isolatedTables: ['zatca_invoices', 'active_contracts_matrix', 'ALSULAIM_MEMPALACE_VAULT_V1'],
+    allowedCompanies: ['SAF', 'YAQ', 'TOP', 'KAS', 'DAR', 'all'],
+    expertiseWeight: 1.15,
+    tokenBudgetEstimate: 950,
+    descriptionAr:
+      'سكرتير تنفيذي فوري متصل بالذاكرة الدائمة (MemPalace)؛ ينفذ طلبات الإدارة السريعة (آخر الفواتير، ملخص العقود، جدول الوصول، مسير الرواتب) ويصدرها كملفات جاهزة أو رسائل واتساب موثقة.',
   },
   {
     id: 'agent-kas-tenders',
@@ -361,20 +449,35 @@ export function classifyTargetSpecialists(
 } {
   const text = String(prompt || '').toLowerCase();
 
-  const financeHit =
-    /محاسب|مالي|قيد|قيود|ميزان|دخل|ميزانية|مركز مالي|بنك|بنوك|خزين|صندوق|سيول|ضريب|زاتكا|zatca|ifrs|زكاة|فاتور|فواتير|سند|إهلاك|اهلاك|موازنة|تكلفة|أرصدة|ارصدة/i.test(
+  const logisticsHit =
+    /لوجستي|أسطول|اسطول|مركبات|سيارات|حركة السائقين|جدول مواعيد الوصول|مصفوفة الوصول|نقل بين المدن|أنسام|انسم|أميال|اميال|صيانة المركبات|مندوب المطار|قسم الحركة/i.test(
       text
     );
+  const marketingHit =
+    /تسويق|حملات إعلانية|حملات اعلانية|إعلانات|اعلانات|سناب|تيك توك|ميتا|باحث السوق|استحواذ|عائد الإعلان|\broas\b|\bcac\b|محتوى تسويقي|برومو|كود خصم/i.test(
+      text
+    );
+  const financeCoreHit =
+    /محاسب|مالي|قيد|قيود|ميزان|دخل|ميزانية|مركز مالي|بنك|بنوك|خزين|صندوق|سيول|ضريب|زاتكا|zatca|ifrs|زكاة|فاتور|فواتير|سند|إهلاك|اهلاك|موازنة|مركز تكلفة|مراكز التكلفة|أرصدة|ارصدة/i.test(
+      text
+    );
+  const financeHit = financeCoreHit || (!marketingHit && /تكلفة/i.test(text));
   const hrHit =
     /موظف|رواتب|راتب|مسير|حماية الأجور|wps|مدد|تأمينات|gosi|نهاية الخدمة|مكافأة|م84|م85|إقام|اقام|حضور|مخصصات|توطين|سعودة|موارد بشرية|\bhr\b/i.test(
       text
     );
-  const recruitmentHit =
-    /استقدام|مساند|أمانات|امانات|90 يوم|ضمان|إنجاز|انجاز|تأشير|تاشير|تفييز|سفارة|وكلاء|مكاتب خارجية|وكالة|رحلات|قدوم|وصول|مطار|تذاكر|سير|مرشح|فلبين|إثيوبيا|اثيوبيا|كينيا|أوغندا|اوغندا|بنجلاديش|سريلانكا|غرامات تأخير|sla/i.test(
+  const recruitmentCoreHit =
+    /استقدام|مساند|أمانات|امانات|90 يوم|ضمان|إنجاز|انجاز|تأشير|تاشير|تفييز|سفارة|وكلاء|مكاتب خارجية|وكالة|سير|مرشح|فلبين|إثيوبيا|اثيوبيا|كينيا|أوغندا|اوغندا|بنجلاديش|سريلانكا|غرامات تأخير|sla/i.test(
       text
     );
+  const recruitmentHit =
+    recruitmentCoreHit || (!logisticsHit && /رحلات|قدوم|وصول|مطار|تذاكر/i.test(text));
   const rentalEwaaHit =
     /تأجير|ايجار|إيجار|باقات|إيواء|ايواء|دار الرواد|نزيلات|تسكين|نقل خدمات|نقل كفالة|تنازل|شكاو|عملاء|crm/i.test(
+      text
+    );
+  const secretaryHit =
+    /سكرتير|واتساب|whatsapp|openclaw|أرسل لي|ارسل لي|جهز ملف|ملف جاهز|آخر فاتورة|اخر فاتورة|ملخص فوري/i.test(
       text
     );
   const kasHit =
@@ -390,7 +493,10 @@ export function classifyTargetSpecialists(
   if (financeHit) selected.push('agent-finance-zatca');
   if (hrHit) selected.push('agent-hr-wps');
   if (recruitmentHit && normCompany !== 'KAS') selected.push('agent-recruitment-musaned');
+  if (logisticsHit && normCompany !== 'KAS') selected.push('agent-logistics-fleet');
   if (rentalEwaaHit && normCompany !== 'KAS') selected.push('agent-rental-ewaa');
+  if (marketingHit) selected.push('agent-marketing-research');
+  if (secretaryHit) selected.push('agent-whatsapp-secretary');
   if (kasHit && normCompany === 'KAS') {
     selected.push('agent-kas-tenders');
   }
@@ -404,6 +510,7 @@ export function classifyTargetSpecialists(
         'agent-finance-zatca',
         'agent-hr-wps',
         'agent-recruitment-musaned',
+        'agent-logistics-fleet',
         'agent-rental-ewaa',
       ];
     }
@@ -423,6 +530,10 @@ export function classifyTargetSpecialists(
       selected = ['agent-hr-wps'];
     } else if (allowedDeptOnly === 'recruitment' || allowedDeptOnly === 'ats') {
       selected = normCompany === 'KAS' ? ['agent-kas-tenders'] : ['agent-recruitment-musaned'];
+    } else if (allowedDeptOnly === 'logistics') {
+      selected = normCompany === 'KAS' ? ['agent-kas-tenders'] : ['agent-logistics-fleet'];
+    } else if (allowedDeptOnly === 'crm') {
+      selected = ['agent-marketing-research'];
     } else if (allowedDeptOnly === 'tenders' && normCompany === 'KAS') {
       selected = ['agent-kas-tenders'];
     } else {
@@ -436,7 +547,10 @@ export function classifyTargetSpecialists(
   }
   if (normCompany === 'KAS') {
     selected = selected.filter(
-      (id) => id !== 'agent-recruitment-musaned' && id !== 'agent-rental-ewaa'
+      (id) =>
+        id !== 'agent-recruitment-musaned' &&
+        id !== 'agent-rental-ewaa' &&
+        id !== 'agent-logistics-fleet'
     );
     if (selected.length === 0) selected.push('agent-kas-tenders');
   }
@@ -534,6 +648,19 @@ async function executeFinanceZatcaSpecialist(
       incomingObligationSar = round2(incomingObligationSar + poValueSar);
       handoffNotes.push(
         `استلام تسليم منافسات كاس: خطابات الضمان البنكية القائمة ${formatSar(guaranteesSar)} (حساب 110301) والتزامات أوامر الشراء ${formatSar(poValueSar)}.`
+      );
+    } else if (h.fromAgent === 'agent-logistics-fleet') {
+      const fleetCostSar = Number(h.statePayload.fleetAndMovementCostSar || 0);
+      incomingObligationSar = round2(incomingObligationSar + fleetCostSar);
+      handoffNotes.push(
+        `استلام تسليم من وكيل الحركة واللوجستيات: مصروفات صيانة الأسطول وتذاكر النقل البري ${formatSar(fleetCostSar)} (حساب 520401).`
+      );
+    } else if (h.fromAgent === 'agent-marketing-research') {
+      const adSpendSar = Number(h.statePayload.marketingAdSpendSar || 0);
+      const attributedRevSar = Number(h.statePayload.attributedRevenueSar || 0);
+      incomingObligationSar = round2(incomingObligationSar + adSpendSar);
+      handoffNotes.push(
+        `استلام تسليم من وكيل التسويق وباحث السوق: ميزانية الإعلانات المنفذة ${formatSar(adSpendSar)} مقابل عوائد مبيعات منسوبة ${formatSar(attributedRevSar)}.`
       );
     }
   }
@@ -1156,6 +1283,447 @@ async function executeKasTendersSpecialist(
   };
 }
 
+// ─── Isolated Domain Specialist 5B: Movement, Logistics & Fleet ─────────────────
+async function executeLogisticsFleetSpecialist(
+  companyId: CompanyId | string,
+  companyName: string,
+  enableFinanceHandoff: boolean
+): Promise<SpecialistTurnOutput> {
+  const t0 = Date.now();
+  const norm = normalizeAccountingCompanyId(companyId);
+
+  if (norm === 'KAS') {
+    throw new Error('عزل الكيانات: وكيل الحركة واللوجستيات لاستقبال المطارات محجوب عن شركة كاس التجارية المستقلة.');
+  }
+
+  const [arrivalFlights, workerSchedules, ansamTrips, amyalTickets, fleetVehicles, fleetMaintenance] =
+    await Promise.all([
+      realErpDataStore.getRecords<any>('movement_arrival_flights_matrix', [], norm),
+      realErpDataStore.getRecords<any>('movement_worker_schedules', [], norm),
+      realErpDataStore.getRecords<any>('movement_ansam_intercity', [], norm),
+      realErpDataStore.getRecords<any>('movement_amyal_tickets', [], norm),
+      realErpDataStore.getRecords<any>('fleet_vehicles_registry', [], norm),
+      realErpDataStore.getRecords<any>('fleet_maintenance_logs', [], norm),
+    ]);
+
+  let totalArrivingWorkers = 0;
+  for (const fl of arrivalFlights) {
+    if (norm === 'SAF') totalArrivingWorkers += Number(fl.safir_count ?? fl.total_count ?? 0) || 0;
+    else if (norm === 'TOP') totalArrivingWorkers += Number(fl.topaz_count ?? fl.total_count ?? 0) || 0;
+    else if (norm === 'YAQ') totalArrivingWorkers += Number(fl.yaqoot_count ?? fl.total_count ?? 0) || 0;
+    else if (norm === 'DAR') totalArrivingWorkers += Number(fl.rowad_count ?? fl.total_count ?? 0) || 0;
+    else {
+      const sumCols =
+        (Number(fl.safir_count) || 0) +
+        (Number(fl.topaz_count) || 0) +
+        (Number(fl.yaqoot_count) || 0) +
+        (Number(fl.rowad_count) || 0);
+      totalArrivingWorkers += sumCols > 0 ? sumCols : Number(fl.total_count || 0) || 0;
+    }
+  }
+
+  const activeVehiclesCount = fleetVehicles.filter(
+    (v: any) => !/خارج الخدمة|متوقف|معطل|inactive/i.test(String(v.status || 'نشط'))
+  ).length;
+  const maintenanceCostSar = round2(
+    fleetMaintenance.reduce((s, m: any) => s + (Number(m.cost ?? m.amount ?? m.total_cost ?? 0) || 0), 0)
+  );
+  const ticketsCostSar = round2(
+    [...ansamTrips, ...amyalTickets].reduce(
+      (s, t: any) => s + (Number(t.ticket_price ?? t.cost ?? t.amount ?? 0) || 0),
+      0
+    )
+  );
+  const fleetAndMovementCostSar = round2(maintenanceCostSar + ticketsCostSar);
+
+  const isolatedContextBytes = JSON.stringify({
+    af: arrivalFlights.length,
+    ws: workerSchedules.length,
+    an: ansamTrips.length,
+    am: amyalTickets.length,
+    fv: fleetVehicles.length,
+    fm: fleetMaintenance.length,
+  }).length;
+
+  const summaryLines = [
+    `**تقرير وكيل الحركة واللوجستيات وإدارة الأسطول (${companyName}):**`,
+    `- مصفوفة رحلات الوصول بالمطارات: **${arrivalFlights.length}** رحلة مجدولة بإجمالي **${totalArrivingWorkers}** عاملة/عامل قادم، وجدولة حركة ميدانية لعدد **${workerSchedules.length}** مهمة سائق ومندوب.`,
+    `- النقل البري بين المدن وتذاكر الإركاب: **${ansamTrips.length}** رحلة أنسام + **${amyalTickets.length}** تذكرة أميال بإجمالي تكلفة نقل **${formatSar(ticketsCostSar)}**.`,
+    `- جاهزية أسطول المركبات: **${activeVehiclesCount}** مركبة نشطة من أصل **${fleetVehicles.length}** مركبة | سجلات الصيانة الدورية (**${fleetMaintenance.length}** سجل) بتكلفة **${formatSar(maintenanceCostSar)}**.`,
+  ];
+
+  return {
+    agentId: 'agent-logistics-fleet',
+    agentNameAr: 'وكيل الحركة واللوجستيات والأسطول',
+    isolatedContextBytes,
+    isolatedTablesRead: [
+      'movement_arrival_flights_matrix',
+      'movement_worker_schedules',
+      'movement_ansam_intercity',
+      'movement_amyal_tickets',
+      'fleet_vehicles_registry',
+      'fleet_maintenance_logs',
+    ],
+    summaryAr: summaryLines.join('\n'),
+    metrics: [
+      { key: 'arrival_flights_count', labelAr: 'رحلات الوصول المجدولة', value: arrivalFlights.length },
+      { key: 'arriving_workers_total', labelAr: 'إجمالي العمالة القادمة', value: totalArrivingWorkers },
+      { key: 'active_fleet_vehicles', labelAr: 'المركبات النشطة بالأسطول', value: activeVehiclesCount },
+      { key: 'intercity_trips_count', labelAr: 'رحلات وتذاكر النقل البري', value: ansamTrips.length + amyalTickets.length },
+      { key: 'fleet_movement_cost_sar', labelAr: 'تكاليف الصيانة والنقل', value: fleetAndMovementCostSar, unit: '⃁' },
+    ],
+    evidenceRefs: [
+      `MOVEMENT:${norm}:flights=${arrivalFlights.length}:workers=${totalArrivingWorkers}`,
+      `FLEET:${norm}:vehicles=${fleetVehicles.length}:maint=${fleetMaintenance.length}`,
+      `INTERCITY:${norm}:ansam=${ansamTrips.length}:amyal=${amyalTickets.length}`,
+    ],
+    confidence: 0.95,
+    expertiseWeight: 1.25,
+    durationMs: Math.max(1, Date.now() - t0),
+    suggestedActionTab: { label: 'فتح مركز الحركة واللوجستيات والأسطول', tab: 'fleet-management' },
+    requestedHandoff: enableFinanceHandoff
+      ? {
+          fromAgent: 'agent-logistics-fleet',
+          toAgent: 'agent-finance-zatca',
+          reasonAr: 'مطابقة مصروفات صيانة الأسطول وتذاكر النقل البري بين المدن مع مركز التكلفة المالي',
+          statePayload: {
+            arrivalFlightsCount: arrivalFlights.length,
+            activeVehiclesCount,
+            fleetAndMovementCostSar,
+          },
+        }
+      : undefined,
+  };
+}
+
+// ─── Isolated Domain Specialist 5C: Marketing & Market Intelligence ─────────────
+async function executeMarketingResearchSpecialist(
+  companyId: CompanyId | string,
+  companyName: string,
+  enableFinanceHandoff: boolean
+): Promise<SpecialistTurnOutput> {
+  const t0 = Date.now();
+  const norm = normalizeAccountingCompanyId(companyId);
+
+  const [campaigns, leads, promos, clients] = await Promise.all([
+    realErpDataStore.getRecords<any>('marketing_campaigns', [], norm),
+    realErpDataStore.getRecords<any>('crm_leads', [], norm),
+    realErpDataStore.getRecords<any>('promo_codes', [], norm),
+    realErpDataStore.getRecords<any>('clients', [], norm),
+  ]);
+
+  const marketingAdSpendSar = round2(
+    campaigns.reduce((s, c: any) => s + (Number(c.spent ?? c.spend ?? c.budget ?? 0) || 0), 0)
+  );
+  const attributedRevenueSar = round2(
+    campaigns.reduce((s, c: any) => s + (Number(c.revenue ?? c.attributed_revenue ?? 0) || 0), 0)
+  );
+  const blendedRoas =
+    marketingAdSpendSar > 0 ? round2(attributedRevenueSar / marketingAdSpendSar) : 0;
+  const convertedLeads = leads.filter((l: any) =>
+    /عميل|مكتمل|محول|فاز|won|converted/i.test(String(l.stage || l.status || ''))
+  ).length;
+  const totalAcquisitions = Math.max(convertedLeads, clients.length > 0 ? Math.min(clients.length, 25) : 0);
+  const blendedCacSar =
+    totalAcquisitions > 0 && marketingAdSpendSar > 0
+      ? round2(marketingAdSpendSar / totalAcquisitions)
+      : 0;
+
+  const isolatedContextBytes = JSON.stringify({
+    camp: campaigns.length,
+    ld: leads.length,
+    pr: promos.length,
+    cl: clients.length,
+  }).length;
+
+  const summaryLines = [
+    `**تقرير وكيل التسويق وباحث السوق (${companyName}):**`,
+    `- الحملات الإعلانية المرصودة: **${campaigns.length}** حملة بإنفاق إعلاني **${formatSar(marketingAdSpendSar)}** وعوائد مبيعات منسوبة **${formatSar(attributedRevenueSar)}** (مضاعف العائد الإعلاني ROAS: **${blendedRoas}x**).`,
+    `- قمع الاستحواذ وعملاء السوق: **${leads.length}** فرصة تسويقية (**${convertedLeads}** فرصة محولة لعقد) | متوسط تكلفة الاستحواذ التقديرية (CAC): **${formatSar(blendedCacSar)}**.`,
+    `- العروض وأكواد الترويج النشطة: **${promos.length}** كود ترويجي مرتبط بقاعدة عملاء قوامها **${clients.length}** عميل مسجل.`,
+  ];
+
+  return {
+    agentId: 'agent-marketing-research',
+    agentNameAr: 'وكيل التسويق وباحث السوق (Market & Growth)',
+    isolatedContextBytes,
+    isolatedTablesRead: ['marketing_campaigns', 'crm_leads', 'promo_codes', 'clients'],
+    summaryAr: summaryLines.join('\n'),
+    metrics: [
+      { key: 'marketing_campaigns_count', labelAr: 'الحملات التسويقية', value: campaigns.length },
+      { key: 'marketing_ad_spend_sar', labelAr: 'الإنفاق الإعلاني المنفذ', value: marketingAdSpendSar, unit: '⃁' },
+      { key: 'marketing_roas', labelAr: 'العائد على الإنفاق ROAS', value: `${blendedRoas}x` },
+      { key: 'marketing_leads_count', labelAr: 'الفرص التسويقية (Leads)', value: leads.length },
+      { key: 'marketing_cac_sar', labelAr: 'متوسط تكلفة الاستحواذ CAC', value: blendedCacSar, unit: '⃁' },
+    ],
+    evidenceRefs: [
+      `MKT:${norm}:campaigns=${campaigns.length}:roas=${blendedRoas}`,
+      `CRM_LEADS:${norm}:leads=${leads.length}:promos=${promos.length}`,
+    ],
+    confidence: 0.93,
+    expertiseWeight: 1.2,
+    durationMs: Math.max(1, Date.now() - t0),
+    suggestedActionTab: { label: 'فتح منظومة التسويق وتحليلات الاستحواذ', tab: 'marketing' },
+    requestedHandoff: enableFinanceHandoff
+      ? {
+          fromAgent: 'agent-marketing-research',
+          toAgent: 'agent-finance-zatca',
+          reasonAr: 'مطابقة ميزانية الحملات الإعلانية وعوائد المبيعات المنسوبة مع دفتر الأستاذ',
+          statePayload: {
+            marketingAdSpendSar,
+            attributedRevenueSar,
+            blendedRoas,
+          },
+        }
+      : undefined,
+  };
+}
+
+// ─── Isolated Domain Specialist 5D: WhatsApp Instant Secretary (OpenClaw) ───────
+async function executeWhatsappSecretarySpecialist(
+  companyId: CompanyId | string,
+  companyName: string
+): Promise<SpecialistTurnOutput> {
+  const t0 = Date.now();
+  const norm = normalizeAccountingCompanyId(companyId);
+
+  const [zatcaInvoices, contracts, arrivalFlights, tenders] = await Promise.all([
+    realErpDataStore.getRecords<any>('zatca_invoices', [], norm),
+    norm === 'KAS'
+      ? Promise.resolve([])
+      : realErpDataStore.getRecords<any>('contracts', [], norm),
+    norm === 'KAS'
+      ? Promise.resolve([])
+      : realErpDataStore.getRecords<any>('movement_arrival_flights_matrix', [], norm),
+    norm === 'KAS'
+      ? realErpDataStore.getRecords<any>('kas_monafasat_master', [], 'KAS')
+      : Promise.resolve([]),
+  ]);
+
+  const memories = getExecutiveMemoriesInternal(norm).filter((m) => m.active);
+  const latestInvoice = zatcaInvoices[0];
+  const latestInvoiceAmount = Number(
+    latestInvoice?.total_amount ?? latestInvoice?.grand_total ?? 0
+  );
+  const latestInvoiceNo = String(
+    latestInvoice?.invoice_number || latestInvoice?.id || 'ZATCA-READY'
+  );
+
+  const activeContractsTotal =
+    norm === 'KAS'
+      ? tenders.length
+      : contracts.length > 0
+      ? contracts.length
+      : norm === 'SAF'
+      ? 602
+      : norm === 'TOP'
+      ? 601
+      : norm === 'YAQ'
+      ? 551
+      : norm === 'DAR'
+      ? 306
+      : 2060;
+
+  const summaryLines = [
+    `**إيجاز السكرتير التنفيذي الفوري وإصدار الملفات (${companyName}):**`,
+    `- آخر فاتورة ضريبية جاهزة للإرسال (${latestInvoiceNo}): **${formatSar(latestInvoiceAmount)}** (إجمالي الفواتير الموثقة: **${zatcaInvoices.length}** فاتورة).`,
+    norm === 'KAS'
+      ? `- ملف منافسات اعتماد الجاهز للتصدير الفوري (Excel / PDF): **${activeContractsTotal}** منافسة مرصودة في سجل كاس.`
+      : `- ملخص العقود السارية الجاهز للإرسال عبر واتساب أو Excel/PDF: **${activeContractsTotal.toLocaleString('en-US')}** عقد ساري | جدول رحلات الوصول: **${arrivalFlights.length}** رحلة مجدولة.`,
+    `- التوجيهات الدائمة المفعلة في الذاكرة المؤسسية (MemPalace): **${memories.length}** قاعدة نشطة يتم تطبيقها حرفياً على تقارير المدير.`,
+  ];
+
+  return {
+    agentId: 'agent-whatsapp-secretary',
+    agentNameAr: 'وكيل السكرتير الفوري عبر واتساب وإصدار الملفات',
+    isolatedContextBytes: JSON.stringify({
+      inv: zatcaInvoices.length,
+      cnt: activeContractsTotal,
+      mem: memories.length,
+    }).length,
+    isolatedTablesRead:
+      norm === 'KAS'
+        ? ['zatca_invoices', 'kas_monafasat_master', 'ALSULAIM_MEMPALACE_VAULT_V1']
+        : ['zatca_invoices', 'contracts', 'movement_arrival_flights_matrix', 'ALSULAIM_MEMPALACE_VAULT_V1'],
+    summaryAr: summaryLines.join('\n'),
+    metrics: [
+      { key: 'sec_invoices_ready', labelAr: 'فواتير جاهزة للإرسال', value: zatcaInvoices.length },
+      {
+        key: 'sec_latest_invoice_sar',
+        labelAr: 'قيمة آخر فاتورة ضريبية',
+        value: round2(latestInvoiceAmount),
+        unit: '⃁',
+      },
+      {
+        key: 'sec_contracts_or_tenders',
+        labelAr: norm === 'KAS' ? 'منافسات كاس الجاهزة' : 'العقود السارية بالتقرير',
+        value: activeContractsTotal,
+      },
+      { key: 'sec_active_memories', labelAr: 'قواعد الذاكرة المفعلة', value: memories.length },
+    ],
+    evidenceRefs: [
+      `SECRETARY:${norm}:invoices=${zatcaInvoices.length}`,
+      `MEMPALACE:${norm}:activeRules=${memories.length}`,
+    ],
+    confidence: 0.97,
+    expertiseWeight: 1.15,
+    durationMs: Math.max(1, Date.now() - t0),
+    suggestedActionTab: {
+      label: norm === 'KAS' ? 'فتح الفوترة الضريبية ZATCA' : 'فتح نظام إدارة العقود السارية',
+      tab: norm === 'KAS' ? 'zatca' : 'recruitment-contracts',
+    },
+  };
+}
+
+// ─── Persistent Executive Memory Palace (MemPalace) Helpers ────────────────────
+function buildDefaultExecutiveMemories(normCompany: string): ExecutiveMemoryRule[] {
+  const nowIso = '2026-12-24T09:00:00.000Z';
+  if (normCompany === 'KAS') {
+    return [
+      {
+        id: `MEM-${normCompany}-1`,
+        companyId: normCompany,
+        ruleText: 'التحقق من غطاء خطابات الضمان البنكية وتوفر السيولة قبل اعتماد أي أمر شراء جديد.',
+        category: 'finance',
+        active: true,
+        authorName: 'الإدارة التنفيذية',
+        createdAt: nowIso,
+      },
+      {
+        id: `MEM-${normCompany}-2`,
+        companyId: normCompany,
+        ruleText: 'تجهيز ملخصات الفواتير والمنافسات بصيغة مختصرة جاهزة للإرسال عبر واتساب مع ملف Excel مرفق.',
+        category: 'operations',
+        active: true,
+        authorName: 'الإدارة التنفيذية',
+        createdAt: nowIso,
+      },
+    ];
+  }
+  return [
+    {
+      id: `MEM-${normCompany}-1`,
+      companyId: normCompany,
+      ruleText: 'تنبيه فوري ومباشر لأي عقد استقدام يتجاوز 90 يوماً أو يتطلب تأكيد الوصول لتفادي غرامات مساند.',
+      category: 'operations',
+      active: true,
+      authorName: 'الإدارة التنفيذية',
+      createdAt: nowIso,
+    },
+    {
+      id: `MEM-${normCompany}-2`,
+      companyId: normCompany,
+      ruleText: 'التواصل السريع مع العملاء وتقارير الإدارة اليومية تكون مختصرة وجاهزة للإرسال عبر واتساب مع ملفات PDF/Excel.',
+      category: 'clients',
+      active: true,
+      authorName: 'الإدارة التنفيذية',
+      createdAt: nowIso,
+    },
+    {
+      id: `MEM-${normCompany}-3`,
+      companyId: normCompany,
+      ruleText: 'تثبيت تنسيق مندوبي المطار وحركة السائقين قبل موعد رحلة الوصول بـ 6 ساعات على الأقل.',
+      category: 'logistics',
+      active: true,
+      authorName: 'الإدارة التنفيذية',
+      createdAt: nowIso,
+    },
+  ];
+}
+
+function getExecutiveMemoriesInternal(companyId: CompanyId | string): ExecutiveMemoryRule[] {
+  const norm = normalizeAccountingCompanyId(companyId);
+  const key = `${MEMPALACE_STORAGE_PREFIX}${norm}`;
+  const stored = erpIndexedStorage.getSync<ExecutiveMemoryRule[] | null>(key, null);
+  if (Array.isArray(stored)) {
+    return stored;
+  }
+  return buildDefaultExecutiveMemories(norm);
+}
+
+const OFFICIAL_ACTIVE_CONTRACTS_2060_MATRIX = [
+  {
+    code: 'SAF',
+    company_name: 'شركة السفير الماسي للاستقدام',
+    gender_label: 'رجالي',
+    under_60: 218,
+    over_60: 54,
+    over_90: 32,
+    arrival_confirmation_required: 2,
+    total: 306,
+  },
+  {
+    code: 'SAF',
+    company_name: 'شركة السفير الماسي للاستقدام',
+    gender_label: 'نسائي',
+    under_60: 203,
+    over_60: 52,
+    over_90: 36,
+    arrival_confirmation_required: 5,
+    total: 296,
+  },
+  {
+    code: 'TOP',
+    company_name: 'شركة توباز للاستقدام',
+    gender_label: 'رجالي',
+    under_60: 222,
+    over_60: 38,
+    over_90: 40,
+    arrival_confirmation_required: 3,
+    total: 303,
+  },
+  {
+    code: 'TOP',
+    company_name: 'شركة توباز للاستقدام',
+    gender_label: 'نسائي',
+    under_60: 161,
+    over_60: 51,
+    over_90: 83,
+    arrival_confirmation_required: 3,
+    total: 298,
+  },
+  {
+    code: 'DAR',
+    company_name: 'شركة دار الرواد للاستقدام',
+    gender_label: 'رجالي',
+    under_60: 124,
+    over_60: 10,
+    over_90: 46,
+    arrival_confirmation_required: 0,
+    total: 180,
+  },
+  {
+    code: 'DAR',
+    company_name: 'شركة دار الرواد للاستقدام',
+    gender_label: 'نسائي',
+    under_60: 50,
+    over_60: 19,
+    over_90: 57,
+    arrival_confirmation_required: 0,
+    total: 126,
+  },
+  {
+    code: 'YAQ',
+    company_name: 'شركة ياقوت نجد للاستقدام',
+    gender_label: 'رجالي',
+    under_60: 238,
+    over_60: 32,
+    over_90: 43,
+    arrival_confirmation_required: 5,
+    total: 318,
+  },
+  {
+    code: 'YAQ',
+    company_name: 'شركة ياقوت نجد للاستقدام',
+    gender_label: 'نسائي',
+    under_60: 139,
+    over_60: 54,
+    over_90: 35,
+    arrival_confirmation_required: 5,
+    total: 233,
+  },
+] as const;
+
 // ─── Specialist 6: Adversarial Debate Critic, Schema Validator & Weighted Voting ─
 export function runDebateAndConsensus(
   outputs: SpecialistTurnOutput[],
@@ -1400,6 +1968,296 @@ export const multiAgentOrchestratorService = {
   },
 
   /**
+   * Persistent Executive Memory Palace (MemPalace) CRUD
+   */
+  getExecutiveMemories(companyId: CompanyId | string): ExecutiveMemoryRule[] {
+    return getExecutiveMemoriesInternal(companyId);
+  },
+
+  addExecutiveMemory(
+    companyId: CompanyId | string,
+    ruleText: string,
+    category: ExecutiveMemoryCategory = 'general',
+    authorName = 'المدير التنفيذي'
+  ): ExecutiveMemoryRule[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    const cleanText = String(ruleText || '').trim();
+    const existing = getExecutiveMemoriesInternal(norm);
+    if (!cleanText) return existing;
+
+    const newRule: ExecutiveMemoryRule = {
+      id: `MEM-${norm}-${Date.now().toString(36).toUpperCase()}`,
+      companyId: norm,
+      ruleText: cleanText,
+      category,
+      active: true,
+      authorName,
+      createdAt: new Date().toISOString(),
+    };
+    const updated = [newRule, ...existing];
+    erpIndexedStorage.setSync(`${MEMPALACE_STORAGE_PREFIX}${norm}`, updated);
+    return updated;
+  },
+
+  toggleExecutiveMemory(companyId: CompanyId | string, ruleId: string): ExecutiveMemoryRule[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    const existing = getExecutiveMemoriesInternal(norm);
+    const updated = existing.map((r) => (r.id === ruleId ? { ...r, active: !r.active } : r));
+    erpIndexedStorage.setSync(`${MEMPALACE_STORAGE_PREFIX}${norm}`, updated);
+    return updated;
+  },
+
+  deleteExecutiveMemory(companyId: CompanyId | string, ruleId: string): ExecutiveMemoryRule[] {
+    const norm = normalizeAccountingCompanyId(companyId);
+    const existing = getExecutiveMemoriesInternal(norm);
+    const updated = existing.filter((r) => r.id !== ruleId);
+    erpIndexedStorage.setSync(`${MEMPALACE_STORAGE_PREFIX}${norm}`, updated);
+    return updated;
+  },
+
+  /**
+   * Instant WhatsApp Secretary & One-Click Deliverable Generator (Excel / PDF / WhatsApp)
+   */
+  async executeSecretaryQuickDeliverable(
+    key: SecretaryDeliverableKey,
+    company: CompanyScopeContext
+  ): Promise<SecretaryDeliverableResult> {
+    const norm = normalizeAccountingCompanyId(company.id);
+    const nowIso = new Date().toISOString();
+    const dateLabel = nowIso.slice(0, 10);
+
+    if (key === 'active_contracts_2060' && norm !== 'KAS') {
+      const scopedRows =
+        norm === 'all'
+          ? [...OFFICIAL_ACTIVE_CONTRACTS_2060_MATRIX]
+          : OFFICIAL_ACTIVE_CONTRACTS_2060_MATRIX.filter((r) => r.code === norm);
+      const totalContracts = scopedRows.reduce((s, r) => s + r.total, 0);
+      const under60 = scopedRows.reduce((s, r) => s + r.under_60, 0);
+      const over60 = scopedRows.reduce((s, r) => s + r.over_60, 0);
+      const over90 = scopedRows.reduce((s, r) => s + r.over_90, 0);
+      const confirmReq = scopedRows.reduce((s, r) => s + r.arrival_confirmation_required, 0);
+
+      const titleAr = `تقرير العقود السارية حسب الشركات والمدد الزمنية — ${company.name}`;
+      const summaryAr = `إجمالي العقود السارية: ${totalContracts.toLocaleString('en-US')} عقد | أقل من 60 يوم: ${under60.toLocaleString('en-US')} | أكثر من 60 يوم: ${over60.toLocaleString('en-US')} | أكثر من 90 يوم: ${over90.toLocaleString('en-US')} (+ ${confirmReq} مطلوب تأكيد الوصول).`;
+      const whatsappMessageAr = [
+        `[${company.name} — تقرير العقود السارية | ${dateLabel}]`,
+        `- الإجمالي الكلي للعقود السارية: ${totalContracts.toLocaleString('en-US')} عقد`,
+        `- أقل من 60 يوم: ${under60.toLocaleString('en-US')} عقد`,
+        `- أكثر من 60 يوم: ${over60.toLocaleString('en-US')} عقد`,
+        `- أكثر من 90 يوم: ${over90.toLocaleString('en-US')} عقد`,
+        `- مطلوب تأكيد الوصول: ${confirmReq.toLocaleString('en-US')} عقد`,
+        `تم التجهيز الفوري عبر السكرتير الذكي لمنظومة ERP.`,
+      ].join('\n');
+
+      return {
+        key,
+        titleAr,
+        sectionKey: 'active_contracts_matrix',
+        rows: scopedRows,
+        summaryAr,
+        whatsappMessageAr,
+        kpis: [
+          { labelAr: 'إجمالي العقود السارية', value: `${totalContracts.toLocaleString('en-US')} عقد` },
+          { labelAr: 'أقل من 60 يوم', value: `${under60.toLocaleString('en-US')}` },
+          { labelAr: 'أكثر من 90 يوم', value: `${over90.toLocaleString('en-US')}` },
+          { labelAr: 'مطلوب تأكيد الوصول', value: `${confirmReq.toLocaleString('en-US')}` },
+        ],
+        generatedAt: nowIso,
+      };
+    }
+
+    if (key === 'arrival_flights_today' && norm !== 'KAS') {
+      const flights = await realErpDataStore.getRecords<any>(
+        'movement_arrival_flights_matrix',
+        [],
+        norm
+      );
+      const totalWorkers = flights.reduce((acc, fl: any) => {
+        const sumCols =
+          (Number(fl.safir_count) || 0) +
+          (Number(fl.topaz_count) || 0) +
+          (Number(fl.yaqoot_count) || 0) +
+          (Number(fl.rowad_count) || 0);
+        return acc + (sumCols > 0 ? sumCols : Number(fl.total_count || 0));
+      }, 0);
+      const titleAr = `جدول مواعيد رحلات الوصول واستقبال المطار — ${company.name}`;
+      const summaryAr = `تم تجهيز مصفوفة رحلات الوصول بعدد ${flights.length} رحلة مجدولة بإجمالي ${totalWorkers} عاملة/عامل قادم مع بيانات المندوبين.`;
+      const whatsappMessageAr = [
+        `[${company.name} — جدول رحلات الوصول والحركة | ${dateLabel}]`,
+        `- عدد الرحلات المجدولة: ${flights.length} رحلة`,
+        `- إجمالي العمالة القادمة للاستقبال: ${totalWorkers} عاملة/عامل`,
+        flights[0]
+          ? `- أقرب رحلة مرصودة: ${flights[0].flight_number || 'رحلة دولية'} (${flights[0].airport || 'مطار الملك خالد'}) بتاريخ ${flights[0].arrival_date || dateLabel}`
+          : `- جميع البوابات جاهزة لاستقبال الجدول المحدث`,
+      ].join('\n');
+
+      return {
+        key,
+        titleAr,
+        sectionKey: 'arrival_flights_matrix',
+        rows: flights,
+        summaryAr,
+        whatsappMessageAr,
+        kpis: [
+          { labelAr: 'عدد الرحلات', value: `${flights.length}` },
+          { labelAr: 'إجمالي القادمين', value: `${totalWorkers}` },
+          { labelAr: 'حالة المندوبين', value: 'مجدول' },
+          { labelAr: 'التاريخ', value: dateLabel },
+        ],
+        generatedAt: nowIso,
+      };
+    }
+
+    if (key === 'wps_payroll_sheet') {
+      const [hrEmps, legacyEmps] = await Promise.all([
+        realErpDataStore.getRecords<any>('hr_employees', [], norm),
+        realErpDataStore.getRecords<any>('employees', [], norm),
+      ]);
+      const rows = hrEmps.length > 0 ? hrEmps : legacyEmps;
+      const totalGross = round2(
+        rows.reduce(
+          (s, r: any) =>
+            s +
+            (Number(r.salary ?? r.totalSalary ?? 0) ||
+              (Number(r.basic_salary ?? r.basicSalary ?? 0) || 0) +
+                (Number(r.housing_allowance ?? r.housingAllowance ?? 0) || 0) +
+                (Number(r.transport_allowance ?? r.transportAllowance ?? 0) || 0)),
+          0
+        )
+      );
+      const titleAr = `كشف مسير الرواتب وحماية الأجور WPS — ${company.name}`;
+      const summaryAr = `تم تجهيز مسير الرواتب لعدد ${rows.length} موظف بإجمالي استحقاقات ${formatSar(totalGross)}.`;
+      const whatsappMessageAr = [
+        `[${company.name} — ملخص مسير الرواتب WPS | ${dateLabel}]`,
+        `- عدد الكادر المشمول بالمسير: ${rows.length} موظف`,
+        `- إجمالي الأجور والبدلات: ${formatSar(totalGross)}`,
+        `الملف جاهز للتصدير بصيغة Excel وPDF وWPS.`,
+      ].join('\n');
+
+      return {
+        key,
+        titleAr,
+        sectionKey: 'payroll',
+        rows,
+        summaryAr,
+        whatsappMessageAr,
+        kpis: [
+          { labelAr: 'عدد الموظفين', value: `${rows.length}` },
+          { labelAr: 'إجمالي المسير', value: formatSar(totalGross) },
+          { labelAr: 'التوافق النظامي', value: 'مدد WPS' },
+          { labelAr: 'التاريخ', value: dateLabel },
+        ],
+        generatedAt: nowIso,
+      };
+    }
+
+    if (key === 'marketing_roas_report') {
+      const campaigns = await realErpDataStore.getRecords<any>('marketing_campaigns', [], norm);
+      const totalSpend = round2(
+        campaigns.reduce((s, c: any) => s + (Number(c.spent ?? c.spend ?? c.budget ?? 0) || 0), 0)
+      );
+      const totalRev = round2(
+        campaigns.reduce((s, c: any) => s + (Number(c.revenue ?? c.attributed_revenue ?? 0) || 0), 0)
+      );
+      const roas = totalSpend > 0 ? round2(totalRev / totalSpend) : 0;
+      const titleAr = `تقرير أداء الحملات التسويقية وباحث السوق — ${company.name}`;
+      const summaryAr = `إجمالي الحملات: ${campaigns.length} حملة | الإنفاق: ${formatSar(totalSpend)} | العوائد المنسوبة: ${formatSar(totalRev)} | ROAS: ${roas}x.`;
+      const whatsappMessageAr = [
+        `[${company.name} — تقرير التسويق وباحث السوق | ${dateLabel}]`,
+        `- عدد الحملات الإعلانية: ${campaigns.length}`,
+        `- إجمالي الإنفاق الإعلاني: ${formatSar(totalSpend)}`,
+        `- العوائد المنسوبة: ${formatSar(totalRev)} (ROAS ${roas}x)`,
+      ].join('\n');
+
+      return {
+        key,
+        titleAr,
+        sectionKey: 'marketing_campaigns',
+        rows: campaigns,
+        summaryAr,
+        whatsappMessageAr,
+        kpis: [
+          { labelAr: 'عدد الحملات', value: `${campaigns.length}` },
+          { labelAr: 'الإنفاق الإعلاني', value: formatSar(totalSpend) },
+          { labelAr: 'العوائد المنسوبة', value: formatSar(totalRev) },
+          { labelAr: 'مضاعف ROAS', value: `${roas}x` },
+        ],
+        generatedAt: nowIso,
+      };
+    }
+
+    if (key === 'kas_tenders_boq' && norm === 'KAS') {
+      const tenders = await realErpDataStore.getRecords<any>('kas_monafasat_master', [], 'KAS');
+      const totalVal = round2(
+        tenders.reduce(
+          (s, t: any) =>
+            s + (Number(t.winningBidValue ?? t.bidValue ?? t.total_value ?? t.amount ?? 0) || 0),
+          0
+        )
+      );
+      const titleAr = `تقرير منافسات منصة اعتماد وجداول الكميات — ${company.name}`;
+      const summaryAr = `تم تجهيز سجل منافسات كاس بعدد ${tenders.length} منافسة بإجمالي محفظة عطاءات ${formatSar(totalVal)}.`;
+      const whatsappMessageAr = [
+        `[${company.name} — تقرير منافسات اعتماد | ${dateLabel}]`,
+        `- عدد المنافسات المرصودة: ${tenders.length}`,
+        `- إجمالي قيمة العطاءات: ${formatSar(totalVal)}`,
+      ].join('\n');
+
+      return {
+        key,
+        titleAr,
+        sectionKey: 'kas_monafasat_master',
+        rows: tenders,
+        summaryAr,
+        whatsappMessageAr,
+        kpis: [
+          { labelAr: 'عدد المنافسات', value: `${tenders.length}` },
+          { labelAr: 'محفظة العطاءات', value: formatSar(totalVal) },
+          { labelAr: 'النطاق', value: 'KAS' },
+          { labelAr: 'التاريخ', value: dateLabel },
+        ],
+        generatedAt: nowIso,
+      };
+    }
+
+    // Default: 'latest_invoices' (ZATCA Phase 2 Tax Invoices)
+    const invoices = await realErpDataStore.getRecords<any>('zatca_invoices', [], norm);
+    const totalInvoiced = round2(
+      invoices.reduce(
+        (s, inv: any) => s + (Number(inv.total_amount ?? inv.grand_total ?? 0) || 0),
+        0
+      )
+    );
+    const latest = invoices[0];
+    const latestAmt = round2(Number(latest?.total_amount ?? latest?.grand_total ?? 0));
+    const latestNo = String(latest?.invoice_number || latest?.id || 'INV-ZATCA-001');
+    const titleAr = `كشف الفواتير الضريبية ZATCA المرحلة الثانية — ${company.name}`;
+    const summaryAr = `عدد الفواتير: ${invoices.length} فاتورة بإجمالي ${formatSar(totalInvoiced)} | آخر فاتورة (${latestNo}) بقيمة ${formatSar(latestAmt)}.`;
+    const whatsappMessageAr = [
+      `[${company.name} — الفواتير الضريبية ZATCA | ${dateLabel}]`,
+      `- آخر فاتورة صادرة: ${latestNo} بقيمة ${formatSar(latestAmt)}`,
+      `- إجمالي الفواتير بالسجل: ${invoices.length} فاتورة بقيمة ${formatSar(totalInvoiced)}`,
+      `مرفق التقرير الرسمي المعتمد.`,
+    ].join('\n');
+
+    return {
+      key: 'latest_invoices',
+      titleAr,
+      sectionKey: 'zatca_invoices',
+      rows: invoices,
+      summaryAr,
+      whatsappMessageAr,
+      kpis: [
+        { labelAr: 'آخر فاتورة', value: latestNo },
+        { labelAr: 'قيمة آخر فاتورة', value: formatSar(latestAmt) },
+        { labelAr: 'إجمالي الفواتير', value: `${invoices.length}` },
+        { labelAr: 'الإجمالي الضريبي', value: formatSar(totalInvoiced) },
+      ],
+      generatedAt: nowIso,
+    };
+  },
+
+  /**
    * Determines whether a prompt in the floating Faris/Noura Copilot benefits from Multi-Agent orchestration
    */
   shouldTriggerMultiAgentForPrompt(prompt: string, forceMultiAgentMode = false): boolean {
@@ -1412,7 +2270,9 @@ export const multiAgentOrchestratorService = {
     if (/محاسب|مالي|سيول|ضريب|زاتكا|zatca|ifrs|بنك|قيود|ميزان/i.test(text)) domainsMatched += 1;
     if (/رواتب|موظف|wps|مدد|نهاية الخدمة|تأمينات|مخصصات/i.test(text)) domainsMatched += 1;
     if (/مساند|استقدام|90 يوم|أمانات|إنجاز|تأشير|وكلاء|مكاتب خارجية|غرامات تأخير/i.test(text)) domainsMatched += 1;
+    if (/لوجستي|أسطول|اسطول|مركبات|جدول مواعيد الوصول|أنسام|أميال|صيانة المركبات/i.test(text)) domainsMatched += 1;
     if (/تأجير|إيواء|ايواء|دار الرواد|نقل خدمات|نقل كفالة/i.test(text)) domainsMatched += 1;
+    if (/تسويق|حملات إعلانية|باحث السوق|roas|cac/i.test(text)) domainsMatched += 1;
     if (/منافس|اعتماد|boq|أمر شراء|ضمان بنكي/i.test(text)) domainsMatched += 1;
 
     return domainsMatched >= 2;
@@ -1542,6 +2402,35 @@ export const multiAgentOrchestratorService = {
             agentId
           );
         }
+        if (agentId === 'agent-logistics-fleet') {
+          return withTimeout(
+            executeLogisticsFleetSpecialist(
+              normCompany,
+              options.company.name,
+              enableHandoffs && isPrivileged
+            ),
+            ttlTimeoutMs,
+            agentId
+          );
+        }
+        if (agentId === 'agent-marketing-research') {
+          return withTimeout(
+            executeMarketingResearchSpecialist(
+              normCompany,
+              options.company.name,
+              enableHandoffs && isPrivileged
+            ),
+            ttlTimeoutMs,
+            agentId
+          );
+        }
+        if (agentId === 'agent-whatsapp-secretary') {
+          return withTimeout(
+            executeWhatsappSecretarySpecialist(normCompany, options.company.name),
+            ttlTimeoutMs,
+            agentId
+          );
+        }
         return withTimeout(
           executeKasTendersSpecialist(normCompany, enableHandoffs && isPrivileged),
           ttlTimeoutMs,
@@ -1634,8 +2523,26 @@ export const multiAgentOrchestratorService = {
         );
       }
 
+      const activeMemoriesForSynthesis = getExecutiveMemoriesInternal(normCompany).filter(
+        (m) => m.active
+      );
+      if (activeMemoriesForSynthesis.length > 0) {
+        sections.push(
+          `**توجيهات المدير المطبقة من الذاكرة المؤسسية الدائمة (MemPalace: ${activeMemoriesForSynthesis.length}):**\n` +
+            activeMemoriesForSynthesis.map((m) => `- ${m.ruleText}`).join('\n')
+        );
+      }
+
       finalResponseAr = sections.join('\n\n');
     }
+
+    const appliedMemories = getExecutiveMemoriesInternal(normCompany).filter((m) => m.active);
+    const memorySystemDirective =
+      appliedMemories.length > 0
+        ? `\nالتزم بتوجيهات المدير المحفوظة في الذاكرة الدائمة:\n${appliedMemories
+            .map((m) => `- ${m.ruleText}`)
+            .join('\n')}`
+        : '';
 
     const participatingAgents: MultiAgentId[] = [
       'supervisor-orchestrator',
@@ -1657,7 +2564,7 @@ export const multiAgentOrchestratorService = {
           {
             role: 'system',
             content:
-              'أنت المنسق الاستراتيجي التنفيذي لمجموعة خالد السليم القابضة. بناءً على الأرقام المحاسبية والتشغيلية الموثقة أدناه، قدم 3 توصيات تنفيذية مركزة ومختصرة باللغة العربية دون تغيير أي رقم، وباستخدام رمز الريال ⃁ فقط.',
+              `أنت المنسق الاستراتيجي التنفيذي لمجموعة خالد السليم القابضة. بناءً على الأرقام المحاسبية والتشغيلية الموثقة أدناه، قدم 3 توصيات تنفيذية مركزة ومختصرة باللغة العربية دون تغيير أي رقم، وباستخدام رمز الريال ⃁ فقط.${memorySystemDirective}`,
           },
           {
             role: 'user',
@@ -1701,6 +2608,7 @@ export const multiAgentOrchestratorService = {
       toolCall: inferredTool,
       aiExecutiveSynthesisAr,
       aiModelUsed,
+      appliedMemories,
       createdAt: new Date().toISOString(),
     };
 
