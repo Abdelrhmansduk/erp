@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { useModuleVisibility } from '../../hooks/useModuleVisibility';
+import { useCompany } from '../../contexts/CompanyContext';
 import { authService } from '../../services/authService';
 import { BusinessIllustration } from './BusinessIllustration';
 import { CorporateAvatar } from './CorporateAvatar';
@@ -69,6 +70,8 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
   const [recentTabs, setRecentTabs] = useState<PinnedTabItem[]>(() => getRecentTabs());
   const inputRef = useRef<HTMLInputElement>(null);
   const { visibleMenu, grantedHrefs } = useModuleVisibility();
+  const { activeCompanyId } = useCompany();
+  const activeCompanyUpper = String(activeCompanyId || '').toUpperCase();
   const currentUser = authService.getCurrentUser();
   const isAdminUser = authService.isAdmin(currentUser);
   const userCompanyUpper = (currentUser?.company_id || '').toUpperCase();
@@ -80,13 +83,18 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
 
     const canAccessItem = (href?: string, exclusiveToCompany?: string) => {
       if (!href) return false;
-      if (
-        exclusiveToCompany &&
-        !isAdminUser &&
-        !grantedHrefs.has(href) &&
-        userCompanyUpper !== exclusiveToCompany.toUpperCase()
-      ) {
-        return false;
+      if (exclusiveToCompany) {
+        const exclUpper = exclusiveToCompany.toUpperCase();
+        if (exclUpper === 'SAF') {
+          const canAccessSaf = isAdminUser || userCompanyUpper === 'SAF' || userCompanyUpper === 'ALL';
+          if (activeCompanyUpper !== 'SAF' || !canAccessSaf) return false;
+        } else if (
+          !isAdminUser &&
+          !grantedHrefs.has(href) &&
+          userCompanyUpper !== exclUpper
+        ) {
+          return false;
+        }
       }
       return authService.isTabAuthorizedForUser(currentUser, href);
     };

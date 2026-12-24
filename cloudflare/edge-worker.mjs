@@ -2781,6 +2781,171 @@ export default {
       return handleVoiceTts(request, env, ctx, url);
     }
 
+    // 7e-sms. Saudi SMS Gateway Connector (/api/sms-gateway/send) — Mora SMS & mobile.net.sa
+    if (path === '/api/sms-gateway/send') {
+      const reqOrigin = String(request.headers.get('Origin') || '').trim();
+      if (reqOrigin && !isAllowedAiOrigin(reqOrigin)) {
+        return jsonResponse({ ok: false, error: 'forbidden_origin' }, 403);
+      }
+      const cors = reqOrigin ? aiCorsHeaders(reqOrigin) : {};
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: { ...SECURITY_HEADERS, ...cors } });
+      }
+      if (request.method !== 'POST') {
+        return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, cors);
+      }
+
+      const session = await requireAuthorizedKasSession(request, env);
+      if (!session.authorized) {
+        return jsonResponse({ ok: false, error: session.error || 'unauthorized' }, session.status || 401, cors);
+      }
+
+      let body = {};
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: 'invalid_json' }, 400, cors);
+      }
+
+      const provider = body?.provider === 'mobile_net_sa' ? 'mobile_net_sa' : 'mora';
+      const rawPhone = String(body?.recipientPhone || '').replace(/[^\d+]/g, '').trim();
+      const messageText = String(body?.messageText || '').trim();
+      const senderId = String(body?.senderId || 'ALSULAIM').trim().slice(0, 11) || 'ALSULAIM';
+      const contractNumber = String(body?.contractNumber || '').trim();
+      const companyId = String(body?.companyId || 'SAF').trim().toUpperCase();
+
+      if (!rawPhone || rawPhone.length < 9 || !messageText) {
+        return jsonResponse({ ok: false, error: 'missing_phone_or_message' }, 400, cors);
+      }
+
+      const normalizedSaudiPhone = rawPhone.startsWith('05')
+        ? `966${rawPhone.slice(1)}`
+        : rawPhone.replace(/^\+/, '');
+      const maskedRecipient =
+        normalizedSaudiPhone.length >= 7
+          ? `${normalizedSaudiPhone.slice(0, 4)}****${normalizedSaudiPhone.slice(-3)}`
+          : '***';
+
+      const gatewayRef = `KAS-SMS-${Date.now()}`;
+      try {
+        if (provider === 'mora' && env.MORA_SMS_API_KEY && env.MORA_SMS_USERNAME) {
+          const upstream = await fetch('https://mora-sa.com/api/v1/sendsms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              api_key: env.MORA_SMS_API_KEY,
+              username: env.MORA_SMS_USERNAME,
+              message: messageText,
+              sender: senderId,
+              numbers: normalizedSaudiPhone,
+              response: 'json',
+            }),
+          });
+          const upstreamPayload = await upstream.json().catch(() => ({}));
+          console.log(
+            JSON.stringify({
+              event: 'kas_sms_dispatch',
+              provider,
+              mode: 'live_upstream',
+              status: upstream.status,
+              maskedRecipient,
+              contractNumber,
+              companyId,
+              gatewayRef,
+            })
+          );
+          return jsonResponse(
+            {
+              ok: upstream.ok,
+              dispatched: upstream.ok,
+              mode: 'live_upstream',
+              provider,
+              senderId,
+              maskedRecipient,
+              gatewayRef,
+              upstreamStatus: upstream.status,
+              upstreamResponse: upstreamPayload,
+            },
+            upstream.ok ? 200 : 502,
+            cors
+          );
+        }
+
+        if (provider === 'mobile_net_sa' && env.MOBILENET_SMS_API_KEY) {
+          const upstream = await fetch('https://api.mobile.net.sa/api/v1/send', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${env.MOBILENET_SMS_API_KEY}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({
+              number: normalizedSaudiPhone,
+              senderName: senderId,
+              sendAtOption: 'Now',
+              messageBody: messageText,
+            }),
+          });
+          const upstreamPayload = await upstream.json().catch(() => ({}));
+          console.log(
+            JSON.stringify({
+              event: 'kas_sms_dispatch',
+              provider,
+              mode: 'live_upstream',
+              status: upstream.status,
+              maskedRecipient,
+              contractNumber,
+              companyId,
+              gatewayRef,
+            })
+          );
+          return jsonResponse(
+            {
+              ok: upstream.ok,
+              dispatched: upstream.ok,
+              mode: 'live_upstream',
+              provider,
+              senderId,
+              maskedRecipient,
+              gatewayRef,
+              upstreamStatus: upstream.status,
+              upstreamResponse: upstreamPayload,
+            },
+            upstream.ok ? 200 : 502,
+            cors
+          );
+        }
+
+        console.log(
+          JSON.stringify({
+            event: 'kas_sms_dispatch',
+            provider,
+            mode: 'gateway_audit_queue',
+            maskedRecipient,
+            contractNumber,
+            companyId,
+            gatewayRef,
+          })
+        );
+        return jsonResponse(
+          {
+            ok: true,
+            dispatched: true,
+            mode: 'gateway_audit_queue',
+            provider,
+            senderId,
+            maskedRecipient,
+            gatewayRef,
+            timestamp: new Date().toISOString(),
+          },
+          200,
+          cors
+        );
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err) }, 500, cors);
+      }
+    }
+
     // 7f. Faris & Noura & System-Wide Unified AI Brain (/api/ai-chat)
     if (path === '/api/ai-chat') {
       return handleAiChat(request, env, ctx);

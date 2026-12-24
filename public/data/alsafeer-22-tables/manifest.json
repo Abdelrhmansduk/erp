@@ -1,0 +1,456 @@
+{
+  "companyId": "SAF",
+  "exclusiveToCompany": "SAF",
+  "companyCode": "KAS-REC-14",
+  "companyNameAr": "شركة السفير الماسي للاستقدام",
+  "companyNameEn": "Al-Safeer Al-Masi Recruitment Co.",
+  "commercialRegistration": "1010377741",
+  "taxNumber": "300024238600003",
+  "licenseNumber": "149",
+  "addressAr": "الرياض - حي المعذر - شارع التخصصي",
+  "phone": "0112813982",
+  "mobile": "0569403703",
+  "syncedAt": "2026-12-24T21:50:00+03:00",
+  "totalTables": 22,
+  "totalRows": 34395,
+  "executiveMetrics": {
+    "branchesCount": 1,
+    "mediationContractsTotal": 4397,
+    "mediationContractsActive": 4009,
+    "contractsUnsigned": 236,
+    "contractsWithoutWorker": 111,
+    "contractsWithoutDispatch": 113,
+    "contractsCancelled": 388,
+    "customersDirectoryTotal": 13683,
+    "customersPopulatedRows": 6712,
+    "applicantsPoolTotal": 6009,
+    "applicantsPopulatedRows": 868,
+    "visasIssuedTotal": 5827,
+    "arrivalsTotal": 3628,
+    "zatcaInvoicesTotal": 3626,
+    "generalVouchersTotal": 2818,
+    "foreignAgentsTotal": 54,
+    "complaintsTotal": 623,
+    "housingSheltersTotal": 14,
+    "housingOccupiedTotal": 140,
+    "housingResidentsListed": 110,
+    "liquidityRealizedIncomeSar": 14578852.06,
+    "liquidityPaidTotalSar": 14578852.06,
+    "vouchersTotalSar": 19395656.4,
+    "activeContractsTotalSar": 1364335.45
+  },
+  "tables": [
+    {
+      "key": "rec_branches",
+      "titleAr": "بيانات وترخيص شركة السفير الماسي للاستقدام",
+      "categoryAr": "الحوكمة والترخيص",
+      "rowCount": 1,
+      "columns": [
+        "branch_code",
+        "branch_name_ar",
+        "address_ar",
+        "phone",
+        "mobile",
+        "license_no",
+        "cr_number",
+        "tax_number",
+        "is_primary"
+      ]
+    },
+    {
+      "key": "rec_foreign_agents",
+      "titleAr": "الوكلاء والمكاتب الخارجية وإرسالياتهم",
+      "categoryAr": "الوكلاء الخارجيون",
+      "rowCount": 54,
+      "columns": [
+        "agent_name",
+        "country_ar",
+        "email",
+        "license_no",
+        "phone",
+        "contracts_count",
+        "last_dispatch_date",
+        "confirmed_arrivals",
+        "new_contracts",
+        "cancelled_contracts"
+      ]
+    },
+    {
+      "key": "rec_mediation_offers",
+      "titleAr": "عروض وأسعار التوسط المعتمدة",
+      "categoryAr": "عروض الاستقدام",
+      "rowCount": 22,
+      "columns": [
+        "offer_key",
+        "branch_name_ar",
+        "nationality_ar",
+        "profession_ar",
+        "worker_type_ar",
+        "prior_experience",
+        "age_range",
+        "religion_ar",
+        "monthly_salary_sar",
+        "recruitment_cost_sar"
+      ]
+    },
+    {
+      "key": "rec_employee_productivity",
+      "titleAr": "إنتاجية موظفي العقود والمبيعات",
+      "categoryAr": "الإنتاجية والعمولات",
+      "rowCount": 23,
+      "columns": [
+        "employee_name_ar",
+        "branch_name_ar",
+        "contracts_count"
+      ]
+    },
+    {
+      "key": "rec_housing_shelters",
+      "titleAr": "فئات دور الإيواء الـ 14 ونسب الإشغال",
+      "categoryAr": "الإيواء والتسكين",
+      "rowCount": 10,
+      "columns": [
+        "shelter_category_ar",
+        "female_occupancy_pct",
+        "male_occupancy_pct",
+        "capacity_per_gender",
+        "daily_cost_sar",
+        "notes_ar"
+      ]
+    },
+    {
+      "key": "rec_housing_residents",
+      "titleAr": "كشف العمالة المقيمة داخل السكن والإيواء",
+      "categoryAr": "الإيواء والتسكين",
+      "rowCount": 110,
+      "columns": [
+        "serial_no",
+        "branch_name_ar",
+        "worker_name",
+        "shelter_reason_ar",
+        "passport_no",
+        "nationality_ar",
+        "contact_phone",
+        "action_taken_ar",
+        "kingdom_entry_date",
+        "days_in_kingdom",
+        "shelter_entry_date",
+        "days_in_shelter"
+      ]
+    },
+    {
+      "key": "rec_mediation_contracts",
+      "titleAr": "السجل الكامل لعقود التوسط النشطة",
+      "categoryAr": "عقود الاستقدام",
+      "rowCount": 4009,
+      "columns": [
+        "contract_no",
+        "musaned_no",
+        "customer_name_ar",
+        "customer_national_id",
+        "customer_mobile",
+        "branch_name_ar",
+        "nationality_ar",
+        "profession_ar",
+        "worker_name",
+        "foreign_agent",
+        "visa_no",
+        "created_date",
+        "sign_date",
+        "arrival_date",
+        "status_ar",
+        "total_amount_sar",
+        "salary_sar",
+        "created_by_ar"
+      ]
+    },
+    {
+      "key": "rec_contract_cancellations",
+      "titleAr": "سجل العقود الملغاة وغرامات الإلغاء",
+      "categoryAr": "الغرامات والإلغاء",
+      "rowCount": 296,
+      "columns": [
+        "contract_no",
+        "cancel_timestamp",
+        "customer_name_ar",
+        "cancelled_by_ar",
+        "cancel_reason_ar",
+        "sign_date",
+        "offer_price_sar",
+        "other_fees_sar",
+        "total_amount_sar",
+        "paid_amount_sar",
+        "penalty_reason_ar",
+        "penalty_amount_sar",
+        "visa_status_ar"
+      ]
+    },
+    {
+      "key": "rec_delay_penalties",
+      "titleAr": "سجل غرامات التأخير والمطالبات",
+      "categoryAr": "الغرامات والإلغاء",
+      "rowCount": 1976,
+      "columns": [
+        "row_no",
+        "contract_no",
+        "customer_name_ar",
+        "nationality_ar",
+        "worker_type_ar",
+        "sign_date",
+        "end_date",
+        "amount_sar",
+        "status_ar"
+      ]
+    },
+    {
+      "key": "rec_contract_liquidity",
+      "titleAr": "تقرير السيولة والدخل المحقق للعقود",
+      "categoryAr": "المالية والسيولة",
+      "rowCount": 3470,
+      "columns": [
+        "row_no",
+        "contract_no",
+        "branch_name_ar",
+        "sign_date",
+        "end_date",
+        "contract_type_ar",
+        "contract_total_sar",
+        "paid_amount_sar",
+        "remaining_amount_sar",
+        "warranty_status_ar",
+        "realized_income_sar",
+        "realized_liability_sar",
+        "refunded_amount_sar"
+      ]
+    },
+    {
+      "key": "rec_contract_followups",
+      "titleAr": "عقود المتابعة التلقائية وعدم إكمال المتابعة",
+      "categoryAr": "المتابعة الدولية",
+      "rowCount": 336,
+      "columns": [
+        "contract_no",
+        "followup_type",
+        "contract_date",
+        "days_since_created",
+        "days_since_update",
+        "customer_name_ar",
+        "customer_mobile",
+        "customer_national_id",
+        "visa_no",
+        "nationality_ar",
+        "profession_ar",
+        "worker_name",
+        "foreign_agent",
+        "current_status_ar"
+      ]
+    },
+    {
+      "key": "rec_contract_warranties",
+      "titleAr": "سجل عقود الضمان السارية (90 يوماً)",
+      "categoryAr": "الضمان والجودة",
+      "rowCount": 108,
+      "columns": [
+        "contract_no",
+        "arrival_date",
+        "arrival_confirmed_date",
+        "days_remaining",
+        "customer_name_ar",
+        "customer_mobile",
+        "customer_national_id",
+        "visa_no",
+        "nationality_ar",
+        "profession_ar",
+        "arrival_city_ar",
+        "foreign_agent",
+        "agent_cost_sar"
+      ]
+    },
+    {
+      "key": "rec_contract_alternatives",
+      "titleAr": "سجل عقود العمالة البديلة والاستبدال",
+      "categoryAr": "الوكلاء الخارجيون",
+      "rowCount": 403,
+      "columns": [
+        "record_seq",
+        "contract_no",
+        "customer_name_ar",
+        "worker_name",
+        "foreign_agent",
+        "nationality_ar",
+        "sign_date",
+        "arrival_city_ar",
+        "notes_ar"
+      ]
+    },
+    {
+      "key": "rec_customers",
+      "titleAr": "دليل العملاء الموحد (CRM)",
+      "categoryAr": "العملاء والاتصالات",
+      "rowCount": 6712,
+      "columns": [
+        "customer_key",
+        "customer_name_ar",
+        "national_id",
+        "mobile",
+        "marital_status_ar",
+        "housing_type_ar",
+        "nationality_ar",
+        "city_ar",
+        "mediation_contracts_count",
+        "rent_contracts_count",
+        "complaints_count",
+        "source_module"
+      ]
+    },
+    {
+      "key": "rec_customer_contacts",
+      "titleAr": "سجل اتصالات ومتابعات خدمة العملاء",
+      "categoryAr": "العملاء والاتصالات",
+      "rowCount": 19,
+      "columns": [
+        "contact_seq",
+        "branch_name_ar",
+        "customer_name_ar",
+        "contract_no",
+        "contract_type_ar",
+        "mobile",
+        "contact_outcome_ar",
+        "created_by_ar",
+        "created_date"
+      ]
+    },
+    {
+      "key": "rec_applicants",
+      "titleAr": "بنك السير الذاتية والجوازات المسجلة",
+      "categoryAr": "السير الذاتية والتأشيرات",
+      "rowCount": 868,
+      "columns": [
+        "applicant_key",
+        "applicant_no",
+        "worker_name",
+        "nationality_ar",
+        "passport_no",
+        "profession_ar",
+        "gender_ar",
+        "age_years",
+        "marital_status_ar",
+        "religion_ar",
+        "foreign_agent",
+        "linked_contract_no",
+        "customer_name_ar",
+        "cv_or_arrival_date",
+        "status_ar"
+      ]
+    },
+    {
+      "key": "rec_visas",
+      "titleAr": "سجل التأشيرات الرسمية الصادرة",
+      "categoryAr": "السير الذاتية والتأشيرات",
+      "rowCount": 5827,
+      "columns": [
+        "visa_no",
+        "contract_no",
+        "customer_name_ar",
+        "nationality_ar",
+        "profession_ar",
+        "issue_date",
+        "branch_name_ar",
+        "status_ar"
+      ]
+    },
+    {
+      "key": "rec_arrivals",
+      "titleAr": "تقارير الوصول الفعلي عبر المطارات",
+      "categoryAr": "الوصول والحركة",
+      "rowCount": 3573,
+      "columns": [
+        "contract_no",
+        "customer_name_ar",
+        "worker_name",
+        "passport_no",
+        "visa_no",
+        "nationality_ar",
+        "profession_ar",
+        "foreign_agent",
+        "arrival_date",
+        "arrival_city_ar",
+        "remaining_balance_sar"
+      ]
+    },
+    {
+      "key": "rec_complaints",
+      "titleAr": "سجل الشكاوى والقضايا والمعاملات",
+      "categoryAr": "الشكاوى والقضايا",
+      "rowCount": 623,
+      "columns": [
+        "complaint_no",
+        "seq_no",
+        "record_type_ar",
+        "source_ar",
+        "status_en",
+        "created_at_ar",
+        "customer_name_ar",
+        "worker_name",
+        "notes_ar",
+        "resolution_updates_ar"
+      ]
+    },
+    {
+      "key": "rec_general_vouchers",
+      "titleAr": "السجل الكامل للسندات المالية العامة بالتفقيط",
+      "categoryAr": "المالية والسيولة",
+      "rowCount": 2818,
+      "columns": [
+        "voucher_no",
+        "branch_name_ar",
+        "voucher_type_ar",
+        "amount_sar",
+        "amount_words_ar",
+        "created_at_str",
+        "contract_no",
+        "notes_ar"
+      ]
+    },
+    {
+      "key": "rec_revenues_expenses",
+      "titleAr": "سجل الإيرادات والمصروفات وقنوات التحصيل",
+      "categoryAr": "المالية والسيولة",
+      "rowCount": 2818,
+      "columns": [
+        "row_no",
+        "voucher_no",
+        "voucher_type_ar",
+        "contract_no",
+        "customer_name_ar",
+        "branch_name_ar",
+        "vat_flag_ar",
+        "created_at_str",
+        "notes_ar",
+        "cash_sar",
+        "transfer_sar",
+        "cheque_sar",
+        "network_sar"
+      ]
+    },
+    {
+      "key": "rec_financial_records",
+      "titleAr": "إيصالات السداد والفواتير الضريبية ZATCA",
+      "categoryAr": "المالية والسيولة",
+      "rowCount": 319,
+      "columns": [
+        "record_key",
+        "record_category",
+        "doc_number",
+        "contract_no",
+        "doc_date",
+        "party_name_ar",
+        "payment_channel_ar",
+        "base_amount_sar",
+        "vat_amount_sar",
+        "total_amount_sar",
+        "description_ar"
+      ]
+    }
+  ]
+}

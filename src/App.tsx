@@ -173,6 +173,31 @@ const PublicCareerPortalView = lazyWithRetry(() =>
     default: m.PublicCareerPortalView,
   }))
 );
+const AdvancedRecruitmentSuitePage = lazyWithRetry(() =>
+  import('./pages/AdvancedRecruitmentSuitePage').then((m) => ({
+    default: m.AdvancedRecruitmentSuitePage,
+  }))
+);
+const AdvancedRentalAndContractFinancePage = lazyWithRetry(() =>
+  import('./pages/AdvancedRentalAndContractFinancePage').then((m) => ({
+    default: m.AdvancedRentalAndContractFinancePage,
+  }))
+);
+const LaborCasesAndArchiveMigrationPage = lazyWithRetry(() =>
+  import('./pages/LaborCasesAndArchiveMigrationPage').then((m) => ({
+    default: m.LaborCasesAndArchiveMigrationPage,
+  }))
+);
+const PublicCustomerSelectionAndTrackPage = lazyWithRetry(() =>
+  import('./pages/PublicCustomerSelectionAndTrackPage').then((m) => ({
+    default: m.PublicCustomerSelectionAndTrackPage,
+  }))
+);
+const AlSafeer22TablesMasterVaultPage = lazyWithRetry(() =>
+  import('./pages/AlSafeer22TablesMasterVaultPage').then((m) => ({
+    default: m.AlSafeer22TablesMasterVaultPage,
+  }))
+);
 const CorporateDigitalSignagePlayer = lazyWithRetry(() =>
   import('./components/hr/CorporateDigitalSignagePlayer').then((m) => ({
     default: m.CorporateDigitalSignagePlayer,
@@ -1080,6 +1105,57 @@ const MainContent: React.FC = () => {
       case 'agent-portal':
         return <ForeignAgencyPortalPage />;
 
+      case 'mediation-offers-pricing':
+        return <AdvancedRecruitmentSuitePage initialTab="mediation-offers" />;
+
+      case 'granular-followup-11':
+        return <AdvancedRecruitmentSuitePage initialTab="granular-followup" />;
+
+      case 'agent-transmittals':
+        return <AdvancedRecruitmentSuitePage initialTab="agent-transmittals" />;
+
+      case 'contract-19-dossier':
+        return <AdvancedRecruitmentSuitePage initialTab="contract-19-dossier" />;
+
+      case 'custom-templates-reports':
+        return <AdvancedRecruitmentSuitePage initialTab="templates-and-reports" />;
+
+      case 'warranty-quality-refunds':
+        return <AdvancedRecruitmentSuitePage initialTab="warranty-quality-penalties" />;
+
+      case 'rental-13-sla':
+        return <AdvancedRentalAndContractFinancePage initialTab="rental-13-sla" />;
+
+      case 'rental-collection-renewal':
+        return <AdvancedRentalAndContractFinancePage initialTab="collection-renewal" />;
+
+      case 'contract-clearances-profit':
+        return <AdvancedRentalAndContractFinancePage initialTab="contract-clearances-profit" />;
+
+      case 'worker-salaries-installments':
+        return <AdvancedRentalAndContractFinancePage initialTab="worker-salaries-installments" />;
+
+      case 'commissions-productivity':
+        return <AdvancedRentalAndContractFinancePage initialTab="commissions-productivity" />;
+
+      case 'ministry-labor-cases':
+        return <LaborCasesAndArchiveMigrationPage initialTab="ministry-labor-cases" />;
+
+      case 'worker-360-dossier':
+        return <LaborCasesAndArchiveMigrationPage initialTab="worker-360-dossier" />;
+
+      case 'shelter-staff-facility-docs':
+        return <LaborCasesAndArchiveMigrationPage initialTab="shelter-staff-and-docs" />;
+
+      case 'saudi-sms-gateways':
+        return <LaborCasesAndArchiveMigrationPage initialTab="saudi-sms-tracking" />;
+
+      case 'archive-migration-wizard':
+        return <LaborCasesAndArchiveMigrationPage initialTab="historical-archive-migration" />;
+
+      case 'alsafeer-22-vault':
+        return <AlSafeer22TablesMasterVaultPage />;
+
       default:
         return authService.isAdmin(user) ? (
           <DashboardPage onNavigate={handleSelectTab} />
@@ -1373,6 +1449,28 @@ export const App: React.FC = () => {
       (normalizedAppPathname === '/biometrics-lan' ||
         normalizedAppPathname.startsWith('/iclock/cdata'))) ||
     Boolean(signageParams?.get('biometric_network'));
+  const selectWorkerToken = signageParams?.get('select_worker');
+  const trackContractQuery = signageParams?.get('track_contract');
+  const isPublicCustomerSelfServiceRoute =
+    normalizedAppPathname === '/select-worker' ||
+    normalizedAppPathname === '/track-contract' ||
+    Boolean(selectWorkerToken) ||
+    Boolean(trackContractQuery);
+
+  if (isPublicCustomerSelfServiceRoute) {
+    return (
+      <LanguageProvider>
+        <ErrorBoundary resetKey="public-customer-self-service">
+          <Suspense fallback={<PageFallback />}>
+            <PublicCustomerSelectionAndTrackPage
+              initialToken={selectWorkerToken}
+              initialContractNumber={trackContractQuery}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      </LanguageProvider>
+    );
+  }
 
   if (isStandaloneSoftphoneRoute) {
     return (

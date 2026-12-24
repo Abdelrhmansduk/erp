@@ -37,7 +37,7 @@ import {
   MessageSquare, Smartphone, MessagesSquare, Megaphone, Radio,
   GitPullRequest, Globe, FolderSync, UploadCloud, Settings, Sliders,
   History, Settings2, Lock, TrendingUp, PanelRightClose, PanelRightOpen,
-  ChevronsDownUp, ChevronsUpDown, Bell, Calculator, Tv, Sparkles, Coffee,
+  ChevronsDownUp, ChevronsUpDown, Bell, Calculator, Tv, Sparkles, Coffee, Database,
 } from 'lucide-react';
 
 const LUCIDE_ICONS: Record<string, React.FC<{ className?: string }>> = {
@@ -56,7 +56,7 @@ const LUCIDE_ICONS: Record<string, React.FC<{ className?: string }>> = {
   Wallet, BarChart4, FolderTree, Landmark, FolderKanban, BookOpen,
   MessageSquare, Smartphone, MessagesSquare, Megaphone, Radio,
   GitPullRequest, Globe, FolderSync, UploadCloud, Settings, Sliders,
-  History, Settings2, Folder, CircleDot, TrendingUp, Bell, Calculator, Tv, Sparkles, Coffee,
+  History, Settings2, Folder, CircleDot, TrendingUp, Bell, Calculator, Tv, Sparkles, Coffee, Database,
 };
 
 interface SidebarProps {
@@ -316,6 +316,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
     const activeCompanyUpper = String(activeCompanyId || '').toUpperCase();
     const isActiveKasCompany = activeCompanyUpper === 'KAS';
+    const isActiveSafCompany = activeCompanyUpper === 'SAF';
 
     const KAS_BLOCKED_RECRUITMENT_SECTIONS = new Set([
       'dept-3-recruitment',
@@ -332,8 +333,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         return false;
       }
       if (!item.exclusiveToCompany) return true;
-      if (item.exclusiveToCompany.toUpperCase() === 'KAS') {
+      const exclUpper = item.exclusiveToCompany.toUpperCase();
+      if (exclUpper === 'KAS') {
         return isActiveKasCompany && authService.canAccessKasCompanyOrReports(effectiveProfile);
+      }
+      if (exclUpper === 'SAF') {
+        const canAccessSaf = isAdminUser || userCompanyUpper === 'SAF' || userCompanyUpper === 'ALL';
+        return isActiveSafCompany && canAccessSaf;
       }
       if (isAdminUser) return true;
       if (grantedIds.has(item.id) || (item.href && grantedHrefs.has(item.href))) return true;
