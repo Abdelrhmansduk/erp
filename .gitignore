@@ -61,11 +61,16 @@ scripts/rpa/output/
 scripts/rpa/cache/
 dist-hospitality/
 
-# Android GSM Gateway local Gradle caches & build outputs
+# Android GSM Gateway & Hospitality Native APK local Gradle caches & build outputs
 android_gsm_gateway/.gradle/
 android_gsm_gateway/build/
 android_gsm_gateway/app/build/
 android_gsm_gateway/local.properties
+android-hospitality/native-apk/.gradle/
+android-hospitality/native-apk/.kotlin/
+android-hospitality/native-apk/build/
+android-hospitality/native-apk/app/build/
+android-hospitality/native-apk/local.properties
 
 # Local packaged exports
 exports/

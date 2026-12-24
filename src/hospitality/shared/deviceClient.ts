@@ -327,6 +327,7 @@ export function adoptPairingCredentialsFromUrl(href: string): {
  */
 export function buildSamePairingAppUrl(opts?: {
   includeInstallModal?: boolean;
+  includeApkAutoDownload?: boolean;
   explicitPairCode?: string | null;
   explicitDeviceToken?: string | null;
   includeLiveTokenHash?: boolean;
@@ -352,6 +353,9 @@ export function buildSamePairingAppUrl(opts?: {
   if (opts?.includeInstallModal) {
     url.searchParams.set('install', '1');
   }
+  if (opts?.includeApkAutoDownload) {
+    url.searchParams.set('apk', '1');
+  }
 
   if (opts?.includeLiveTokenHash !== false) {
     const liveToken = (opts?.explicitDeviceToken ?? readDeviceToken() ?? '').trim();
@@ -361,6 +365,96 @@ export function buildSamePairingAppUrl(opts?: {
   }
 
   return url.toString();
+}
+
+/**
+ * Registers a 45-minute same-pairing deferred handoff on `cafe.kas-erp.com` so that when
+ * the user downloads and installs `kas-hospitality.apk` on Android and taps "Open", the
+ * freshly installed APK automatically inherits the exact same Kitchen/Hospitality pairing.
+ */
+export async function registerApkSamePairingHandoff(opts?: {
+  explicitPairCode?: string | null;
+  explicitDeviceToken?: string | null;
+  pairedTargetLabel?: string;
+}): Promise<boolean> {
+  const token = (opts?.explicitDeviceToken ?? readDeviceToken() ?? '').trim();
+  const code = normalizePairingCode(opts?.explicitPairCode ?? readSavedPairingCode());
+  const validCode = isValidPairingCode(code) ? code : '';
+  if (!token && !validCode) return false;
+
+  const endpoint =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    (window.location.origin.includes('cafe.kas-erp.com') ||
+      (typeof document !== 'undefined' && Boolean(document.getElementById('hosp-root'))))
+      ? '/api/hospitality-device'
+      : `${HOSP_PUBLIC_ORIGIN}/api/hospitality-device`;
+
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'register_apk_handoff',
+        token: token || undefined,
+        code: validCode || undefined,
+        targetLabel: opts?.pairedTargetLabel || undefined,
+      }),
+      signal: ctrl?.signal,
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Claims a pending same-pairing APK handoff when a newly installed `kas-hospitality.apk`
+ * boots for the first time without stored credentials.
+ */
+export async function claimApkSamePairingHandoff(): Promise<{
+  deviceToken: string | null;
+  pairingCode: string | null;
+  targetLabel: string | null;
+}> {
+  try {
+    const resp = await fetch('/api/hospitality-device', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'claim_apk_handoff' }),
+    });
+    const payload = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      data?: {
+        status?: string;
+        device_token?: string | null;
+        pairing_code?: string | null;
+        target_label?: string | null;
+      };
+    } | null;
+    if (resp.ok && payload?.ok && payload.data?.status === 'ready') {
+      const dt =
+        typeof payload.data.device_token === 'string' && payload.data.device_token.length >= 32
+          ? payload.data.device_token
+          : null;
+      const pc = normalizePairingCode(payload.data.pairing_code);
+      const validPc = isValidPairingCode(pc) ? pc : null;
+      if (dt) writeDeviceToken(dt);
+      if (validPc) writeSavedPairingCode(validPc);
+      return {
+        deviceToken: dt,
+        pairingCode: validPc,
+        targetLabel: payload.data.target_label ?? null,
+      };
+    }
+  } catch {
+    // ignore offline/transient errors
+  }
+  return { deviceToken: null, pairingCode: null, targetLabel: null };
 }
 
 export function readStoredSessionId(): string | null {

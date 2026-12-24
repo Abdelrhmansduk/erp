@@ -757,6 +757,92 @@ describe('persistent tablet barcode & zero-disconnect session storage', () => {
     expect(sameUrlDirect).not.toContain('install=1');
     expect(sameUrlDirect).toContain(`#dt=${sampleToken}`);
 
+    const sameUrlApk = dc.buildSamePairingAppUrl({
+      includeInstallModal: true,
+      includeApkAutoDownload: true,
+    });
+    expect(sameUrlApk).toContain('apk=1');
+
+    const bg = await import('../hospBackgroundEngine');
+    const deepLink = bg.buildAndroidApkDeepLink();
+    expect(deepLink).toContain('kashosp://pair?');
+    expect(deepLink).toContain(`code=${sampleCode}`);
+    expect(deepLink).toContain(`dt=${sampleToken}`);
+
     dc.forgetDevice();
+  });
+
+  it('registers and claims same-pairing Android APK handoff on the Edge gateway by client IP', async () => {
+    const kvStore = new Map<string, Record<string, unknown>>();
+    const origFetch = globalThis.fetch;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url.includes('/rest/v1/rpc/hosp_device_heartbeat')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.includes('/rest/v1/erp_cloud_kv_store')) {
+        if (method === 'POST') {
+          const parsed = JSON.parse(String(init?.body || '{}'));
+          kvStore.set(`${parsed.company_id}::${parsed.key}`, parsed.value);
+          return new Response('', { status: 201 });
+        }
+        const u = new URL(url);
+        const comp = (u.searchParams.get('company_id') || '').replace(/^eq\./, '');
+        const key = decodeURIComponent((u.searchParams.get('key') || '').replace(/^eq\./, ''));
+        const mapKey = `${comp}::${key}`;
+        if (method === 'GET') {
+          const found = kvStore.get(mapKey);
+          return new Response(JSON.stringify(found ? [{ value: found }] : []), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (method === 'DELETE') {
+          kvStore.delete(mapKey);
+          return new Response(null, { status: 204 });
+        }
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const reg = await handleDeviceClaimAction(
+        {
+          action: 'register_apk_handoff',
+          token: 'tok_live_kitchen_apk_handoff_1234567890abcdef',
+          code: 'ABCD2345JKMN',
+          targetLabel: 'المطبخ الرئيسي الموحّد',
+        },
+        'https://mock.supabase.co',
+        'svc-key',
+        '203.0.113.42'
+      );
+      expect(reg?.status).toBe(200);
+      expect(reg?.payload.ok).toBe(true);
+
+      const claimed = await handleDeviceClaimAction(
+        { action: 'claim_apk_handoff' },
+        'https://mock.supabase.co',
+        'svc-key',
+        '203.0.113.42'
+      );
+      expect(claimed?.status).toBe(200);
+      expect(claimed?.payload.data?.status).toBe('ready');
+      expect(claimed?.payload.data?.device_token).toBe('tok_live_kitchen_apk_handoff_1234567890abcdef');
+      expect(claimed?.payload.data?.pairing_code).toBe('ABCD2345JKMN');
+
+      const otherIp = await handleDeviceClaimAction(
+        { action: 'claim_apk_handoff' },
+        'https://mock.supabase.co',
+        'svc-key',
+        '198.51.100.99'
+      );
+      expect(otherIp?.payload.data?.status).toBe('none');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

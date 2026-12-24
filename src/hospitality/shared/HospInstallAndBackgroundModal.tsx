@@ -16,7 +16,9 @@ import {
 import { HOSP_PUBLIC_ORIGIN } from './hospitalityLogic';
 import { buildSamePairingAppUrl, readDeviceToken, readSavedPairingCode } from './deviceClient';
 import {
+  buildAndroidApkDeepLink,
   dispatchHospitalityBackgroundNotification,
+  downloadHospitalityAndroidApk,
   downloadHospitalityAppLauncher,
   getHospitalityBackgroundState,
   requestHospitalityNotificationPermission,
@@ -54,12 +56,34 @@ export function HospInstallAndBackgroundModal({
     explicitPairCode || readDeviceToken() || readSavedPairingCode()
   );
   const installUrl = hasActivePairing
-    ? buildSamePairingAppUrl({ includeInstallModal: true, explicitPairCode })
-    : `${HOSP_PUBLIC_ORIGIN}/?install=1`;
+    ? buildSamePairingAppUrl({
+        includeInstallModal: true,
+        includeApkAutoDownload: true,
+        explicitPairCode,
+      })
+    : `${HOSP_PUBLIC_ORIGIN}/?install=1&apk=1`;
   const directLaunchUrl = hasActivePairing
     ? buildSamePairingAppUrl({ includeInstallModal: false, explicitPairCode })
     : HOSP_PUBLIC_ORIGIN;
   const displayInstallUrl = installUrl.split('#')[0];
+
+  const handleDownloadAndroidApk = async () => {
+    setBusyAction(true);
+    setStatusFeedback(null);
+    try {
+      await downloadHospitalityAndroidApk({
+        pairedTargetLabel,
+        explicitPairCode,
+      });
+      setStatusFeedback(
+        pairedTargetLabel
+          ? `بدأ تنزيل ملف التطبيق (kas-hospitality.apk) مربوطاً تلقائياً بـ (${pairedTargetLabel}) — افتح ملف الـ APK بعد اكتمال التنزيل لتثبيته.`
+          : 'بدأ تنزيل حزمة تطبيق الأندرويد (kas-hospitality.apk) — افتح الملف لتثبيته على جهازك.'
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
 
   useEffect(() => {
     return subscribeHospitalityBackgroundState(setBgState);
@@ -223,46 +247,42 @@ export function HospInstallAndBackgroundModal({
                 )}
               </div>
 
-              {bgState.isStandaloneInstalled ? (
+              {bgState.isNativeAndroidApk ? (
                 <div className="inline-flex items-center gap-2 rounded-full bg-[#141414] px-4 py-2 text-xs font-semibold text-white">
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>التطبيق مثبت ويعمل كنسخة مستقلة على هذا الجهاز</span>
+                  <span>يعمل الآن داخل تطبيق الأندرويد الأصلي (APK) بالخلفية</span>
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={busyAction}
-                    onClick={() => void handleNativeInstall()}
+                    onClick={() => void handleDownloadAndroidApk()}
                     className="inline-flex items-center gap-2 rounded-full bg-[#141414] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#262626]"
                   >
                     <Download className="h-4 w-4" />
-                    <span>
-                      {bgState.canPromptNativeInstall
-                        ? 'تثبيت التطبيق المباشر على هذا الجهاز (PWA)'
-                        : 'تحميل وتثبيت التطبيق على الجهاز'}
-                    </span>
+                    <span>تحميل تطبيق الأندرويد (APK — بنفس الربط)</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => {
-                      downloadHospitalityAppLauncher('client', {
-                        targetUrl: directLaunchUrl,
-                        pairedTargetLabel,
-                        explicitPairCode,
-                      });
-                      setStatusFeedback(
-                        pairedTargetLabel
-                          ? `تم تنزيل مشغل تطبيق العميل مربوطاً بـ (${pairedTargetLabel}).`
-                          : 'تم تنزيل ملف مشغل تطبيق العميل والزائر بنجاح.'
-                      );
-                    }}
+                    disabled={busyAction}
+                    onClick={() => void handleNativeInstall()}
                     className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-4 py-2.5 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
                   >
                     <Smartphone className="h-3.5 w-3.5" />
-                    <span>تنزيل تطبيق الضيافة (نفس الربط)</span>
+                    <span>تثبيت للآيباد / الآيفون / المتصفح</span>
                   </button>
+
+                  {hasActivePairing && (
+                    <a
+                      href={buildAndroidApkDeepLink({ explicitPairCode })}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-4 py-2.5 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8] no-underline"
+                    >
+                      <Tablet className="h-3.5 w-3.5" />
+                      <span>فتح في تطبيق APK المثبّت</span>
+                    </a>
+                  )}
 
                   <button
                     type="button"
@@ -274,14 +294,14 @@ export function HospInstallAndBackgroundModal({
                       });
                       setStatusFeedback(
                         pairedTargetLabel
-                          ? `تم تنزيل مشغل تطبيق المطبخ والضيافة مربوطاً بـ (${pairedTargetLabel}).`
-                          : 'تم تنزيل ملف مشغل تطبيق الضيافة والمطبخ بنجاح.'
+                          ? `تم تنزيل مشغل الكمبيوتر مربوطاً بـ (${pairedTargetLabel}).`
+                          : 'تم تنزيل مشغل سطح المكتب بنجاح.'
                       );
                     }}
                     className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-4 py-2.5 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
                   >
                     <Tablet className="h-3.5 w-3.5" />
-                    <span>تنزيل تطبيق المطبخ (نفس الربط)</span>
+                    <span>تنزيل مشغل الكمبيوتر</span>
                   </button>
                 </div>
               )}
@@ -316,8 +336,8 @@ export function HospInstallAndBackgroundModal({
                 />
                 <span className="mt-1 text-[10.5px] font-semibold text-[#707070]">
                   {hasActivePairing
-                    ? 'امسح لتحميل وفتح التطبيق بنفس الربط'
-                    : 'امسح لتحميل التطبيق على جوال أو تابلت'}
+                    ? 'امسح لتحميل تطبيق APK بنفس الربط'
+                    : 'امسح لتحميل تطبيق APK على الجوال أو التابلت'}
                 </span>
               </div>
             )}

@@ -349,9 +349,18 @@ export async function handleHospitalityHttpRequest(req, res) {
   let resolved;
 
   if (isDevice) {
-    if (body.action === 'start_claim' || body.action === 'poll_claim') {
+    if (
+      body.action === 'start_claim' ||
+      body.action === 'poll_claim' ||
+      body.action === 'register_apk_handoff' ||
+      body.action === 'claim_apk_handoff'
+    ) {
       try {
-        const claimRes = await handleDeviceClaimAction(body, supabaseUrl, serviceKey);
+        const clientIp =
+          (String(req.headers['x-forwarded-for'] || '')).split(',')[0].trim() ||
+          req.socket?.remoteAddress ||
+          'local';
+        const claimRes = await handleDeviceClaimAction(body, supabaseUrl, serviceKey, clientIp);
         if (claimRes) return sendJson(res, claimRes.status, claimRes.payload);
       } catch (err) {
         return sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });

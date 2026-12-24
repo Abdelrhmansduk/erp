@@ -19,9 +19,37 @@
  *     installed app icon badges (`navigator.setAppBadge`).
  */
 
-import { HOSP_PUBLIC_ORIGIN } from './hospitalityLogic';
-import { buildSamePairingAppUrl } from './deviceClient';
+import { HOSP_PUBLIC_ORIGIN, isValidPairingCode, normalizePairingCode } from './hospitalityLogic';
+import {
+  buildSamePairingAppUrl,
+  readDeviceToken,
+  readSavedPairingCode,
+  registerApkSamePairingHandoff,
+} from './deviceClient';
 import { unlockHospitalityAudio } from './soundEngine';
+
+export interface KasNativeApkBridge {
+  isNativeApk?: () => boolean;
+  getApkVersion?: () => string;
+  setBackgroundServiceEnabled?: (enabled: boolean, roleTitle?: string) => void;
+  showNativeNotification?: (title: string, body: string, tag?: string) => void;
+  requestBatteryExemption?: () => void;
+}
+
+function getNativeApkBridge(): KasNativeApkBridge | null {
+  if (typeof window === 'undefined') return null;
+  const anyWin = window as Window & { KasNativeApk?: KasNativeApkBridge };
+  return anyWin.KasNativeApk ?? null;
+}
+
+export function isRunningInsideNativeAndroidApk(): boolean {
+  const bridge = getNativeApkBridge();
+  if (bridge?.isNativeApk?.() === true) return true;
+  if (typeof navigator !== 'undefined' && /KasHospitalityApk\//i.test(navigator.userAgent || '')) {
+    return true;
+  }
+  return false;
+}
 
 export interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -30,6 +58,7 @@ export interface BeforeInstallPromptEvent extends Event {
 }
 
 export interface HospBackgroundState {
+  isNativeAndroidApk: boolean;
   isStandaloneInstalled: boolean;
   canPromptNativeInstall: boolean;
   isAppleMobileOrTablet: boolean;
@@ -69,6 +98,7 @@ function readInitialBgEnabled(): boolean {
 
 function detectStandalone(): boolean {
   if (typeof window === 'undefined') return false;
+  if (isRunningInsideNativeAndroidApk()) return true;
   try {
     if (window.matchMedia?.('(display-mode: standalone)').matches) return true;
     if (window.matchMedia?.('(display-mode: fullscreen)').matches) return true;
@@ -97,6 +127,7 @@ function readNotificationPerm(): NotificationPermission | 'unsupported' {
 }
 
 let state: HospBackgroundState = {
+  isNativeAndroidApk: isRunningInsideNativeAndroidApk(),
   isStandaloneInstalled: detectStandalone(),
   canPromptNativeInstall: false,
   isAppleMobileOrTablet: detectAppleTouch(),
@@ -342,6 +373,7 @@ export function initHospitalityBackgroundAndPwa(): void {
   initialized = true;
 
   updateState({
+    isNativeAndroidApk: isRunningInsideNativeAndroidApk(),
     isStandaloneInstalled: detectStandalone(),
     isAppleMobileOrTablet: detectAppleTouch(),
     notificationPermission: readNotificationPerm(),
@@ -402,6 +434,14 @@ export async function setHospitalityBackgroundMode(
     // ignore
   }
   updateState({ backgroundModeEnabled: enabled });
+  try {
+    getNativeApkBridge()?.setBackgroundServiceEnabled?.(
+      enabled,
+      roleLabelAr || 'ضيافة مجموعة خالد السليم'
+    );
+  } catch {
+    // ignore
+  }
 
   if (enabled) {
     await requestHospitalityNotificationPermission();
@@ -471,10 +511,26 @@ export async function dispatchHospitalityBackgroundNotification(params: {
   requireInteraction?: boolean;
   forceEvenWhenVisible?: boolean;
 }): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof Notification === 'undefined') return false;
   if (!state.backgroundModeEnabled && !params.forceEvenWhenVisible) return false;
   const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
   if (!isHidden && !params.forceEvenWhenVisible) return false;
+
+  // 1. Native Android APK high-priority notification channel (works even without browser Notification API)
+  const nativeBridge = getNativeApkBridge();
+  if (nativeBridge?.showNativeNotification) {
+    try {
+      nativeBridge.showNativeNotification(
+        params.title,
+        params.body,
+        params.tag || `hosp-${Date.now()}`
+      );
+      return true;
+    } catch {
+      // Fall through to web notifications
+    }
+  }
+
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') return false;
   if (Notification.permission !== 'granted') return false;
 
   try {
@@ -627,4 +683,66 @@ export function downloadHospitalityAppLauncher(
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+}
+
+export const HOSP_ANDROID_APK_PATH = '/hospitality/downloads/kas-hospitality.apk';
+
+/**
+ * Registers the same-pairing handoff on `cafe.kas-erp.com` and immediately downloads
+ * the signed native Android `kas-hospitality.apk` package so that installing & opening
+ * the APK automatically connects to the exact same Kitchen, Delivery, or Office pairing.
+ */
+export async function downloadHospitalityAndroidApk(options?: {
+  pairedTargetLabel?: string;
+  explicitPairCode?: string | null;
+  explicitDeviceToken?: string | null;
+}): Promise<void> {
+  if (typeof document === 'undefined') return;
+
+  // Fire same-pairing handoff registration (awaited briefly up to 900ms so DownloadManager shares session cleanly)
+  const handoffPromise = registerApkSamePairingHandoff({
+    explicitPairCode: options?.explicitPairCode,
+    explicitDeviceToken: options?.explicitDeviceToken,
+    pairedTargetLabel: options?.pairedTargetLabel,
+  }).catch(() => false);
+
+  await Promise.race([
+    handoffPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 850)),
+  ]);
+
+  const isHospOrigin =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    (window.location.origin.includes('cafe.kas-erp.com') ||
+      Boolean(document.getElementById('hosp-root')));
+
+  const apkUrl = isHospOrigin
+    ? HOSP_ANDROID_APK_PATH
+    : `${HOSP_PUBLIC_ORIGIN}${HOSP_ANDROID_APK_PATH}`;
+
+  const a = document.createElement('a');
+  a.href = apkUrl;
+  a.download = 'kas-hospitality.apk';
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+/**
+ * Builds an `intent://` / `kashosp://pair` URI to open an already-installed `kas-hospitality.apk`
+ * directly with the exact same active pairing.
+ */
+export function buildAndroidApkDeepLink(options?: {
+  explicitPairCode?: string | null;
+  explicitDeviceToken?: string | null;
+}): string {
+  const code = normalizePairingCode(options?.explicitPairCode ?? readSavedPairingCode());
+  const token = (options?.explicitDeviceToken ?? readDeviceToken() ?? '').trim();
+  const params = new URLSearchParams();
+  if (isValidPairingCode(code)) params.set('code', code);
+  if (token.length >= 32 && token.length <= 256) params.set('dt', token);
+  const qs = params.toString();
+  return `kashosp://pair${qs ? `?${qs}` : ''}`;
 }

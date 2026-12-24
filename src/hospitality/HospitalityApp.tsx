@@ -4,6 +4,7 @@ import {
   HospDeviceRevokedError,
   adoptPairingCredentialsFromUrl,
   bootstrapDevice,
+  claimApkSamePairingHandoff,
   flushDeviceOfflineQueue,
   hydrateDeviceCredentialsFromVault,
   pairDevice,
@@ -23,6 +24,8 @@ import { TabletHeader } from './shared/TabletHeader';
 import { HospInstallAndBackgroundModal } from './shared/HospInstallAndBackgroundModal';
 import {
   HOSP_BG_TICK_EVENT,
+  downloadHospitalityAndroidApk,
+  isRunningInsideNativeAndroidApk,
   triggerBackgroundOfflineSyncTag,
 } from './shared/hospBackgroundEngine';
 import { LocationHome } from './customer/LocationHome';
@@ -41,6 +44,7 @@ function stripPairingParam(): void {
   try {
     const url = new URL(window.location.href);
     url.searchParams.delete('pair');
+    url.searchParams.delete('apk');
     url.hash = '';
     window.history.replaceState(null, '', url.toString());
   } catch {
@@ -70,7 +74,8 @@ export function HospitalityApp() {
   const [installModalOpen, setInstallModalOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
-      return new URL(window.location.href).searchParams.get('install') === '1';
+      const sp = new URL(window.location.href).searchParams;
+      return sp.get('install') === '1' || sp.get('apk') === '1';
     } catch {
       return false;
     }
@@ -193,9 +198,24 @@ export function HospitalityApp() {
   useEffect(() => {
     let cancelled = false;
     const boot = async () => {
+      let wantsAutoApk = false;
+      try {
+        wantsAutoApk = new URL(window.location.href).searchParams.get('apk') === '1';
+      } catch {
+        // ignore
+      }
+
       const adopted = adoptPairingCredentialsFromUrl(window.location.href);
       const { token, permanentCode } = await hydrateDeviceCredentialsFromVault();
       if (cancelled) return;
+
+      if (wantsAutoApk && !isRunningInsideNativeAndroidApk()) {
+        setInstallModalOpen(true);
+        void downloadHospitalityAndroidApk({
+          explicitPairCode: adopted.pairCode || permanentCode,
+          explicitDeviceToken: adopted.adoptedToken || token,
+        });
+      }
 
       // If a live device token was passed in `#dt=...` (from Same-Pairing QR / Launcher / Home-Screen shortcut),
       // strip the hash/pair params immediately and boot directly into the exact same paired session!
@@ -217,6 +237,9 @@ export function HospitalityApp() {
         // Pair automatically on first open when a valid 12-char pairing code is in the URL!
         try {
           await doPair(urlCode);
+          if (wantsAutoApk && !isRunningInsideNativeAndroidApk()) {
+            void downloadHospitalityAndroidApk();
+          }
           return;
         } catch {
           if (token) {
@@ -230,10 +253,25 @@ export function HospitalityApp() {
       }
 
       if (!token) {
-        // Last-resort auto-heal if permanentCode survived without token
+        // 1. Auto-heal if permanentCode survived without token
         if (permanentCode) {
           try {
             await doPair(permanentCode);
+            return;
+          } catch {
+            // fall through
+          }
+        }
+        // 2. Claim automatic same-pairing APK handoff when a newly installed `kas-hospitality.apk` opens!
+        const handoff = await claimApkSamePairingHandoff();
+        if (cancelled) return;
+        if (handoff.deviceToken) {
+          void refresh();
+          return;
+        }
+        if (handoff.pairingCode) {
+          try {
+            await doPair(handoff.pairingCode);
             return;
           } catch {
             // fall through to unpaired screen

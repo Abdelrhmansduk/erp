@@ -14,15 +14,43 @@ const SECURITY_HEADERS = {
   'Referrer-Policy': 'strict-origin-when-cross-origin',
 };
 
-function jsonResponse(payload, status = 200) {
+function jsonResponse(payload, status = 200, corsOrigin = '') {
+  const corsHeaders = corsOrigin
+    ? {
+        'Access-Control-Allow-Origin': corsOrigin,
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        Vary: 'Origin',
+      }
+    : {};
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store, no-cache, must-revalidate',
       ...SECURITY_HEADERS,
+      ...corsHeaders,
     },
   });
+}
+
+function resolveAllowedCorsOrigin(request) {
+  const origin = String(request?.headers?.get?.('Origin') || '').trim();
+  if (!origin) return '';
+  try {
+    const u = new URL(origin);
+    if (
+      u.hostname === 'kas-erp.com' ||
+      u.hostname.endsWith('.kas-erp.com') ||
+      u.hostname === 'localhost' ||
+      u.hostname === '127.0.0.1'
+    ) {
+      return origin;
+    }
+  } catch {
+    // ignore
+  }
+  return '';
 }
 
 const isUuid = (v) =>
@@ -31,6 +59,15 @@ const isUuid = (v) =>
 const CLAIM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CLAIM_COMPANY_ID = '__HOSP_CLAIM__';
 const CLAIM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const APK_HANDOFF_TTL_MS = 45 * 60 * 1000;
+
+function isValidPairingCodeServer(code) {
+  if (!code || code.length !== 12) return false;
+  for (const ch of code) {
+    if (!CLAIM_ALPHABET.includes(ch)) return false;
+  }
+  return true;
+}
 
 function normalizeClaimCodeServer(raw) {
   return String(raw || '')
@@ -64,7 +101,7 @@ async function sha256HexServer(input) {
     .join('');
 }
 
-export async function handleDeviceClaimAction(body, supabaseUrl, serviceKey) {
+export async function handleDeviceClaimAction(body, supabaseUrl, serviceKey, clientIp = 'local') {
   const action = String(body?.action || '').trim();
   const headers = {
     apikey: serviceKey,
@@ -192,6 +229,103 @@ export async function handleDeviceClaimAction(body, supabaseUrl, serviceKey) {
     return {
       status: 200,
       payload: { ok: true, data: { status: 'waiting', expires_at: val.expires_at } },
+    };
+  }
+
+  if (action === 'register_apk_handoff') {
+    const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+    const rawCode = normalizeClaimCodeServer(body.code);
+    const targetLabel = typeof body.targetLabel === 'string' ? body.targetLabel.trim().slice(0, 120) : '';
+
+    let verifiedToken = null;
+    if (rawToken.length >= 32 && rawToken.length <= 256 && !/\s/.test(rawToken)) {
+      const hbRes = await fetch(`${supabaseUrl}/rest/v1/rpc/hosp_device_heartbeat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ p_token: rawToken, p_app_version: 'apk-handoff-1.2' }),
+      }).catch(() => null);
+      if (hbRes?.ok) {
+        verifiedToken = rawToken;
+      }
+    }
+
+    const validCode = isValidPairingCodeServer(rawCode) ? rawCode : null;
+    if (!verifiedToken && !validCode) {
+      return { status: 400, payload: { ok: false, error: 'hosp: valid token or pairing code required for APK handoff' } };
+    }
+
+    const ipKey = String(clientIp || 'local').trim() || 'local';
+    const ipHash = (await sha256HexServer(`KAS_APK_HANDOFF_V1:${ipKey}`)).slice(0, 32);
+    const key = `APK_HANDOFF:${ipHash}`;
+    const keyParam = encodeURIComponent(key);
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    const expiresAt = new Date(now + APK_HANDOFF_TTL_MS).toISOString();
+    const value = {
+      device_token: verifiedToken,
+      pairing_code: validCode,
+      target_label: targetLabel || null,
+      created_at: createdAt,
+      expires_at: expiresAt,
+    };
+    const serialized = JSON.stringify(value);
+
+    // Upsert into erp_cloud_kv_store (DELETE existing + POST fresh)
+    await fetch(`${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}`, {
+      method: 'DELETE',
+      headers,
+    }).catch(() => {});
+
+    const insertRes = await fetch(`${supabaseUrl}/rest/v1/erp_cloud_kv_store`, {
+      method: 'POST',
+      headers: { ...headers, Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        company_id: CLAIM_COMPANY_ID,
+        key,
+        value,
+        byte_size: serialized.length,
+        updated_by: 'hosp-apk-handoff',
+        updated_at: createdAt,
+      }),
+    });
+    if (!insertRes.ok) {
+      return { status: insertRes.status, payload: { ok: false, error: `Upstream HTTP ${insertRes.status}` } };
+    }
+    return { status: 200, payload: { ok: true, data: { registered: true, expires_at: expiresAt } } };
+  }
+
+  if (action === 'claim_apk_handoff') {
+    const ipKey = String(clientIp || 'local').trim() || 'local';
+    const ipHash = (await sha256HexServer(`KAS_APK_HANDOFF_V1:${ipKey}`)).slice(0, 32);
+    const keyParam = encodeURIComponent(`APK_HANDOFF:${ipHash}`);
+    const rowUrl = `${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}&select=value`;
+    const getRes = await fetch(rowUrl, { method: 'GET', headers });
+    if (!getRes.ok) {
+      return { status: 200, payload: { ok: true, data: { status: 'none' } } };
+    }
+    const rows = await getRes.json().catch(() => []);
+    const val = Array.isArray(rows) && rows[0] ? rows[0].value : null;
+    if (!val || typeof val !== 'object') {
+      return { status: 200, payload: { ok: true, data: { status: 'none' } } };
+    }
+    if (!val.expires_at || Date.parse(val.expires_at) <= Date.now()) {
+      await fetch(`${supabaseUrl}/rest/v1/erp_cloud_kv_store?company_id=eq.${CLAIM_COMPANY_ID}&key=eq.${keyParam}`, {
+        method: 'DELETE',
+        headers,
+      }).catch(() => {});
+      return { status: 200, payload: { ok: true, data: { status: 'none' } } };
+    }
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        data: {
+          status: 'ready',
+          device_token: typeof val.device_token === 'string' ? val.device_token : null,
+          pairing_code: typeof val.pairing_code === 'string' ? val.pairing_code : null,
+          target_label: typeof val.target_label === 'string' ? val.target_label : null,
+        },
+      },
     };
   }
 
@@ -371,35 +505,74 @@ export function buildDeviceRpc(body) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const corsOrigin = resolveAllowedCorsOrigin(request);
+
+    if (url.pathname === '/kas-hospitality.apk' || url.pathname === '/hospitality/downloads/kas-hospitality.apk') {
+      const apkReq =
+        url.pathname === '/kas-hospitality.apk'
+          ? new Request(new URL('/hospitality/downloads/kas-hospitality.apk', url.origin).toString(), request)
+          : request;
+      const assetResp = await env.ASSETS.fetch(apkReq);
+      if (assetResp.ok) {
+        const headers = new Headers(assetResp.headers);
+        headers.set('Content-Type', 'application/vnd.android.package-archive');
+        headers.set('Content-Disposition', 'attachment; filename="kas-hospitality.apk"');
+        headers.set('Cache-Control', 'public, max-age=300');
+        headers.set('X-Content-Type-Options', 'nosniff');
+        return new Response(assetResp.body, { status: 200, headers });
+      }
+    }
 
     if (url.pathname === '/api/hospitality-device') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: corsOrigin
+            ? {
+                'Access-Control-Allow-Origin': corsOrigin,
+                'Access-Control-Allow-Methods': 'POST, OPTIONS',
+                'Access-Control-Allow-Headers': 'Content-Type',
+                'Access-Control-Max-Age': '86400',
+              }
+            : {},
+        });
+      }
       if (request.method !== 'POST') {
-        return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
+        return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405, corsOrigin);
       }
 
       const supabaseUrl = String(env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
       const serviceKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || '').trim();
       if (!supabaseUrl || !serviceKey) {
-        return jsonResponse({ ok: false, error: 'Hospitality edge gateway not configured' }, 503);
+        return jsonResponse({ ok: false, error: 'Hospitality edge gateway not configured' }, 503, corsOrigin);
       }
 
       const body = await request.json().catch(() => null);
       if (!body || typeof body !== 'object') {
-        return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400);
+        return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, corsOrigin);
       }
 
-      if (body.action === 'start_claim' || body.action === 'poll_claim') {
+      if (
+        body.action === 'start_claim' ||
+        body.action === 'poll_claim' ||
+        body.action === 'register_apk_handoff' ||
+        body.action === 'claim_apk_handoff'
+      ) {
         try {
-          const claimRes = await handleDeviceClaimAction(body, supabaseUrl, serviceKey);
-          if (claimRes) return jsonResponse(claimRes.payload, claimRes.status);
+          const clientIp =
+            request.headers.get('CF-Connecting-IP') ||
+            (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() ||
+            'local';
+          const claimRes = await handleDeviceClaimAction(body, supabaseUrl, serviceKey, clientIp);
+          if (claimRes) return jsonResponse(claimRes.payload, claimRes.status, corsOrigin);
         } catch (err) {
-          return jsonResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }, 502);
+          return jsonResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }, 502, corsOrigin);
         }
       }
 
       const resolved = buildDeviceRpc(body);
       if (resolved.error) {
-        return jsonResponse({ ok: false, error: resolved.error }, resolved.status || 400);
+        return jsonResponse({ ok: false, error: resolved.error }, resolved.status || 400, corsOrigin);
       }
 
       try {
@@ -418,12 +591,12 @@ export default {
           const msg =
             (payload && typeof payload.message === 'string' && payload.message) ||
             `Upstream HTTP ${upstream.status}`;
-          return jsonResponse({ ok: false, error: msg }, upstream.status);
+          return jsonResponse({ ok: false, error: msg }, upstream.status, corsOrigin);
         }
 
-        return jsonResponse({ ok: true, data: payload });
+        return jsonResponse({ ok: true, data: payload }, 200, corsOrigin);
       } catch (err) {
-        return jsonResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }, 502);
+        return jsonResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }, 502, corsOrigin);
       }
     }
 

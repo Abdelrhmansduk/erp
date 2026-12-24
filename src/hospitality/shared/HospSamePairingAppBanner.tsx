@@ -14,6 +14,7 @@ import {
 } from './HospIcons';
 import { buildSamePairingAppUrl } from './deviceClient';
 import {
+  downloadHospitalityAndroidApk,
   downloadHospitalityAppLauncher,
   getHospitalityBackgroundState,
   subscribeHospitalityBackgroundState,
@@ -49,7 +50,8 @@ function getWittyCopy(
   badge: string;
   headline: string;
   subline: string;
-  installBtn: string;
+  apkBtn: string;
+  pwaBtn: string;
   installedBadge: string;
   qrBtn: string;
   copyBtn: string;
@@ -59,61 +61,65 @@ function getWittyCopy(
 } {
   if (lang === 'en') {
     return {
-      badge: `Same Pairing: ${targetLabel}`,
+      badge: `Same Pairing APK: ${targetLabel}`,
       headline:
-        'Keep your coffee one tap away — install the Hospitality App with this exact link, sit back, and let the cup come to you.',
-      subline: `Pre-linked directly to (${targetLabel}) and active in the background for live order alerts with zero pairing codes needed.`,
-      installBtn: 'Install App (Same Link)',
-      installedBadge: 'Installed & Linked',
-      qrBtn: 'Mobile QR & Background',
-      copyBtn: 'Copy Same-Link URL',
+        'Keep your coffee one tap away — download the Android APK with this exact link, sit back, and let the cup come to you.',
+      subline: `Downloads kas-hospitality.apk pre-linked directly to (${targetLabel}) with native background alerts and zero pairing codes needed.`,
+      apkBtn: 'Download Android APK (Same Link)',
+      pwaBtn: 'iPad / Web Install',
+      installedBadge: 'Native APK Active',
+      qrBtn: 'APK QR & Background',
+      copyBtn: 'Copy APK Link',
       copiedBtn: 'Link Copied',
-      qrCaption: 'Scan for same link',
-      minimizedPill: 'Download App (Same Pairing)',
+      qrCaption: 'Scan for APK',
+      minimizedPill: 'Download Android APK (Same Pairing)',
     };
   }
 
   if (variant === 'station') {
     return {
-      badge: `بنفس الربط الحالي: ${targetLabel}`,
+      badge: `بنفس الربط الحالي (APK): ${targetLabel}`,
       headline: 'خلّ المطبخ في جيبك.. قبل لا تبرد القهوة ويشره علينا الضيف.',
-      subline: `حمّل تطبيق المطبخ الآن بنفس ربط (${targetLabel}) — شغّال ويرنّ في الخلفية أول ما ينزل الطلب بدون إعادة ربط ولا إدخال كود.`,
-      installBtn: 'تحميل التطبيق بنفس الربط',
-      installedBadge: 'مثبّت ومربوط بالمطبخ',
-      qrBtn: 'باركود الجوال والعمل بالخلفية',
-      copyBtn: 'نسخ رابط نفس الربط',
+      subline: `حمّل تطبيق المطبخ كملف أندرويد (APK) بنفس ربط (${targetLabel}) — يثبّت على الجوال أو التابلت ويشغّل خدمة الخلفية ويرنّ فوراً أول ما ينزل الطلب بدون إدخال أي كود.`,
+      apkBtn: 'تحميل تطبيق APK (بنفس الربط)',
+      pwaBtn: 'تثبيت للآيباد / المتصفح',
+      installedBadge: 'يعمل كتطبيق APK بالخلفية',
+      qrBtn: 'باركود تحميل APK والخلفية',
+      copyBtn: 'نسخ رابط APK بنفس الربط',
       copiedBtn: 'تم نسخ الرابط',
-      qrCaption: 'امسح بنفس الربط',
-      minimizedPill: 'خانة تحميل تطبيق المطبخ (بنفس الربط)',
+      qrCaption: 'امسح لتحميل APK',
+      minimizedPill: 'خانة تحميل تطبيق المطبخ APK (بنفس الربط)',
     };
   }
 
   if (variant === 'delivery') {
     return {
-      badge: `بنفس الربط الحالي: ${targetLabel}`,
-      headline: 'خلّ صينية الضيافة تسبق خطوتك.. وحمّل التطبيق بنفس ربطك، الفنجال الحار ما ينتظر.',
-      subline: `ثبّت تطبيق التقديم بنفس ربط (${targetLabel}) ليصلك جرس الطلبات الجاهزة بالخلفية وين ما كنت بين الأدوار والمكاتب.`,
-      installBtn: 'تحميل التطبيق بنفس الربط',
-      installedBadge: 'مثبّت ومربوط بالتوصيل',
-      qrBtn: 'باركود الجوال والعمل بالخلفية',
-      copyBtn: 'نسخ رابط نفس الربط',
+      badge: `بنفس الربط الحالي (APK): ${targetLabel}`,
+      headline: 'خلّ صينية الضيافة تسبق خطوتك.. وحمّل التطبيق كـ APK بنفس ربطك، الفنجال الحار ما ينتظر.',
+      subline: `ثبّت ملف التطبيق (kas-hospitality.apk) بنفس ربط (${targetLabel}) ليصلك جرس الطلبات الجاهزة بالخلفية وين ما كنت بين الأدوار والمكاتب.`,
+      apkBtn: 'تحميل تطبيق APK (بنفس الربط)',
+      pwaBtn: 'تثبيت للآيباد / المتصفح',
+      installedBadge: 'يعمل كتطبيق APK بالخلفية',
+      qrBtn: 'باركود تحميل APK والخلفية',
+      copyBtn: 'نسخ رابط APK بنفس الربط',
       copiedBtn: 'تم نسخ الرابط',
-      qrCaption: 'امسح بنفس الربط',
-      minimizedPill: 'خانة تحميل تطبيق الضيافة (بنفس الربط)',
+      qrCaption: 'امسح لتحميل APK',
+      minimizedPill: 'خانة تحميل تطبيق الضيافة APK (بنفس الربط)',
     };
   }
 
   return {
-    badge: `بنفس الربط الحالي: ${targetLabel}`,
-    headline: 'قهوتك على بعد لمسة.. حمّل تطبيق الضيافة بنفس ربط مكتبك، لا تقوم ولا تتعب نفسك، فنجالك يوصلك لمكانك.',
-    subline: `يفتح مربوطاً جاهزاً بـ (${targetLabel}) ويعمل في الخلفية لمتابعة تحضير ضيافتك لحظة بلحظة بدون أي رمز ربط جديد.`,
-    installBtn: 'تحميل التطبيق بنفس الربط',
-    installedBadge: 'مثبّت بنفس ربط المكتب',
-    qrBtn: 'باركود الجوال والعمل بالخلفية',
-    copyBtn: 'نسخ رابط نفس الربط',
+    badge: `بنفس الربط الحالي (APK): ${targetLabel}`,
+    headline: 'قهوتك على بعد لمسة.. حمّل تطبيق الضيافة (APK) بنفس ربط مكتبك، لا تقوم ولا تتعب نفسك، فنجالك يوصلك لمكانك.',
+    subline: `يتحمّل كتطبيق أندرويد (kas-hospitality.apk) ويفتح مربوطاً تلقائياً بـ (${targetLabel}) ويعمل في الخلفية لمتابعة ضيافتك لحظة بلحظة بدون أي رمز ربط جديد.`,
+    apkBtn: 'تحميل تطبيق APK (بنفس الربط)',
+    pwaBtn: 'تثبيت للآيباد / المتصفح',
+    installedBadge: 'يعمل كتطبيق APK بالخلفية',
+    qrBtn: 'باركود تحميل APK والخلفية',
+    copyBtn: 'نسخ رابط APK بنفس الربط',
     copiedBtn: 'تم نسخ الرابط',
-    qrCaption: 'امسح بنفس الربط',
-    minimizedPill: 'خانة تحميل تطبيق الضيافة (بنفس الربط)',
+    qrCaption: 'امسح لتحميل APK',
+    minimizedPill: 'خانة تحميل تطبيق الضيافة APK (بنفس الربط)',
   };
 }
 
@@ -124,7 +130,7 @@ export function HospSamePairingAppBanner({
   compact = false,
   onOpenInstallModal,
 }: Props) {
-  const storageKey = `kas-hosp-banner-min-${variant}`;
+  const storageKey = `kas-hosp-apk-banner-min-${variant}`;
   const [minimized, setMinimized] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem(storageKey) === '1';
@@ -137,6 +143,7 @@ export function HospSamePairingAppBanner({
   );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState<boolean>(false);
+  const [busyApk, setBusyApk] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
@@ -149,8 +156,8 @@ export function HospSamePairingAppBanner({
     [variant, targetLabel, lang]
   );
 
-  const samePairingQrUrl = useMemo(
-    () => buildSamePairingAppUrl({ includeInstallModal: true }),
+  const samePairingApkQrUrl = useMemo(
+    () => buildSamePairingAppUrl({ includeInstallModal: true, includeApkAutoDownload: true }),
     [data.device.id]
   );
   const samePairingDirectUrl = useMemo(
@@ -161,7 +168,7 @@ export function HospSamePairingAppBanner({
   useEffect(() => {
     if (minimized || compact) return;
     let active = true;
-    QRCode.toDataURL(samePairingQrUrl, {
+    QRCode.toDataURL(samePairingApkQrUrl, {
       width: 132,
       margin: 1,
       errorCorrectionLevel: 'M',
@@ -173,7 +180,7 @@ export function HospSamePairingAppBanner({
     return () => {
       active = false;
     };
-  }, [samePairingQrUrl, minimized, compact]);
+  }, [samePairingApkQrUrl, minimized, compact]);
 
   const toggleMinimized = (next: boolean) => {
     setMinimized(next);
@@ -185,7 +192,22 @@ export function HospSamePairingAppBanner({
     }
   };
 
-  const handleInstallSamePairing = async () => {
+  const handleDownloadApkSamePairing = async () => {
+    setBusyApk(true);
+    setFeedback(null);
+    try {
+      await downloadHospitalityAndroidApk({ pairedTargetLabel: targetLabel });
+      setFeedback(
+        lang === 'ar'
+          ? `بدأ تحميل ملف التطبيق (kas-hospitality.apk) مربوطاً تلقائياً بـ (${targetLabel}) — افتح الملف لتثبيته وسيعمل فوراً بالخلفية بنفس الربط.`
+          : `Downloading kas-hospitality.apk pre-linked to (${targetLabel}) — open the APK to install.`
+      );
+    } finally {
+      setBusyApk(false);
+    }
+  };
+
+  const handlePwaOrIosInstall = async () => {
     setFeedback(null);
     const outcome = await triggerHospitalityAppInstall();
     if (outcome === 'accepted') {
@@ -199,7 +221,6 @@ export function HospSamePairingAppBanner({
 
     if (outcome === 'unavailable') {
       if (bgState.isAppleMobileOrTablet) {
-        // Put the same-pairing hash in the current URL bar so iPad/iPhone "Add to Home Screen" captures the exact pairing!
         try {
           window.history.replaceState(null, '', samePairingDirectUrl);
         } catch {
@@ -225,15 +246,15 @@ export function HospSamePairingAppBanner({
       });
       setFeedback(
         lang === 'ar'
-          ? `تم تنزيل مشغّل التطبيق مربوطاً جاهزاً بـ (${targetLabel}).`
-          : `Downloaded app launcher pre-linked to (${targetLabel}).`
+          ? `تم تنزيل مشغّل سطح المكتب مربوطاً بـ (${targetLabel}).`
+          : `Downloaded desktop launcher pre-linked to (${targetLabel}).`
       );
     }
   };
 
   const handleCopySameLink = async () => {
     try {
-      await navigator.clipboard?.writeText(samePairingQrUrl);
+      await navigator.clipboard?.writeText(samePairingApkQrUrl);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2200);
     } catch {
@@ -277,11 +298,12 @@ export function HospSamePairingAppBanner({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void handleInstallSamePairing()}
+            disabled={busyApk}
+            onClick={() => void handleDownloadApkSamePairing()}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#141414] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#262626]"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>{copy.installBtn}</span>
+            <span>{copy.apkBtn}</span>
           </button>
           {onOpenInstallModal && (
             <button
@@ -330,7 +352,7 @@ export function HospSamePairingAppBanner({
                 <Link2 className="h-3 w-3" />
                 <span>{copy.badge}</span>
               </span>
-              {bgState.isStandaloneInstalled && (
+              {bgState.isNativeAndroidApk && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#141414] px-2.5 py-0.5 text-[11px] font-semibold text-white">
                   <CheckCircle2 className="h-3 w-3" />
                   <span>{copy.installedBadge}</span>
@@ -353,18 +375,28 @@ export function HospSamePairingAppBanner({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => void handleInstallSamePairing()}
+                disabled={busyApk}
+                onClick={() => void handleDownloadApkSamePairing()}
                 className="inline-flex items-center gap-2 rounded-full bg-[#141414] px-4 py-2 text-xs font-semibold text-white hover:bg-[#262626]"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>{copy.installBtn}</span>
+                <span>{copy.apkBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handlePwaOrIosInstall()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-3.5 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>{copy.pwaBtn}</span>
               </button>
 
               {onOpenInstallModal && (
                 <button
                   type="button"
                   onClick={onOpenInstallModal}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-4 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-3.5 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
                 >
                   <QrCode className="h-3.5 w-3.5" />
                   <span>{copy.qrBtn}</span>

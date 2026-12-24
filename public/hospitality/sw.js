@@ -8,7 +8,7 @@
  *   4. Native OS Background Notifications (`showNotification`) & click-to-focus when minimized.
  */
 
-const CACHE_NAME = 'kas-hospitality-app-v4-same-pairing-20261224';
+const CACHE_NAME = 'kas-hospitality-app-v5-native-apk-20261224';
 const PRECACHE_URLS = [
   '/',
   '/hospitality/manifest.json',
@@ -77,6 +77,11 @@ self.addEventListener('fetch', (event) => {
           return cached || Response.error();
         })
     );
+    return;
+  }
+
+  // Never intercept binary Android APK downloads
+  if (url.pathname.endsWith('.apk') || url.pathname.startsWith('/hospitality/downloads/')) {
     return;
   }
 

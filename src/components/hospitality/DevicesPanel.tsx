@@ -52,7 +52,10 @@ import {
   revokeDevice,
   updateDevice,
 } from '../../services/hospitalityService';
-import { downloadHospitalityAppLauncher } from '../../hospitality/shared/hospBackgroundEngine';
+import {
+  downloadHospitalityAndroidApk,
+  downloadHospitalityAppLauncher,
+} from '../../hospitality/shared/hospBackgroundEngine';
 import {
   BulkSelectionBar,
   Button,
@@ -444,30 +447,33 @@ export function DevicesPanel({ companyId, settings, canManage = true }: Props) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              onClick={() => window.open(`${HOSP_PUBLIC_ORIGIN}/?install=1`, '_blank', 'noopener')}
+              onClick={() => {
+                void downloadHospitalityAndroidApk();
+                setFeedback({
+                  tone: 'success',
+                  text: 'بدأ تنزيل حزمة تطبيق الأندرويد (kas-hospitality.apk) بنجاح.',
+                });
+              }}
             >
-              <ExternalLink className="h-4 w-4" />
-              فتح صفحة تثبيت التطبيق
+              <Download className="h-4 w-4" />
+              تحميل تطبيق الأندرويد (APK)
             </Button>
             <Button
               variant="outline"
-              onClick={() => {
-                downloadHospitalityAppLauncher('client');
-                setFeedback({ tone: 'success', text: 'تم تنزيل ملف مشغل تطبيق العميل والزائر بنجاح.' });
-              }}
+              onClick={() => window.open(`${HOSP_PUBLIC_ORIGIN}/?install=1`, '_blank', 'noopener')}
             >
-              <Smartphone className="h-4 w-4" />
-              تنزيل مشغل تطبيق العميل
+              <ExternalLink className="h-4 w-4" />
+              صفحة تثبيت الآيباد والمتصفح
             </Button>
             <Button
               variant="outline"
               onClick={() => {
                 downloadHospitalityAppLauncher('hospitality');
-                setFeedback({ tone: 'success', text: 'تم تنزيل ملف مشغل تطبيق الضيافة والمطبخ بنجاح.' });
+                setFeedback({ tone: 'success', text: 'تم تنزيل ملف مشغل الكمبيوتر بنجاح.' });
               }}
             >
-              <Download className="h-4 w-4" />
-              تنزيل مشغل تطبيق الضيافة
+              <Smartphone className="h-4 w-4" />
+              مشغل الكمبيوتر
             </Button>
           </div>
         </div>
@@ -1215,22 +1221,14 @@ function PairingDialog({
                 variant="soft"
                 className="text-xs"
                 onClick={() =>
-                  downloadHospitalityAppLauncher(
-                    device.role === 'station'
-                      ? 'kitchen'
-                      : device.role === 'location'
-                        ? 'client'
-                        : 'hospitality',
-                    {
-                      targetUrl: directUrl,
-                      pairedTargetLabel: `${device.name} - ${placeLabel}`,
-                      explicitPairCode: code.code,
-                    }
-                  )
+                  void downloadHospitalityAndroidApk({
+                    pairedTargetLabel: `${device.name} - ${placeLabel}`,
+                    explicitPairCode: code.code,
+                  })
                 }
               >
                 <Download className="h-3.5 w-3.5" />
-                تحميل التطبيق بهذا الربط
+                تحميل تطبيق APK بهذا الربط
               </Button>
             </div>
 

@@ -8,5 +8,6 @@ export function buildDeviceRpc(body: Record<string, unknown>): {
 export function handleDeviceClaimAction(
   body: Record<string, unknown>,
   supabaseUrl: string,
-  serviceKey: string
+  serviceKey: string,
+  clientIp?: string
 ): Promise<{ status: number; payload: { ok: boolean; data?: Record<string, unknown>; error?: string } } | null>;

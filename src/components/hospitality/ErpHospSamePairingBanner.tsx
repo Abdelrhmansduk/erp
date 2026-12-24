@@ -17,7 +17,10 @@ import {
   buildPairingUrl,
   hospErrorMessage,
 } from '../../hospitality/shared/hospitalityLogic';
-import { downloadHospitalityAppLauncher } from '../../hospitality/shared/hospBackgroundEngine';
+import {
+  downloadHospitalityAndroidApk,
+  downloadHospitalityAppLauncher,
+} from '../../hospitality/shared/hospBackgroundEngine';
 import {
   issuePairingCode,
   listAllStations,
@@ -104,35 +107,64 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
       return 'خلّ المطبخ في جيبك.. قبل لا تبرد القهوة ويشره علينا الضيف.';
     }
     if (selectedDevice?.role === 'delivery') {
-      return 'خلّ صينية الضيافة تسبق خطوتك.. وحمّل التطبيق بنفس ربطك، الفنجال الحار ما ينتظر.';
+      return 'خلّ صينية الضيافة تسبق خطوتك.. وحمّل التطبيق كـ APK بنفس ربطك، الفنجال الحار ما ينتظر.';
     }
-    return 'قهوتك ومطبخك على بعد لمسة.. حمّل التطبيق بنفس ربط الجهاز المختار، وخله شغّال بالخلفية قبل لا يبرد الفنجال.';
+    return 'قهوتك ومطبخك على بعد لمسة.. حمّل تطبيق الأندرويد (APK) بنفس ربط الجهاز المختار، وخله شغّال بالخلفية قبل لا يبرد الفنجال.';
   }, [selectedDevice?.role]);
 
-  const buildSameLinkForSelected = async (includeInstallModal: boolean): Promise<{
+  const buildSameLinkForSelected = async (
+    includeInstallModal: boolean,
+    includeApkAuto = false
+  ): Promise<{
     url: string;
     code: string | null;
     label: string;
   }> => {
     const label = resolveDevicePlaceLabel(selectedDevice);
     if (!selectedDevice || !canManage) {
+      const qs = includeInstallModal
+        ? includeApkAuto
+          ? '/?install=1&apk=1'
+          : '/?install=1'
+        : '';
       return {
-        url: includeInstallModal ? `${HOSP_PUBLIC_ORIGIN}/?install=1` : HOSP_PUBLIC_ORIGIN,
+        url: `${HOSP_PUBLIC_ORIGIN}${qs}`,
         code: null,
         label,
       };
     }
     const issued = await issuePairingCode(selectedDevice.id, false);
     const basePairUrl = buildPairingUrl(issued.code);
-    const url = includeInstallModal ? `${basePairUrl}&install=1` : basePairUrl;
+    let url = basePairUrl;
+    if (includeInstallModal) url += '&install=1';
+    if (includeApkAuto) url += '&apk=1';
     return { url, code: issued.code, label };
   };
 
-  const handleDownloadSamePairing = async () => {
+  const handleDownloadAndroidApkSamePairing = async () => {
     setBusy(true);
     setFeedback(null);
     try {
-      const { url, code, label } = await buildSameLinkForSelected(false);
+      const { code, label } = await buildSameLinkForSelected(false, false);
+      await downloadHospitalityAndroidApk({
+        pairedTargetLabel: label,
+        explicitPairCode: code,
+      });
+      setFeedback(
+        `بدأ تنزيل تطبيق الأندرويد (kas-hospitality.apk) مربوطاً جاهزاً بـ (${label}) — ثبّته وافتحه وسيعمل بالخلفية بنفس الربط تلقائياً.`
+      );
+    } catch (e) {
+      setFeedback(hospErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDownloadDesktopLauncherSamePairing = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const { url, code, label } = await buildSameLinkForSelected(false, false);
       const mode =
         selectedDevice?.role === 'station'
           ? 'kitchen'
@@ -144,7 +176,7 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
         pairedTargetLabel: label,
         explicitPairCode: code,
       });
-      setFeedback(`تم تنزيل مشغّل التطبيق مربوطاً جاهزاً بـ (${label}) ويعمل في الخلفية.`);
+      setFeedback(`تم تنزيل مشغّل سطح المكتب مربوطاً بـ (${label}).`);
     } catch (e) {
       setFeedback(hospErrorMessage(e));
     } finally {
@@ -156,7 +188,7 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
     setBusy(true);
     setFeedback(null);
     try {
-      const { url } = await buildSameLinkForSelected(true);
+      const { url } = await buildSameLinkForSelected(true, false);
       window.open(url, '_blank', 'noopener');
     } catch (e) {
       setFeedback(hospErrorMessage(e));
@@ -169,7 +201,7 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
     setBusy(true);
     setFeedback(null);
     try {
-      const { url, label } = await buildSameLinkForSelected(true);
+      const { url, label } = await buildSameLinkForSelected(true, true);
       const qrUrl = await QRCode.toDataURL(url, {
         width: 220,
         margin: 1,
@@ -186,7 +218,7 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
   const handleCopySamePairingLink = async () => {
     setBusy(true);
     try {
-      const { url } = await buildSameLinkForSelected(true);
+      const { url } = await buildSameLinkForSelected(true, true);
       await navigator.clipboard?.writeText(url);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2200);
@@ -206,7 +238,7 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
           className="inline-flex items-center gap-2 rounded-full border border-[#e0e0e0] bg-[#f3f3f3] px-4 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e5e5e5]"
         >
           <Download className="h-3.5 w-3.5" />
-          <span>إظهار خانة تحميل تطبيق المطبخ والضيافة (بنفس الربط)</span>
+          <span>إظهار خانة تحميل تطبيق المطبخ والضيافة (APK بنفس الربط)</span>
         </button>
       </div>
     );
@@ -214,7 +246,7 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
 
   return (
     <section
-      aria-label="تحميل تطبيق المطبخ والضيافة بنفس الربط"
+      aria-label="تحميل تطبيق المطبخ والضيافة APK بنفس الربط"
       className="rounded-[24px] border border-[#e0e0e0] bg-[#f3f3f3] p-4 text-[#141414]"
     >
       <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
@@ -235,8 +267,8 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
                 <Link2 className="h-3 w-3" />
                 <span>
                   {selectedDevice
-                    ? `تحميل بنفس الربط: ${resolveDevicePlaceLabel(selectedDevice)}`
-                    : 'تحميل تطبيق الضيافة والمطبخ والعمل في الخلفية'}
+                    ? `تحميل APK بنفس الربط: ${resolveDevicePlaceLabel(selectedDevice)}`
+                    : 'تحميل تطبيق الضيافة والمطبخ (APK) والعمل في الخلفية'}
                 </span>
               </span>
             </div>
@@ -246,7 +278,7 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
             </h3>
 
             <p className="m-0 text-xs text-[#707070]">
-              اختر شاشة المطبخ أو البار أو مكتب الضيافة أدناه وحمّل التطبيق أو امسح الباركود ليفتح مربوطاً بنفس الربط فوراً وشغّالاً بالخلفية دون فصل الشاشة المتصلة.
+              اختر شاشة المطبخ أو البار أو مكتب الضيافة أدناه وحمّل تطبيق الأندرويد (kas-hospitality.apk) أو امسح باركود الجوال ليُثبّت ويفتح مربوطاً بنفس الربط فوراً وشغّالاً بالخلفية دون فصل الشاشة المتصلة.
             </p>
 
             {feedback && (
@@ -274,21 +306,11 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleDownloadSamePairing()}
+                onClick={() => void handleDownloadAndroidApkSamePairing()}
                 className="inline-flex items-center gap-2 rounded-full bg-[#141414] px-4 py-2 text-xs font-semibold text-white hover:bg-[#262626]"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>تحميل التطبيق بنفس الربط</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleOpenWebInstallSamePairing()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-3.5 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>فتح وتثبيت مباشر (PWA)</span>
+                <span>تحميل تطبيق APK (بنفس الربط)</span>
               </button>
 
               <button
@@ -298,7 +320,27 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
                 className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-3.5 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
               >
                 <QrCode className="h-3.5 w-3.5" />
-                <span>باركود الجوال بنفس الربط</span>
+                <span>باركود الجوال لتحميل APK</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleOpenWebInstallSamePairing()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-3.5 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>نسخة الآيباد / المتصفح</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDownloadDesktopLauncherSamePairing()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-3.5 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
+              >
+                <Tablet className="h-3.5 w-3.5" />
+                <span>مشغل الكمبيوتر</span>
               </button>
 
               <button
@@ -308,7 +350,7 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
                 className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-3.5 py-2 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
               >
                 {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copied ? 'تم نسخ رابط نفس الربط' : 'نسخ الرابط'}</span>
+                <span>{copied ? 'تم نسخ رابط APK' : 'نسخ رابط APK'}</span>
               </button>
             </div>
           </div>
@@ -329,18 +371,18 @@ export function ErpHospSamePairingBanner({ companyId, canManage }: Props) {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="باركود تحميل التطبيق بنفس الربط"
+          aria-label="باركود تحميل تطبيق APK بنفس الربط"
         >
           <div className="w-full max-w-sm rounded-[24px] border border-[#e0e0e0] bg-white p-6 text-center space-y-3">
             <h4 className="m-0 text-base font-semibold text-[#141414]">
-              امسح لتحميل التطبيق بنفس الربط
+              امسح لتحميل تطبيق APK بنفس الربط
             </h4>
             <p className="m-0 text-xs text-[#707070]">{qrPopup.label}</p>
             <div className="mx-auto w-56 rounded-2xl border border-[#e0e0e0] bg-white p-2">
-              <img src={qrPopup.qrUrl} alt="باركود نفس الربط" className="h-52 w-52" />
+              <img src={qrPopup.qrUrl} alt="باركود APK بنفس الربط" className="h-52 w-52" />
             </div>
             <p className="m-0 text-[11.5px] text-[#707070]">
-              يفتح التطبيق مربوطاً تلقائياً بهذا الجهاز مع العمل والتنبيهات في الخلفية دون فصل أي شاشة متصلة.
+              ينزّل ملف (kas-hospitality.apk) تلقائياً ويفتحه مربوطاً بهذا الجهاز مع العمل في الخلفية دون فصل أي شاشة متصلة.
             </p>
             <div className="flex justify-center gap-2 pt-1">
               <button
