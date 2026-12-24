@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
+import { Download } from 'lucide-react';
 import { Check, Copy, Lock, Maximize2, Minimize2, QrCode, RefreshCw, SquircleIcon, Tablet } from './HospIcons';
 import { pollDeviceClaim, startDeviceClaim, type HospDeviceClaimSession } from './deviceClient';
 import { useFullscreenState } from './fullscreen';
@@ -22,11 +23,12 @@ interface Props {
   initialCode?: string;
   /** When set (re-pairing a live tablet), require this PIN before allowing re-pair. */
   requiredPin?: string | null;
+  onOpenInstallModal?: () => void;
 }
 
 type PairingTab = 'scan_or_code' | 'show_ipad_qr';
 
-export function PairingScreen({ onPair, onCancel, message, initialCode, requiredPin }: Props) {
+export function PairingScreen({ onPair, onCancel, message, initialCode, requiredPin, onOpenInstallModal }: Props) {
   const [pinUnlocked, setPinUnlocked] = useState(!requiredPin);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState(false);
@@ -189,14 +191,26 @@ export function PairingScreen({ onPair, onCancel, message, initialCode, required
 
   return (
     <div className="relative flex min-h-full flex-col items-center justify-center p-6 landscape:p-4">
-      <button
-        type="button"
-        onClick={toggleFullscreen}
-        className="absolute end-5 top-4 inline-flex items-center gap-1.5 rounded-full bg-[#f3f3f3] px-4 py-2 text-xs font-semibold text-[#141414]"
-      >
-        {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-        <span>{isFullscreen ? 'تصغير الشاشة' : 'ملء الشاشة'}</span>
-      </button>
+      <div className="absolute end-5 top-4 flex items-center gap-2">
+        {onOpenInstallModal && (
+          <button
+            type="button"
+            onClick={onOpenInstallModal}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#141414] px-4 py-2 text-xs font-semibold text-white hover:bg-[#262626]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>تحميل التطبيق والعمل بالخلفية</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          className="inline-flex items-center gap-1.5 rounded-full bg-[#f3f3f3] px-4 py-2 text-xs font-semibold text-[#141414]"
+        >
+          {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          <span>{isFullscreen ? 'تصغير الشاشة' : 'ملء الشاشة'}</span>
+        </button>
+      </div>
       <div className="hosp-card w-full max-w-xl p-8 text-center landscape:grid landscape:max-w-3xl landscape:grid-cols-[230px_1fr] landscape:items-center landscape:gap-8 landscape:p-7 landscape:text-start">
         <div className="flex flex-col items-center landscape:items-center landscape:border-e landscape:border-[#f0f0f0] landscape:pe-6 landscape:text-center">
           <HospitalityLottie scene="espresso" className="h-32 w-48 landscape:h-28 landscape:w-40" />

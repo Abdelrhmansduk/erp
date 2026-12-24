@@ -43,10 +43,16 @@ import { HospitalityLottie } from '../shared/HospitalityLottie';
 import { hospErrorMessage } from '../shared/hospitalityLogic';
 import {
   hospSounds,
+  isContinuousAttentionRingActive,
   startContinuousAttentionRing,
   stopContinuousAttentionRing,
   unlockHospitalityAudio,
 } from '../shared/soundEngine';
+import {
+  HOSP_BG_TICK_EVENT,
+  dispatchHospitalityBackgroundNotification,
+  syncHospitalityAppBadge,
+} from '../shared/hospBackgroundEngine';
 import {
   DELIVERY_LANGUAGES,
   DELIVERY_UI,
@@ -139,6 +145,15 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
         }
         if (hasBrandNew) {
           hospSounds.kitchenOrderAlarm();
+          const firstReady = q.orders.find(o => o.status === 'ready');
+          void dispatchHospitalityBackgroundNotification({
+            title: 'صينية ضيافة جاهزة للتوصيل الآن',
+            body: firstReady
+              ? `توصيل إلى: ${firstReady.location_name} — طلب #${firstReady.daily_number}`
+              : 'يوجد طلب ضيافة أو نداء خدمة جاهز للتوصيل فوراً.',
+            tag: 'hosp-delivery-ready',
+            requireInteraction: true,
+          });
         }
       }
       knownDeliveryAlertIdsRef.current = incomingIds;
@@ -191,15 +206,28 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
     (readyOrders.length > 0 || unpickedServices.length > 0 || pingedOrders.length > 0);
 
   useEffect(() => {
+    if (!embedded) syncHospitalityAppBadge(urgentAlertCount);
     if (shouldRingAudio) {
       startContinuousAttentionRing();
-    } else {
+    } else if (!embedded) {
       stopContinuousAttentionRing();
     }
-    return () => {
-      if (!embedded) stopContinuousAttentionRing();
+  }, [shouldRingAudio, embedded, urgentAlertCount]);
+
+  useEffect(() => {
+    if (embedded) return;
+    const onBgPulse = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden' &&
+        isContinuousAttentionRingActive()
+      ) {
+        hospSounds.attentionRingBurst(false);
+      }
     };
-  }, [shouldRingAudio, embedded]);
+    window.addEventListener(HOSP_BG_TICK_EVENT, onBgPulse);
+    return () => window.removeEventListener(HOSP_BG_TICK_EVENT, onBgPulse);
+  }, [embedded]);
 
   useEffect(
     () => () => {

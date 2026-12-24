@@ -19,6 +19,11 @@ import { PairingScreen } from './shared/PairingScreen';
 import { HospitalityLottie } from './shared/HospitalityLottie';
 import { registerDynamicHospCompanies } from './shared/HospIcons';
 import { TabletHeader } from './shared/TabletHeader';
+import { HospInstallAndBackgroundModal } from './shared/HospInstallAndBackgroundModal';
+import {
+  HOSP_BG_TICK_EVENT,
+  triggerBackgroundOfflineSyncTag,
+} from './shared/hospBackgroundEngine';
 import { LocationHome } from './customer/LocationHome';
 import { StationHome } from './kds/StationHome';
 import { DeliveryHome } from './delivery/DeliveryHome';
@@ -61,6 +66,14 @@ export function HospitalityApp() {
   const [syncSeq, setSyncSeq] = useState(0);
   const [lastEvent, setLastEvent] = useState<string>('');
   const [repairOpen, setRepairOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return new URL(window.location.href).searchParams.get('install') === '1';
+    } catch {
+      return false;
+    }
+  });
   const failures = useRef(0);
   const refreshTimer = useRef<number | undefined>(undefined);
 
@@ -142,8 +155,38 @@ export function HospitalityApp() {
     };
   }, []);
 
-  // Track pending IndexedDB queue count
-  useEffect(() => subscribeOfflineQueueCount(setPendingQueue), []);
+  // Track pending IndexedDB queue count & register SW Background Sync when queued
+  useEffect(
+    () =>
+      subscribeOfflineQueueCount(count => {
+        setPendingQueue(count);
+        if (count > 0) void triggerBackgroundOfflineSyncTag();
+      }),
+    []
+  );
+
+  // Unthrottled Background Web Worker + Service Worker Wakeup Ticker (runs even when minimized/locked)
+  useEffect(() => {
+    let lastBgHeartbeatMs = 0;
+    const onBgTick = () => {
+      if (!readDeviceToken()) return;
+      bumpSync('bg_worker_tick');
+      const now = Date.now();
+      if (now - lastBgHeartbeatMs >= 24_000) {
+        lastBgHeartbeatMs = now;
+        void sendHeartbeat()
+          .then(() => {
+            setOnline(true);
+            return flushDeviceOfflineQueue();
+          })
+          .catch(err => {
+            if (err instanceof HospDeviceRevokedError) handleRevoked();
+          });
+      }
+    };
+    window.addEventListener(HOSP_BG_TICK_EVENT, onBgTick);
+    return () => window.removeEventListener(HOSP_BG_TICK_EVENT, onBgTick);
+  }, [bumpSync, handleRevoked]);
 
   // Initial load: hydrate persistent credentials & never disconnect an already-connected tablet on `?pair=` reloads
   useEffect(() => {
@@ -293,7 +336,20 @@ export function HospitalityApp() {
   }
 
   if (phase.kind === 'unpaired') {
-    return <PairingScreen onPair={doPair} message={phase.message} initialCode={phase.initialCode} />;
+    return (
+      <>
+        <PairingScreen
+          onPair={doPair}
+          message={phase.message}
+          initialCode={phase.initialCode}
+          onOpenInstallModal={() => setInstallModalOpen(true)}
+        />
+        <HospInstallAndBackgroundModal
+          isOpen={installModalOpen}
+          onClose={() => setInstallModalOpen(false)}
+        />
+      </>
+    );
   }
 
   if (phase.kind === 'error') {
@@ -316,6 +372,7 @@ export function HospitalityApp() {
         connected={connected}
         pendingQueueCount={pendingQueue}
         onLongPress={() => setRepairOpen(true)}
+        onOpenInstallModal={() => setInstallModalOpen(true)}
       />
       <main className="flex-1 overflow-y-auto">
         {!data.company.enabled ? (
@@ -339,9 +396,21 @@ export function HospitalityApp() {
             onCancel={() => setRepairOpen(false)}
             requiredPin={data.company.admin_pin}
             message="إعادة ربط هذا الجهاز. يبقى الربط الحالي فعالا حتى ينجح الربط الجديد."
+            onOpenInstallModal={() => setInstallModalOpen(true)}
           />
         </div>
       )}
+      <HospInstallAndBackgroundModal
+        isOpen={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        roleLabelAr={
+          data.device.role === 'location'
+            ? `تطبيق العميل والزائر — ${data.location?.name ?? data.device.name}`
+            : data.device.role === 'station'
+              ? `تطبيق المطبخ والبار — ${data.station?.name ?? data.device.name}`
+              : `تطبيق التوصيل والضيافة — ${data.device.name}`
+        }
+      />
     </div>
   );
 }

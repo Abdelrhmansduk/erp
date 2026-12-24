@@ -1,19 +1,50 @@
 {
-  "name": "ضيافة مجموعة خالد السليم",
+  "id": "/",
+  "name": "ضيافة مجموعة خالد السليم — تطبيق الضيافة والعميل",
   "short_name": "ضيافة السليم",
-  "description": "نظام طلبات الضيافة والكوفي والمطبخ لزوار المكاتب وقاعات الاجتماعات",
+  "description": "تطبيق طلبات الضيافة والكوفي والمطبخ والتوصيل مع العمل والتنبيهات الفورية في الخلفية",
   "start_url": "/",
-  "display": "fullscreen",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "fullscreen"],
+  "orientation": "any",
   "background_color": "#ffffff",
   "theme_color": "#141414",
   "lang": "ar",
   "dir": "rtl",
+  "categories": ["business", "food", "productivity"],
   "icons": [
+    {
+      "src": "/hospitality/logos/group-logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
     {
       "src": "/hospitality/logos/group-logo.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/hospitality/logos/group-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "طلب ضيافة (واجهة العميل والزائر)",
+      "short_name": "طلب ضيافة",
+      "url": "/",
+      "icons": [{ "src": "/hospitality/logos/group-logo.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "إعدادات التثبيت والعمل في الخلفية",
+      "short_name": "العمل بالخلفية",
+      "url": "/?install=1",
+      "icons": [{ "src": "/hospitality/logos/group-logo.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

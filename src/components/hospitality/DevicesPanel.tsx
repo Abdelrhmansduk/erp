@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
+import { Download, ExternalLink, Smartphone } from 'lucide-react';
 import type {
   HospCompanySettings,
   HospDevice,
@@ -27,6 +28,7 @@ import { QrScannerModal } from '../../hospitality/shared/QrScannerModal';
 import {
   DEVICE_ROLE_LABELS_AR,
   DEVICE_STATUS_LABELS_AR,
+  HOSP_PUBLIC_ORIGIN,
   buildPairingUrl,
   extractClaimCode,
   formatClaimCode,
@@ -50,6 +52,7 @@ import {
   revokeDevice,
   updateDevice,
 } from '../../services/hospitalityService';
+import { downloadHospitalityAppLauncher } from '../../hospitality/shared/hospBackgroundEngine';
 import {
   BulkSelectionBar,
   Button,
@@ -429,6 +432,47 @@ export function DevicesPanel({ companyId, settings, canManage = true }: Props) {
 
   return (
     <div className="flex flex-col gap-4">
+      <Card className="flex flex-col gap-3 bg-[#f3f3f3]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-[#141414]">
+              تحميل وتثبيت تطبيق الضيافة وتطبيق العميل (مع العمل والتنبيهات في الخلفية)
+            </h3>
+            <p className="mt-0.5 text-xs text-[#707070]">
+              يدعم التثبيت المباشر على التابلت والجوال والكمبيوتر مع استمرار استقبال الطلبات وتحديثات العميل والأجراس الصوتية في الخلفية حتى عند تصغير الشاشة.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              onClick={() => window.open(`${HOSP_PUBLIC_ORIGIN}/?install=1`, '_blank', 'noopener')}
+            >
+              <ExternalLink className="h-4 w-4" />
+              فتح صفحة تثبيت التطبيق
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                downloadHospitalityAppLauncher('client');
+                setFeedback({ tone: 'success', text: 'تم تنزيل ملف مشغل تطبيق العميل والزائر بنجاح.' });
+              }}
+            >
+              <Smartphone className="h-4 w-4" />
+              تنزيل مشغل تطبيق العميل
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                downloadHospitalityAppLauncher('hospitality');
+                setFeedback({ tone: 'success', text: 'تم تنزيل ملف مشغل تطبيق الضيافة والمطبخ بنجاح.' });
+              }}
+            >
+              <Download className="h-4 w-4" />
+              تنزيل مشغل تطبيق الضيافة
+            </Button>
+          </div>
+        </div>
+      </Card>
+
       <Card className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

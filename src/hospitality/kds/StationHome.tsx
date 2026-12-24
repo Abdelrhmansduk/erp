@@ -53,6 +53,7 @@ import { HospitalityLottie } from '../shared/HospitalityLottie';
 import {
   hospSounds,
   isAudioUnlocked,
+  isContinuousAttentionRingActive,
   isSoundMuted,
   setSoundMuted,
   setSoundVolumeMode,
@@ -61,6 +62,11 @@ import {
   subscribeAudioState,
   unlockHospitalityAudio,
 } from '../shared/soundEngine';
+import {
+  HOSP_BG_TICK_EVENT,
+  dispatchHospitalityBackgroundNotification,
+  syncHospitalityAppBadge,
+} from '../shared/hospBackgroundEngine';
 
 interface Props {
   data: HospBootstrap;
@@ -194,9 +200,34 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
           }
         }
 
-        if (playedCancel) hospSounds.cancelRequest();
-        else if (playedRound) hospSounds.addRound();
-        else if (playedNew) hospSounds.kitchenOrderAlarm();
+        if (playedCancel) {
+          hospSounds.cancelRequest();
+          void dispatchHospitalityBackgroundNotification({
+            title: 'طلب إلغاء ضيافة',
+            body: 'يوجد طلب إلغاء جديد بانتظار المراجعة في شاشة المطبخ والبار.',
+            tag: 'hosp-kds-cancel',
+            requireInteraction: true,
+          });
+        } else if (playedRound) {
+          hospSounds.addRound();
+          void dispatchHospitalityBackgroundNotification({
+            title: 'إضافة أصناف جديدة لطلب ضيافة',
+            body: 'أضاف الزائر جولة أصناف جديدة إلى طلب قائم.',
+            tag: 'hosp-kds-round',
+            requireInteraction: true,
+          });
+        } else if (playedNew) {
+          hospSounds.kitchenOrderAlarm();
+          const newest = q.active_orders[0];
+          void dispatchHospitalityBackgroundNotification({
+            title: 'طلب ضيافة جديد وارد الآن',
+            body: newest
+              ? `المكان: ${newest.location_name} — طلب رقم #${newest.daily_number}`
+              : 'وصل طلب ضيافة أو نداء خدمة جديد إلى القسم.',
+            tag: 'hosp-kds-new',
+            requireInteraction: true,
+          });
+        }
       }
 
       knownOrders.current = new Set(q.active_orders.map(c => c.order_id));
@@ -244,6 +275,7 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
   const totalRingingCount = ringingCards.length + ringingServices.length;
 
   useEffect(() => {
+    syncHospitalityAppBadge(totalRingingCount);
     const ringEnabled = data.company.ring_until_started !== false;
     if (ringEnabled && totalRingingCount > 0) {
       startContinuousAttentionRing();
@@ -254,6 +286,21 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
       if (totalRingingCount === 0) stopContinuousAttentionRing();
     };
   }, [totalRingingCount, data.company.ring_until_started]);
+
+  // Keep ringing audible on background Web Worker ticks when minimized/locked
+  useEffect(() => {
+    const onBgRingPulse = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden' &&
+        isContinuousAttentionRingActive()
+      ) {
+        hospSounds.attentionRingBurst(true);
+      }
+    };
+    window.addEventListener(HOSP_BG_TICK_EVENT, onBgRingPulse);
+    return () => window.removeEventListener(HOSP_BG_TICK_EVENT, onBgRingPulse);
+  }, []);
 
   useEffect(() => () => stopContinuousAttentionRing(), []);
 

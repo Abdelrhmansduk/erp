@@ -27,6 +27,17 @@ const hospitalityDevApi = (): Plugin => ({
   name: 'hospitality-dev-api',
   configureServer(server) {
     server.middlewares.use(async (req, res, next) => {
+      if (req.url && (req.url === '/sw.js' || req.url.startsWith('/sw.js?'))) {
+        const swFile = path.resolve(process.cwd(), 'public', 'hospitality', 'sw.js');
+        if (fs.existsSync(swFile)) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Service-Worker-Allowed', '/');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.end(fs.readFileSync(swFile, 'utf8'));
+          return;
+        }
+      }
       if (req.url && (req.url.startsWith('/api/hospitality-device') || req.url.startsWith('/api/hospitality-admin'))) {
         // @ts-expect-error - Pure ESM Node dev middleware
         const { handleHospitalityHttpRequest } = await import('./src/services/hospitalityGatewayServer.mjs');
@@ -45,6 +56,11 @@ const copyHospitalityPublicAssets = (): Plugin => ({
     const dstDir = path.resolve(process.cwd(), 'dist-hospitality', 'hospitality');
     if (fs.existsSync(srcDir)) {
       fs.cpSync(srcDir, dstDir, { recursive: true });
+    }
+    const swSrc = path.resolve(process.cwd(), 'public', 'hospitality', 'sw.js');
+    const swDst = path.resolve(process.cwd(), 'dist-hospitality', 'sw.js');
+    if (fs.existsSync(swSrc)) {
+      fs.copyFileSync(swSrc, swDst);
     }
   },
 });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Download } from 'lucide-react';
 import type { HospBootstrap } from '../../types/hospitality';
 import {
   BellRing,
@@ -26,6 +27,11 @@ import {
   type HospSoundVolumeMode,
 } from './soundEngine';
 
+import {
+  getHospitalityBackgroundState,
+  subscribeHospitalityBackgroundState,
+} from './hospBackgroundEngine';
+
 const LONG_PRESS_MS = 5_000;
 
 interface Props {
@@ -34,14 +40,18 @@ interface Props {
   pendingQueueCount?: number;
   /** Hidden maintenance gesture: press and hold the title for 5 seconds. */
   onLongPress: () => void;
+  onOpenInstallModal?: () => void;
 }
 
-export function TabletHeader({ data, connected, pendingQueueCount = 0, onLongPress }: Props) {
+export function TabletHeader({ data, connected, pendingQueueCount = 0, onLongPress, onOpenInstallModal }: Props) {
   const timer = useRef<number | undefined>(undefined);
   const isStationDevice = data.device.role === 'station';
   const [muted, setMuted] = useState(() => isSoundMuted());
   const [volMode, setVolMode] = useState<HospSoundVolumeMode>(() => getSoundVolumeMode(isStationDevice));
+  const [bgState, setBgState] = useState(() => getHospitalityBackgroundState());
   const { isFullscreen, toggleFullscreen } = useFullscreenState();
+
+  useEffect(() => subscribeHospitalityBackgroundState(setBgState), []);
 
   useEffect(() => {
     return subscribeAudioState(() => {
@@ -114,6 +124,24 @@ export function TabletHeader({ data, connected, pendingQueueCount = 0, onLongPre
             <CloudUpload className="h-4 w-4" />
             بانتظار الإرسال ({pendingQueueCount})
           </span>
+        )}
+
+        {onOpenInstallModal && (
+          <button
+            type="button"
+            onClick={onOpenInstallModal}
+            title="تحميل وتثبيت التطبيق وإعدادات العمل في الخلفية"
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition-colors landscape:py-1.5 ${
+              bgState.isStandaloneInstalled && bgState.backgroundModeEnabled
+                ? 'bg-[#f3f3f3] text-[#141414] hover:bg-[#e5e5e5]'
+                : 'bg-[#141414] text-white hover:bg-[#262626]'
+            }`}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {bgState.isStandaloneInstalled ? 'العمل بالخلفية' : 'تحميل التطبيق'}
+            </span>
+          </button>
         )}
 
         <button

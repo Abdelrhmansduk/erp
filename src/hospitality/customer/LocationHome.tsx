@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   HospBootstrap,
   HospBootstrapItem,
@@ -45,6 +45,11 @@ import {
 } from '../shared/hospitalityLogic';
 import { HospitalityLottie } from '../shared/HospitalityLottie';
 import { MenuItemMedia } from '../shared/MenuItemMedia';
+import {
+  dispatchHospitalityBackgroundNotification,
+  syncHospitalityAppBadge,
+} from '../shared/hospBackgroundEngine';
+import { hospSounds } from '../shared/soundEngine';
 import { CartDrawer } from './CartDrawer';
 import { ItemCustomizerModal, type CartEntry, type HospLang } from './ItemCustomizerModal';
 import { OrderStatusTracker } from './OrderStatusTracker';
@@ -196,12 +201,59 @@ export function LocationHome({ data, syncSeq }: Props) {
     ? data.company.welcome_title_ar || `${isMorning ? t.morning : t.evening} — أهلا بك في ضيافة ${brand.shortAr}.`
     : data.company.welcome_title_en || `${isMorning ? t.morning : t.evening} — Welcome to ${brand.nameEn}.`;
 
+  const prevOrderStatusesRef = useRef<Map<string, string> | null>(null);
+
   const loadState = useCallback(async () => {
     try {
       const s = await fetchLocationState();
+      const prevMap = prevOrderStatusesRef.current;
+      const nextMap = new Map<string, string>();
+
+      for (const ord of s.orders) {
+        const hasUnackedUnavailable =
+          !ord.apology_ack_at && ord.items.some(it => it.status === 'unavailable');
+        const key = `${ord.id}`;
+        const sig = `${ord.status}|${hasUnackedUnavailable ? 'unavail' : 'ok'}`;
+        nextMap.set(key, sig);
+
+        if (prevMap && prevMap.has(key) && prevMap.get(key) !== sig) {
+          const [prevStatus, prevUnavail] = (prevMap.get(key) || '').split('|');
+          if (hasUnackedUnavailable && prevUnavail !== 'unavail') {
+            hospSounds.orderArriving();
+            void dispatchHospitalityBackgroundNotification({
+              title: 'تنبيه بخصوص طلب الضيافة',
+              body: `أحد أصناف الطلب رقم #${ord.daily_number} غير متوفر حالياً — يمكنك اختيار بديل من التطبيق.`,
+              tag: `hosp-client-unavail-${ord.id}`,
+            });
+          } else if (ord.status !== prevStatus) {
+            const statusTextAr =
+              ord.status === 'preparing'
+                ? `طلبك رقم #${ord.daily_number} قيد التحضير الآن.`
+                : ord.status === 'ready' || ord.status === 'out_for_delivery'
+                  ? `ضيافتك (طلب #${ord.daily_number}) جاهزة وفي الطريق إليك الآن.`
+                  : ord.status === 'delivered'
+                    ? `تم تقديم طلب الضيافة رقم #${ord.daily_number} — بالعافية.`
+                    : '';
+            if (statusTextAr) {
+              hospSounds.orderArriving();
+              void dispatchHospitalityBackgroundNotification({
+                title: 'تحديث طلب الضيافة الخاص بك',
+                body: statusTextAr,
+                tag: `hosp-client-order-${ord.id}`,
+              });
+            }
+          }
+        }
+      }
+
+      prevOrderStatusesRef.current = nextMap;
+      const openOrdersCount = s.orders.filter(
+        o => o.status !== 'delivered' && o.status !== 'cancelled'
+      ).length;
+      syncHospitalityAppBadge(openOrdersCount);
+
       setLocState(s);
-      const hasOpen = s.orders.some(o => o.status !== 'delivered' && o.status !== 'cancelled');
-      if (hasOpen) {
+      if (openOrdersCount > 0) {
         setView(prev => (prev === 'welcome' ? 'track' : prev));
       }
     } catch {

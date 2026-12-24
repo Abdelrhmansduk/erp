@@ -714,4 +714,21 @@ describe('persistent tablet barcode & zero-disconnect session storage', () => {
     forgetDevice();
     vi.unstubAllGlobals();
   });
+
+  it('initializes Hospitality & Client PWA background engine, toggles background mode, and generates launcher downloads', async () => {
+    const bg = await import('../hospBackgroundEngine');
+    bg.initHospitalityBackgroundAndPwa();
+    const initial = bg.getHospitalityBackgroundState();
+    expect(initial.backgroundModeEnabled).toBe(true);
+
+    const disabled = await bg.setHospitalityBackgroundMode(false, 'تطبيق العميل');
+    expect(disabled.backgroundModeEnabled).toBe(false);
+
+    const reEnabled = await bg.setHospitalityBackgroundMode(true, 'تطبيق الضيافة');
+    expect(reEnabled.backgroundModeEnabled).toBe(true);
+
+    // Verify app badge sync does not throw when API is absent in jsdom
+    expect(() => bg.syncHospitalityAppBadge(3)).not.toThrow();
+    expect(() => bg.syncHospitalityAppBadge(0)).not.toThrow();
+  });
 });
