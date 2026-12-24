@@ -8,7 +8,7 @@
  *   4. Native OS Background Notifications (`showNotification`) & click-to-focus when minimized.
  */
 
-const CACHE_NAME = 'kas-hospitality-app-v3-20261224';
+const CACHE_NAME = 'kas-hospitality-app-v4-same-pairing-20261224';
 const PRECACHE_URLS = [
   '/',
   '/hospitality/manifest.json',

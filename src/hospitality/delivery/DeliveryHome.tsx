@@ -53,6 +53,7 @@ import {
   dispatchHospitalityBackgroundNotification,
   syncHospitalityAppBadge,
 } from '../shared/hospBackgroundEngine';
+import { HospSamePairingAppBanner } from '../shared/HospSamePairingAppBanner';
 import {
   DELIVERY_LANGUAGES,
   DELIVERY_UI,
@@ -67,6 +68,7 @@ interface Props {
   data: HospBootstrap;
   syncSeq: number;
   embedded?: boolean;
+  onOpenInstallModal?: () => void;
 }
 
 type DeliveryTab = 'all' | 'ready' | 'en_route' | 'services' | 'history';
@@ -92,7 +94,7 @@ interface TrayGroup {
   readyItems: HospOrderSerializedItem[];
 }
 
-export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
+export function DeliveryHome({ data, syncSeq, embedded = false, onOpenInstallModal }: Props) {
   const [lang, setLang] = useState<DeliveryLang>(() => readStoredDeliveryLang());
   const langMeta = DELIVERY_LANGUAGES.find(l => l.code === lang) ?? DELIVERY_LANGUAGES[0];
   const t = DELIVERY_UI[lang];
@@ -455,6 +457,14 @@ export function DeliveryHome({ data, syncSeq, embedded = false }: Props) {
       dir={langMeta.dir}
       className={embedded ? 'flex flex-col gap-3.5' : 'mx-auto flex max-w-6xl flex-col gap-4 p-5 landscape:max-w-7xl landscape:gap-3 landscape:p-4'}
     >
+      {!embedded && (
+        <HospSamePairingAppBanner
+          data={data}
+          variant="delivery"
+          onOpenInstallModal={onOpenInstallModal}
+        />
+      )}
+
       {/* 1. Multilingual Switcher Strip (8 Runner Languages) */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#efefef] bg-[#fafafa] px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-1.5">

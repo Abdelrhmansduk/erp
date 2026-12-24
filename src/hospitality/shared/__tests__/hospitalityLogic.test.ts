@@ -731,4 +731,32 @@ describe('persistent tablet barcode & zero-disconnect session storage', () => {
     expect(() => bg.syncHospitalityAppBadge(3)).not.toThrow();
     expect(() => bg.syncHospitalityAppBadge(0)).not.toThrow();
   });
+
+  it('builds and adopts same-pairing URLs (?pair= + #dt=) so Kitchen and Hospitality app downloads preserve the active pairing', async () => {
+    const dc = await import('../deviceClient');
+    dc.forgetDevice();
+
+    const sampleToken = 'tok_kitchen_same_pairing_1234567890abcdef123456';
+    const sampleCode = 'KDS23456JKMN';
+    const adopted = dc.adoptPairingCredentialsFromUrl(
+      `https://cafe.kas-erp.com/?pair=${sampleCode}&install=1#dt=${sampleToken}`
+    );
+
+    expect(adopted.adoptedToken).toBe(sampleToken);
+    expect(adopted.pairCode).toBe(sampleCode);
+    expect(dc.readDeviceToken()).toBe(sampleToken);
+    expect(dc.readSavedPairingCode()).toBe(sampleCode);
+
+    const sameUrlWithModal = dc.buildSamePairingAppUrl({ includeInstallModal: true });
+    expect(sameUrlWithModal).toContain(`pair=${sampleCode}`);
+    expect(sameUrlWithModal).toContain('install=1');
+    expect(sameUrlWithModal).toContain(`#dt=${sampleToken}`);
+
+    const sameUrlDirect = dc.buildSamePairingAppUrl({ includeInstallModal: false });
+    expect(sameUrlDirect).toContain(`pair=${sampleCode}`);
+    expect(sameUrlDirect).not.toContain('install=1');
+    expect(sameUrlDirect).toContain(`#dt=${sampleToken}`);
+
+    dc.forgetDevice();
+  });
 });

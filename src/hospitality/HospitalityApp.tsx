@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { HospBootstrap } from '../types/hospitality';
 import {
   HospDeviceRevokedError,
+  adoptPairingCredentialsFromUrl,
   bootstrapDevice,
   flushDeviceOfflineQueue,
   hydrateDeviceCredentialsFromVault,
@@ -188,14 +189,23 @@ export function HospitalityApp() {
     return () => window.removeEventListener(HOSP_BG_TICK_EVENT, onBgTick);
   }, [bumpSync, handleRevoked]);
 
-  // Initial load: hydrate persistent credentials & never disconnect an already-connected tablet on `?pair=` reloads
+  // Initial load: hydrate persistent credentials & adopt same-pairing `#dt=` / `?pair=` seamlessly
   useEffect(() => {
     let cancelled = false;
     const boot = async () => {
+      const adopted = adoptPairingCredentialsFromUrl(window.location.href);
       const { token, permanentCode } = await hydrateDeviceCredentialsFromVault();
       if (cancelled) return;
 
-      const urlCode = extractPairingCodeFromUrl(window.location.href);
+      // If a live device token was passed in `#dt=...` (from Same-Pairing QR / Launcher / Home-Screen shortcut),
+      // strip the hash/pair params immediately and boot directly into the exact same paired session!
+      if (adopted.adoptedToken) {
+        stripPairingParam();
+        void refresh();
+        return;
+      }
+
+      const urlCode = adopted.pairCode || extractPairingCodeFromUrl(window.location.href);
       if (urlCode) {
         // If this tablet is ALREADY paired with this exact barcode, strip `?pair=` and stay connected seamlessly!
         if (token && permanentCode && urlCode === permanentCode) {
@@ -204,20 +214,19 @@ export function HospitalityApp() {
           return;
         }
 
-        // If already paired to a valid session, try silent background pair; on failure keep existing session alive!
-        if (token) {
-          try {
-            await doPair(urlCode);
-            return;
-          } catch {
+        // Pair automatically on first open when a valid 12-char pairing code is in the URL!
+        try {
+          await doPair(urlCode);
+          return;
+        } catch {
+          if (token) {
             stripPairingParam();
             void refresh();
             return;
           }
+          setPhase({ kind: 'unpaired', initialCode: urlCode });
+          return;
         }
-
-        setPhase({ kind: 'unpaired', initialCode: urlCode });
-        return;
       }
 
       if (!token) {
@@ -382,11 +391,28 @@ export function HospitalityApp() {
             visual={<HospitalityLottie scene="filter_v60" autoplay={false} className="mb-4 h-40 w-56 opacity-80" />}
           />
         ) : data.device.role === 'location' ? (
-          <LocationHome data={data} syncSeq={syncSeq} lastEvent={lastEvent} onMenuRefresh={refresh} />
+          <LocationHome
+            data={data}
+            syncSeq={syncSeq}
+            lastEvent={lastEvent}
+            onMenuRefresh={refresh}
+            onOpenInstallModal={() => setInstallModalOpen(true)}
+          />
         ) : data.device.role === 'station' ? (
-          <StationHome data={data} connected={connected} syncSeq={syncSeq} lastEvent={lastEvent} onMenuRefresh={refresh} />
+          <StationHome
+            data={data}
+            connected={connected}
+            syncSeq={syncSeq}
+            lastEvent={lastEvent}
+            onMenuRefresh={refresh}
+            onOpenInstallModal={() => setInstallModalOpen(true)}
+          />
         ) : (
-          <DeliveryHome data={data} syncSeq={syncSeq} />
+          <DeliveryHome
+            data={data}
+            syncSeq={syncSeq}
+            onOpenInstallModal={() => setInstallModalOpen(true)}
+          />
         )}
       </main>
       {repairOpen && (
@@ -403,6 +429,9 @@ export function HospitalityApp() {
       <HospInstallAndBackgroundModal
         isOpen={installModalOpen}
         onClose={() => setInstallModalOpen(false)}
+        pairedTargetLabel={
+          data.station?.name ?? data.location?.name ?? data.device.name
+        }
         roleLabelAr={
           data.device.role === 'location'
             ? `تطبيق العميل والزائر — ${data.location?.name ?? data.device.name}`

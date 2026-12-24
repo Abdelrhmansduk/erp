@@ -20,6 +20,7 @@
  */
 
 import { HOSP_PUBLIC_ORIGIN } from './hospitalityLogic';
+import { buildSamePairingAppUrl } from './deviceClient';
 import { unlockHospitalityAudio } from './soundEngine';
 
 export interface BeforeInstallPromptEvent extends Event {
@@ -540,18 +541,50 @@ export function syncHospitalityAppBadge(count: number): void {
 
 /**
  * Downloads a standalone App Launcher file onto the user's device (Desktop / Tablet / Mobile)
- * that opens the live Hospitality & Client App directly in full standalone view.
+ * that opens the live Hospitality & Client App directly in full standalone view — preserving
+ * the exact active pairing (`?pair=` / `#dt=`) whenever downloaded from a paired screen!
  */
-export function downloadHospitalityAppLauncher(mode: 'client' | 'hospitality' = 'hospitality'): void {
+export function downloadHospitalityAppLauncher(
+  mode: 'client' | 'hospitality' | 'kitchen' = 'hospitality',
+  options?: {
+    targetUrl?: string;
+    pairedTargetLabel?: string;
+    explicitPairCode?: string | null;
+    explicitDeviceToken?: string | null;
+  }
+): void {
   if (typeof document === 'undefined') return;
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin.includes('cafe.kas-erp.com')
-      ? window.location.origin
-      : HOSP_PUBLIC_ORIGIN;
-  const appTitle =
+
+  const targetUrl =
+    options?.targetUrl ||
+    buildSamePairingAppUrl({
+      includeInstallModal: false,
+      explicitPairCode: options?.explicitPairCode,
+      explicitDeviceToken: options?.explicitDeviceToken,
+    }) ||
+    HOSP_PUBLIC_ORIGIN;
+
+  const baseTitle =
     mode === 'client'
-      ? 'تطبيق العميل والزائر — ضيافة مجموعة خالد السليم'
-      : 'تطبيق الضيافة والمطبخ والتوصيل — مجموعة خالد السليم';
+      ? 'تطبيق العميل والضيافة — مجموعة خالد السليم'
+      : mode === 'kitchen'
+        ? 'تطبيق المطبخ والبار — ضيافة مجموعة خالد السليم'
+        : 'تطبيق الضيافة والمطبخ والتوصيل — مجموعة خالد السليم';
+
+  const appTitle = options?.pairedTargetLabel
+    ? `${baseTitle} (${options.pairedTargetLabel})`
+    : baseTitle;
+
+  const subNote = options?.pairedTargetLabel
+    ? `مربوط تلقائياً بنفس الربط: ${options.pairedTargetLabel} — يعمل في الخلفية دون الحاجة لإدخال رمز ربط.`
+    : 'جاري فتح تطبيق الضيافة المتصل بالخلفية تلقائياً بنفس الربط...';
+
+  const escapeHtml = (s: string) =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
 
   const html = `<!doctype html>
 <html lang="ar" dir="rtl">
@@ -561,21 +594,21 @@ export function downloadHospitalityAppLauncher(mode: 'client' | 'hospitality' = 
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#141414" />
-  <title>${appTitle}</title>
+  <title>${escapeHtml(appTitle)}</title>
   <style>
     html, body { margin: 0; padding: 0; height: 100%; background: #ffffff; color: #141414; font-family: 'Readex Pro', system-ui, sans-serif; display: flex; align-items: center; justify-content: center; text-align: center; }
-    .box { max-width: 420px; padding: 32px 24px; border: 1px solid #e0e0e0; border-radius: 24px; background: #f3f3f3; }
-    h1 { font-size: 20px; margin: 0 0 10px; }
-    p { font-size: 13px; color: #707070; margin: 0 0 20px; line-height: 1.6; }
+    .box { max-width: 440px; padding: 32px 24px; border: 1px solid #e0e0e0; border-radius: 24px; background: #f3f3f3; }
+    h1 { font-size: 19px; margin: 0 0 10px; line-height: 1.45; }
+    p { font-size: 13px; color: #707070; margin: 0 0 20px; line-height: 1.65; }
     a { display: inline-block; background: #141414; color: #ffffff; text-decoration: none; padding: 12px 28px; border-radius: 999px; font-size: 14px; font-weight: 700; }
   </style>
-  <script>window.location.replace(${JSON.stringify(origin)});</script>
+  <script>window.location.replace(${JSON.stringify(targetUrl)});</script>
 </head>
 <body>
   <div class="box">
-    <h1>${appTitle}</h1>
-    <p>جاري فتح تطبيق الضيافة المتصل بالخلفية تلقائياً...</p>
-    <a href="${origin}">فتح التطبيق الآن</a>
+    <h1>${escapeHtml(appTitle)}</h1>
+    <p>${escapeHtml(subNote)}</p>
+    <a href="${escapeHtml(targetUrl)}">فتح التطبيق بنفس الربط الآن</a>
   </div>
 </body>
 </html>`;
@@ -585,7 +618,11 @@ export function downloadHospitalityAppLauncher(mode: 'client' | 'hospitality' = 
   const a = document.createElement('a');
   a.href = blobUrl;
   a.download =
-    mode === 'client' ? 'kas-hospitality-client-app.html' : 'kas-hospitality-app.html';
+    mode === 'client'
+      ? 'kas-hospitality-client-app.html'
+      : mode === 'kitchen'
+        ? 'kas-kitchen-kds-app.html'
+        : 'kas-hospitality-app.html';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

@@ -18,7 +18,14 @@ import type {
   HospServiceRequestType,
   HospStationQueue,
 } from '../../types/hospitality';
-import { classifyHospError, normalizeClaimCode, normalizePairingCode } from './hospitalityLogic';
+import {
+  HOSP_PUBLIC_ORIGIN,
+  classifyHospError,
+  extractPairingCodeFromUrl,
+  isValidPairingCode,
+  normalizeClaimCode,
+  normalizePairingCode,
+} from './hospitalityLogic';
 import { enqueueHospitalityAction, flushHospitalityOfflineQueue } from './hospOfflineQueue';
 
 export const HOSP_APP_VERSION = '0.3.0';
@@ -281,6 +288,79 @@ export async function hydrateDeviceCredentialsFromVault(): Promise<{
   }
 
   return { token, permanentCode };
+}
+
+/**
+ * Extracts live same-pairing credentials (`#dt=<device_token>` and/or `?pair=<permanent_code>`)
+ * from a URL so downloaded App Launchers, scanned QR codes from an active Kitchen/Hospitality
+ * screen, and iPadOS Home-Screen WebApps inherit the exact same pairing with zero code entry
+ * and without disconnecting the existing screen.
+ */
+export function adoptPairingCredentialsFromUrl(href: string): {
+  adoptedToken: string | null;
+  pairCode: string | null;
+} {
+  try {
+    const parsed = new URL(href);
+    const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+    const rawDt = (hashParams.get('dt') || '').trim();
+    const pairCode = extractPairingCodeFromUrl(href);
+
+    let adoptedToken: string | null = null;
+    if (rawDt.length >= 32 && rawDt.length <= 256 && !/\s/.test(rawDt)) {
+      writeDeviceToken(rawDt);
+      adoptedToken = rawDt;
+    }
+    if (pairCode) {
+      writeSavedPairingCode(pairCode);
+    }
+    return { adoptedToken, pairCode };
+  } catch {
+    return { adoptedToken: null, pairCode: null };
+  }
+}
+
+/**
+ * Builds a shareable / installable URL carrying the exact current pairing (`?pair=...` +
+ * client-only `#dt=...` hash) so opening or installing the app on any phone, tablet, or PC
+ * connects immediately to the exact same Kitchen, Delivery, or Office Hospitality pairing.
+ */
+export function buildSamePairingAppUrl(opts?: {
+  includeInstallModal?: boolean;
+  explicitPairCode?: string | null;
+  explicitDeviceToken?: string | null;
+  includeLiveTokenHash?: boolean;
+  originOverride?: string;
+}): string {
+  const defaultOrigin =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    (window.location.origin.includes('cafe.kas-erp.com') ||
+      (typeof document !== 'undefined' && Boolean(document.getElementById('hosp-root'))))
+      ? window.location.origin
+      : HOSP_PUBLIC_ORIGIN;
+
+  const baseOrigin = (opts?.originOverride || defaultOrigin).replace(/\/+$/, '');
+  const url = new URL(`${baseOrigin}/`);
+
+  const rawCode = opts?.explicitPairCode ?? readSavedPairingCode();
+  const normCode = normalizePairingCode(rawCode);
+  if (isValidPairingCode(normCode)) {
+    url.searchParams.set('pair', normCode);
+  }
+
+  if (opts?.includeInstallModal) {
+    url.searchParams.set('install', '1');
+  }
+
+  if (opts?.includeLiveTokenHash !== false) {
+    const liveToken = (opts?.explicitDeviceToken ?? readDeviceToken() ?? '').trim();
+    if (liveToken.length >= 32 && liveToken.length <= 256 && !/\s/.test(liveToken)) {
+      url.hash = `dt=${encodeURIComponent(liveToken)}`;
+    }
+  }
+
+  return url.toString();
 }
 
 export function readStoredSessionId(): string | null {

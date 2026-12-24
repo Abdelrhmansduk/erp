@@ -8,11 +8,13 @@ import {
   CheckCircle2,
   Copy,
   Layers,
+  Link2,
   Tablet,
   Volume2,
   X,
 } from './HospIcons';
 import { HOSP_PUBLIC_ORIGIN } from './hospitalityLogic';
+import { buildSamePairingAppUrl, readDeviceToken, readSavedPairingCode } from './deviceClient';
 import {
   dispatchHospitalityBackgroundNotification,
   downloadHospitalityAppLauncher,
@@ -29,12 +31,16 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   roleLabelAr?: string;
+  pairedTargetLabel?: string;
+  explicitPairCode?: string | null;
 }
 
 export function HospInstallAndBackgroundModal({
   isOpen,
   onClose,
   roleLabelAr = 'تطبيق الضيافة والعميل',
+  pairedTargetLabel,
+  explicitPairCode,
 }: Props) {
   const [bgState, setBgState] = useState<HospBackgroundState>(() =>
     getHospitalityBackgroundState()
@@ -44,7 +50,16 @@ export function HospInstallAndBackgroundModal({
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<boolean>(false);
 
-  const installUrl = `${HOSP_PUBLIC_ORIGIN}/?install=1`;
+  const hasActivePairing = Boolean(
+    explicitPairCode || readDeviceToken() || readSavedPairingCode()
+  );
+  const installUrl = hasActivePairing
+    ? buildSamePairingAppUrl({ includeInstallModal: true, explicitPairCode })
+    : `${HOSP_PUBLIC_ORIGIN}/?install=1`;
+  const directLaunchUrl = hasActivePairing
+    ? buildSamePairingAppUrl({ includeInstallModal: false, explicitPairCode })
+    : HOSP_PUBLIC_ORIGIN;
+  const displayInstallUrl = installUrl.split('#')[0];
 
   useEffect(() => {
     return subscribeHospitalityBackgroundState(setBgState);
@@ -74,12 +89,27 @@ export function HospInstallAndBackgroundModal({
         setStatusFeedback('تم تثبيت تطبيق الضيافة والعميل بنجاح على جهازك.');
       } else if (outcome === 'unavailable') {
         if (bgState.isAppleMobileOrTablet) {
+          if (hasActivePairing) {
+            try {
+              window.history.replaceState(null, '', directLaunchUrl);
+            } catch {
+              // ignore
+            }
+          }
           setStatusFeedback(
-            'على أجهزة الآيباد والآيفون: اضغط زر المشاركة في المتصفح ثم اختر (إضافة إلى الشاشة الرئيسية) لتثبيت التطبيق الكامل.'
+            'على أجهزة الآيباد والآيفون: اضغط زر المشاركة في المتصفح ثم اختر (إضافة إلى الشاشة الرئيسية) ليفتح بنفس الربط الحالي.'
           );
         } else {
-          downloadHospitalityAppLauncher('hospitality');
-          setStatusFeedback('تم تنزيل ملف مشغل التطبيق المباشر على جهازك.');
+          downloadHospitalityAppLauncher('hospitality', {
+            targetUrl: directLaunchUrl,
+            pairedTargetLabel,
+            explicitPairCode,
+          });
+          setStatusFeedback(
+            pairedTargetLabel
+              ? `تم تنزيل مشغل التطبيق مربوطاً جاهزاً بـ (${pairedTargetLabel}).`
+              : 'تم تنزيل ملف مشغل التطبيق المباشر على جهازك.'
+          );
         }
       }
     } finally {
@@ -180,11 +210,17 @@ export function HospInstallAndBackgroundModal({
         <div className="rounded-[20px] border border-[#e0e0e0] bg-[#f3f3f3] p-4">
           <div className="grid gap-4 md:grid-cols-[1fr_156px] md:items-center">
             <div className="space-y-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Tablet className="h-4 w-4 text-[#141414]" />
                 <h3 className="text-sm font-semibold m-0">
-                  1. تحميل وتثبيت تطبيق الضيافة وتطبيق العميل
+                  1. تحميل وتثبيت تطبيق الضيافة والمطبخ والعميل
                 </h3>
+                {hasActivePairing && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#141414] border border-[#e0e0e0]">
+                    <Link2 className="h-3 w-3" />
+                    <span>بنفس الربط: {pairedTargetLabel || 'الجهاز الحالي'}</span>
+                  </span>
+                )}
               </div>
 
               {bgState.isStandaloneInstalled ? (
@@ -211,25 +247,41 @@ export function HospInstallAndBackgroundModal({
                   <button
                     type="button"
                     onClick={() => {
-                      downloadHospitalityAppLauncher('client');
-                      setStatusFeedback('تم تنزيل ملف مشغل تطبيق العميل والزائر بنجاح.');
+                      downloadHospitalityAppLauncher('client', {
+                        targetUrl: directLaunchUrl,
+                        pairedTargetLabel,
+                        explicitPairCode,
+                      });
+                      setStatusFeedback(
+                        pairedTargetLabel
+                          ? `تم تنزيل مشغل تطبيق العميل مربوطاً بـ (${pairedTargetLabel}).`
+                          : 'تم تنزيل ملف مشغل تطبيق العميل والزائر بنجاح.'
+                      );
                     }}
                     className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-4 py-2.5 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
                   >
                     <Smartphone className="h-3.5 w-3.5" />
-                    <span>تنزيل مشغل تطبيق العميل</span>
+                    <span>تنزيل تطبيق الضيافة (نفس الربط)</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
-                      downloadHospitalityAppLauncher('hospitality');
-                      setStatusFeedback('تم تنزيل ملف مشغل تطبيق الضيافة والمطبخ بنجاح.');
+                      downloadHospitalityAppLauncher('kitchen', {
+                        targetUrl: directLaunchUrl,
+                        pairedTargetLabel,
+                        explicitPairCode,
+                      });
+                      setStatusFeedback(
+                        pairedTargetLabel
+                          ? `تم تنزيل مشغل تطبيق المطبخ والضيافة مربوطاً بـ (${pairedTargetLabel}).`
+                          : 'تم تنزيل ملف مشغل تطبيق الضيافة والمطبخ بنجاح.'
+                      );
                     }}
                     className="inline-flex items-center gap-1.5 rounded-full border border-[#e0e0e0] bg-white px-4 py-2.5 text-xs font-semibold text-[#141414] hover:bg-[#e8e8e8]"
                   >
                     <Tablet className="h-3.5 w-3.5" />
-                    <span>تنزيل مشغل تطبيق الضيافة</span>
+                    <span>تنزيل تطبيق المطبخ (نفس الربط)</span>
                   </button>
                 </div>
               )}
@@ -247,10 +299,10 @@ export function HospInstallAndBackgroundModal({
                   className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[11.5px] font-semibold text-[#141414] border border-[#e0e0e0]"
                 >
                   {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{copiedLink ? 'تم نسخ رابط التحميل' : 'نسخ رابط تحميل التطبيق'}</span>
+                  <span>{copiedLink ? 'تم نسخ رابط نفس الربط' : 'نسخ رابط التحميل بنفس الربط'}</span>
                 </button>
                 <span dir="ltr" className="font-mono text-[11px] text-[#707070]">
-                  {installUrl}
+                  {displayInstallUrl}
                 </span>
               </div>
             </div>
@@ -263,7 +315,9 @@ export function HospInstallAndBackgroundModal({
                   className="h-32 w-32"
                 />
                 <span className="mt-1 text-[10.5px] font-semibold text-[#707070]">
-                  امسح لتحميل التطبيق على جوال أو تابلت
+                  {hasActivePairing
+                    ? 'امسح لتحميل وفتح التطبيق بنفس الربط'
+                    : 'امسح لتحميل التطبيق على جوال أو تابلت'}
                 </span>
               </div>
             )}

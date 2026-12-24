@@ -67,6 +67,7 @@ import {
   dispatchHospitalityBackgroundNotification,
   syncHospitalityAppBadge,
 } from '../shared/hospBackgroundEngine';
+import { HospSamePairingAppBanner } from '../shared/HospSamePairingAppBanner';
 
 interface Props {
   data: HospBootstrap;
@@ -74,6 +75,7 @@ interface Props {
   syncSeq: number;
   lastEvent: string;
   onMenuRefresh: () => Promise<void>;
+  onOpenInstallModal?: () => void;
 }
 
 const APOLOGY_PRESETS = [
@@ -105,7 +107,7 @@ function readStoredAllStationsMode(): boolean {
   return true;
 }
 
-export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) {
+export function StationHome({ data, connected, syncSeq, onMenuRefresh, onOpenInstallModal }: Props) {
   const station = data.station;
   const [allStationsMode, setAllStationsMode] = useState<boolean>(() => readStoredAllStationsMode());
   const [audioReady, setAudioReady] = useState(() => isAudioUnlocked());
@@ -562,6 +564,12 @@ export function StationHome({ data, connected, syncSeq, onMenuRefresh }: Props) 
 
   return (
     <div className="flex h-full flex-col gap-4 p-5 landscape:gap-2.5 landscape:p-3.5">
+      <HospSamePairingAppBanner
+        data={data}
+        variant="station"
+        onOpenInstallModal={onOpenInstallModal}
+      />
+
       {!connected && (
         <div role="alert" className="flex items-center gap-2 rounded-2xl bg-[#fdecea] px-4 py-3 font-semibold text-[#b42318]">
           <WifiOff className="h-5 w-5" />

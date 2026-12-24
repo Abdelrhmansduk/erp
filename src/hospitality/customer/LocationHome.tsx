@@ -49,6 +49,7 @@ import {
   dispatchHospitalityBackgroundNotification,
   syncHospitalityAppBadge,
 } from '../shared/hospBackgroundEngine';
+import { HospSamePairingAppBanner } from '../shared/HospSamePairingAppBanner';
 import { hospSounds } from '../shared/soundEngine';
 import { CartDrawer } from './CartDrawer';
 import { ItemCustomizerModal, type CartEntry, type HospLang } from './ItemCustomizerModal';
@@ -115,6 +116,7 @@ interface Props {
   syncSeq: number;
   lastEvent: string;
   onMenuRefresh: () => Promise<void>;
+  onOpenInstallModal?: () => void;
 }
 
 /** Builds default modifier selection for 1-tap instant cart additions (skipping unavailable modifiers). */
@@ -140,7 +142,7 @@ function buildDefaultModifiers(item: HospBootstrapItem): {
   return { ids, labelsAr, labelsEn };
 }
 
-export function LocationHome({ data, syncSeq }: Props) {
+export function LocationHome({ data, syncSeq, onOpenInstallModal }: Props) {
   const languages = data.company.languages.filter((l): l is HospLang => l === 'ar' || l === 'en');
   const [lang, setLang] = useState<HospLang>(languages[0] ?? 'ar');
   const isAr = lang === 'ar';
@@ -686,6 +688,15 @@ export function LocationHome({ data, syncSeq }: Props) {
               <span>{t.callHost}</span>
             </button>
           </div>
+
+          <div className="w-full max-w-2xl pt-2">
+            <HospSamePairingAppBanner
+              data={data}
+              variant="location"
+              lang={lang}
+              onOpenInstallModal={onOpenInstallModal}
+            />
+          </div>
         </div>
 
         {hasWelcomePromos && (
@@ -724,6 +735,15 @@ export function LocationHome({ data, syncSeq }: Props) {
             {t.queuedBanner}
           </div>
         )}
+        <div className="mx-auto mt-4 max-w-4xl px-4">
+          <HospSamePairingAppBanner
+            data={data}
+            variant="location"
+            lang={lang}
+            compact
+            onOpenInstallModal={onOpenInstallModal}
+          />
+        </div>
         <OrderStatusTracker
           orders={locState.orders}
           lang={lang}
@@ -852,6 +872,16 @@ export function LocationHome({ data, syncSeq }: Props) {
           {toast}
         </div>
       )}
+
+      <div className="px-6 pt-3 landscape:px-5 landscape:pt-2">
+        <HospSamePairingAppBanner
+          data={data}
+          variant="location"
+          lang={lang}
+          compact
+          onOpenInstallModal={onOpenInstallModal}
+        />
+      </div>
 
       <div className="sticky top-0 z-20 border-b border-[#f0f0f0] bg-white/95 px-6 py-3.5 backdrop-blur landscape:px-5 landscape:py-2">
         <div className="flex flex-wrap items-center justify-between gap-2.5">

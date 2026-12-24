@@ -1211,6 +1211,27 @@ function PairingDialog({
                 {copiedKind === 'link' ? <Check className="h-3.5 w-3.5 text-[#146c43]" /> : <Link2 className="h-3.5 w-3.5" />}
                 {copiedKind === 'link' ? 'تم نسخ الرابط' : 'نسخ رابط الربط المباشر'}
               </Button>
+              <Button
+                variant="soft"
+                className="text-xs"
+                onClick={() =>
+                  downloadHospitalityAppLauncher(
+                    device.role === 'station'
+                      ? 'kitchen'
+                      : device.role === 'location'
+                        ? 'client'
+                        : 'hospitality',
+                    {
+                      targetUrl: directUrl,
+                      pairedTargetLabel: `${device.name} - ${placeLabel}`,
+                      explicitPairCode: code.code,
+                    }
+                  )
+                }
+              >
+                <Download className="h-3.5 w-3.5" />
+                تحميل التطبيق بهذا الربط
+              </Button>
             </div>
 
             <p className={`mt-2.5 text-xs ${expired ? 'text-[#b42318]' : 'text-[#707070]'}`}>

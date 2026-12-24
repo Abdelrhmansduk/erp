@@ -37,6 +37,7 @@ import {
 } from '../services/moduleVisibility';
 import { useModuleVisibility } from '../hooks/useModuleVisibility';
 import { DevicesPanel } from '../components/hospitality/DevicesPanel';
+import { ErpHospSamePairingBanner } from '../components/hospitality/ErpHospSamePairingBanner';
 import { LocationsPanel } from '../components/hospitality/LocationsPanel';
 import { StationsPanel } from '../components/hospitality/StationsPanel';
 import { MenuPanel } from '../components/hospitality/MenuPanel';
@@ -340,6 +341,8 @@ export function HospitalityPage() {
             )}
             {!canManage && <Pill tone="warn">عرض فقط - لست مسؤول ضيافة لهذه الشركة</Pill>}
           </div>
+
+          <ErpHospSamePairingBanner companyId={current.company_id} canManage={canManage} />
 
           <nav className="flex gap-1 overflow-x-auto rounded-full bg-[#f3f3f3] p-1" role="tablist" aria-label="أقسام الضيافة">
             {TABS.map(t => {
