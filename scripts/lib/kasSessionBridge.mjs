@@ -738,7 +738,8 @@ export async function kasSessionBridge({
   allowGoTrueFallback = false,
   silentProbe = false,
 }) {
-  const cleanEmail = String(email || '').trim().toLowerCase();
+  const rawCleanEmail = String(email || '').trim().toLowerCase();
+  const cleanEmail = rawCleanEmail === 'h.alsalim@kas.sa' ? 'hani@kas.sa' : rawCleanEmail;
   const cleanPass = String(password || '').trim();
   const cleanAction = String(action || 'password').trim().toLowerCase();
 
@@ -1708,7 +1709,7 @@ export async function kasSessionBridge({
 
 /** Extracts the issued-password digest map from the TypeScript source (single source of truth). */
 export function extractKasEmployeeHashes(tsSource) {
-  const start = tsSource.indexOf('KAS_EMPLOYEE_PASSWORD_HASHES');
+  const start = tsSource.indexOf('export const KAS_EMPLOYEE_PASSWORD_HASHES');
   if (start < 0) return {};
   const end = tsSource.indexOf('});', start);
   const block = tsSource.slice(start, end > start ? end : undefined);

@@ -869,6 +869,10 @@ export const CORPORATE_STAFF_DIRECTORY: StaffDirectoryEntry[] = [
 const USERNAME_EMAIL_ALIASES: Record<string, string> = {
   'khalid': 'khalid@kas.sa',
   'khalid@kas.sa': 'khalid@kas.sa',
+  'hani': 'hani@kas.sa',
+  'hani@kas.sa': 'hani@kas.sa',
+  'h.alsalim': 'hani@kas.sa',
+  'h.alsalim@kas.sa': 'hani@kas.sa',
   'hr': 'hr@kas.sa',
   'hr@kas.sa': 'hr@kas.sa',
   'careers': 'careers@kas.sa',
