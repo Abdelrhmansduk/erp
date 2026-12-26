@@ -595,11 +595,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
     // Default to fast 6-digit Google Authenticator TOTP without popping up Windows Hello or blocking on camera!
     setActiveTab('TOTP_AUTHENTICATOR');
     setCameraState('blocked');
-    setStatusNoticeAr(
-      mode === 'CHECK_IN'
-        ? 'أدخل الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك لتسجيل الحضور فوراً.'
-        : 'أدخل الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك لتسجيل الانصراف فوراً.'
-    );
+    setStatusNoticeAr('');
 
     let cancelled = false;
     detectPlatformBiometricSupport()
@@ -1267,48 +1263,59 @@ export const BiometricCameraAttendanceGateModal: React.FC<
   const headerSubtitle = isBadgeOnly
     ? 'يمكنك طباعة بطاقة الباركود المعتمدة أو التحقق من IP الجهاز المسجل وحالة مطابقة شبكة المكتب.'
     : isCheckIn
-    ? 'أدخل الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك للدخول الفوري خلال ثانيتين — أو استخدم البصمة/الباركود من التبويبات المساندة.'
-    : 'أدخل الرمز المكون من 6 أرقام من تطبيق Google Authenticator على جوالك لتوثيق الانصراف الفوري.';
+    ? 'أدخل الرمز المكون من 6 أرقام من جوالك للدخول الفوري — أو اختر البصمة / الباركود / مسح الشاشة.'
+    : 'أدخل الرمز المكون من 6 أرقام من جوالك لتوثيق الانصراف الفوري.';
+
+  const showCameraPanel =
+    !isBadgeOnly &&
+    (activeTab !== 'TOTP_AUTHENTICATOR' ||
+      cameraState === 'active' ||
+      cameraState === 'starting' ||
+      Boolean(cameraErrorAr));
 
   return (
     <div
       data-slot="biometric-attendance-gate-modal"
       data-gate-mode={mode}
       dir="rtl"
-      className={`fixed inset-0 z-[2600] bg-[#141414]/80 backdrop-blur-sm overflow-y-auto overscroll-contain ${
-        isBadgeOnly ? 'flex items-start sm:items-center justify-center p-2 sm:p-5' : 'p-0 block'
-      }`}
+      className="fixed inset-0 z-[2600] bg-[#141414]/75 backdrop-blur-sm overflow-y-auto overscroll-contain flex items-start sm:items-center justify-center p-2 sm:p-4"
     >
       <div
         data-printable-modal="true"
-        className={`w-full bg-[#ffffff] text-[#141414] overflow-x-hidden shrink-0 ${
+        className={`w-full bg-[#ffffff] text-[#141414] overflow-x-hidden shrink-0 my-auto rounded-[22px] sm:rounded-[26px] border border-[#e0e0e0] flex flex-col justify-between transition-[max-width] duration-200 ${
           isBadgeOnly
-            ? 'max-w-5xl rounded-[24px] sm:rounded-[28px] border border-[#e0e0e0] my-auto max-h-[92vh] max-h-[92dvh] overflow-y-auto'
-            : 'min-h-screen min-h-[100dvh] max-w-none rounded-none border-0 flex flex-col justify-between pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]'
+            ? 'max-w-3xl'
+            : showCameraPanel
+            ? 'max-w-4xl xl:max-w-5xl'
+            : 'max-w-[540px]'
         }`}
       >
+        {!showCameraPanel && (
+          <video ref={videoRef} autoPlay playsInline muted className="hidden" />
+        )}
+
         {/* Top Institutional Header */}
-        <div className="px-3.5 sm:px-6 py-3 sm:py-3.5 bg-[#ffffff] border-b border-[#e0e0e0] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-[15px] bg-[#141414] text-[#ffffff] flex items-center justify-center shrink-0">
+        <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 bg-[#ffffff] border-b border-[#e0e0e0] flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-[13px] bg-[#141414] text-[#ffffff] flex items-center justify-center shrink-0">
               {isCheckOut ? (
-                <LogOut className="w-5 h-5 text-[#ffffff]" color="#ffffff" stroke="#ffffff" />
+                <LogOut className="w-4 h-4 sm:w-5 sm:h-5 text-[#ffffff]" color="#ffffff" stroke="#ffffff" />
               ) : isBadgeOnly ? (
-                <QrCode className="w-5 h-5 text-[#ffffff]" color="#ffffff" stroke="#ffffff" />
+                <QrCode className="w-4 h-4 sm:w-5 sm:h-5 text-[#ffffff]" color="#ffffff" stroke="#ffffff" />
               ) : (
-                <Fingerprint className="w-5 h-5 text-[#ffffff]" color="#ffffff" stroke="#ffffff" />
+                <Fingerprint className="w-4 h-4 sm:w-5 sm:h-5 text-[#ffffff]" color="#ffffff" stroke="#ffffff" />
               )}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm sm:text-lg font-bold text-[#141414] m-0 leading-snug">
+                <h2 className="text-xs sm:text-base font-bold text-[#141414] m-0 leading-snug">
                   {headerTitle}
                 </h2>
-                <span className="px-2.5 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[11px] font-bold font-mono text-[#262626]">
+                <span className="px-2 py-0.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] text-[10.5px] font-bold font-mono text-[#262626]">
                   {liveTimeStr}
                 </span>
               </div>
-              <p className="text-[11.5px] sm:text-xs text-[#707070] mt-0.5 leading-relaxed m-0">
+              <p className="text-[11px] text-[#707070] mt-0.5 leading-snug m-0">
                 {headerSubtitle}
               </p>
             </div>
@@ -1318,7 +1325,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
             <button
               type="button"
               onClick={onCancel}
-              className="h-9 px-3.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#262626] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors no-print"
+              className="h-8 px-3 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[#262626] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors no-print"
             >
               <X className="w-3.5 h-3.5 text-[#262626]" data-colored-icon="true" />
               <span>{isCheckOut ? 'إلغاء والبقاء في النظام' : 'إغلاق'}</span>
@@ -1326,50 +1333,50 @@ export const BiometricCameraAttendanceGateModal: React.FC<
           )}
         </div>
 
-        {/* Employee & Entity Identity Strip + Registered Device IP, Office IP Match & Browser */}
-        <div className="px-3.5 sm:px-6 py-2.5 bg-[#f3f3f3] border-b border-[#e0e0e0] space-y-1.5 text-xs shrink-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-bold text-[#141414]">
+        {/* Compact Employee & Entity Identity + Device IP Strip */}
+        <div className="px-3.5 sm:px-5 py-2 bg-[#f3f3f3] border-b border-[#e0e0e0] space-y-1 text-[11px] shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+              <span className="font-bold text-[#141414] truncate">
                 {user.full_name || user.username || 'موظف معتمد'}
               </span>
               <span className="text-[#707070]">•</span>
-              <span className="text-[#707070] font-medium">
+              <span className="text-[#707070] font-medium truncate">
                 {user.role || user.department_name_ar || 'الإدارة التشغيلية'}
               </span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[11px] font-semibold text-[#262626]">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[10.5px] font-semibold text-[#262626]">
                 <Building2 className="w-3 h-3 text-[#262626] shrink-0" data-colored-icon="true" />
                 <span>{entityBranding.displayNameAr}</span>
               </span>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {existingStamp && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[11px] font-bold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[10.5px] font-bold">
                   <CheckCircle2 className="w-3 h-3 text-[#ffffff] shrink-0" data-colored-icon="true" />
-                  <span>وقت الدخول المسجل: {existingStamp.checkInTime}</span>
+                  <span>الدخول: {existingStamp.checkInTime}</span>
                 </span>
               )}
-              <span className="px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-mono font-bold text-[11px] text-[#141414]">
+              <span className="px-2 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-mono font-bold text-[10.5px] text-[#141414]">
                 {identity.badgeCode}
               </span>
             </div>
           </div>
 
-          {/* Live Client IP + Trusted Office Desktop IP Match + Browser/Device */}
+          {/* Live Client IP + Trusted Office Desktop IP Match */}
           <div
             data-slot="gate-device-ip-browser-strip"
-            className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-[#e0e0e0]/80 text-[11px] no-print"
+            className="flex flex-wrap items-center justify-between gap-1 pt-1 border-t border-[#e0e0e0]/80 text-[10.5px] no-print"
           >
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-mono font-bold text-[#141414]">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-mono font-bold text-[#141414]">
                 <Globe className="w-3 h-3 shrink-0" />
                 <span dir="ltr">IP: {deviceTelemetry.ipAddress}</span>
               </span>
 
               {officeIpEval?.anchor && (
                 <span
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold ${
                     officeIpEval.ipMatchesOffice
                       ? 'bg-[#141414] text-[#ffffff]'
                       : 'bg-[#ffffff] text-[#141414] border border-[#141414]'
@@ -1378,59 +1385,50 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                   <CheckCircle2 className="w-3 h-3 shrink-0" />
                   <span>
                     {officeIpEval.ipMatchesOffice
-                      ? 'مطابق لـ IP المكتب الأساسي'
-                      : `مختلف عن IP المكتب (${officeIpEval.anchor.office_ip_address})`}
+                      ? 'مطابق لـ IP المكتب'
+                      : `مختلف عن المكتب (${officeIpEval.anchor.office_ip_address})`}
                   </span>
                 </span>
               )}
 
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-semibold text-[#141414]">
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-semibold text-[#141414]">
                 {deviceTelemetry.deviceType === 'mobile' || deviceTelemetry.deviceType === 'tablet' ? (
                   <Smartphone className="w-3 h-3 shrink-0" />
                 ) : (
                   <Laptop className="w-3 h-3 shrink-0" />
                 )}
                 <span>
-                  {deviceTelemetry.browserLabel} • {deviceTelemetry.osLabel} ({deviceTelemetry.deviceModel})
+                  {deviceTelemetry.browserLabel} • {deviceTelemetry.osLabel}
                 </span>
               </span>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-mono text-[10.5px] text-[#707070]">
-                معرف الجهاز: <strong className="text-[#141414]">{deviceTelemetry.deviceFingerprint}</strong>
-              </span>
-              {isDesktopPc && canManageOfficeAnchor && !officeIpEval?.ipMatchesOffice && (
-                <button
-                  type="button"
-                  disabled={isAnchoringIp}
-                  onClick={() => void handleAnchorCurrentDesktopIp()}
-                  className="px-2.5 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[10.5px] font-bold cursor-pointer hover:bg-[#262626]"
-                >
-                  {isAnchoringIp ? 'جاري التثبيت...' : 'تثبيت IP هذا الكمبيوتر كمرجع للمكتب'}
-                </button>
-              )}
-            </div>
+            {isDesktopPc && canManageOfficeAnchor && !officeIpEval?.ipMatchesOffice && (
+              <button
+                type="button"
+                disabled={isAnchoringIp}
+                onClick={() => void handleAnchorCurrentDesktopIp()}
+                className="px-2 py-0.5 rounded-full bg-[#141414] text-[#ffffff] text-[10px] font-bold cursor-pointer hover:bg-[#262626]"
+              >
+                {isAnchoringIp ? 'جاري التثبيت...' : 'تثبيت IP المكتب'}
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Main Body Grid — Responsive Camera + Verification Controls */}
+        {/* Main Body Grid — Centered Single Column in Quick TOTP Mode, Balanced 2-Column in Camera Mode */}
         <div
-          className={`flex-1 p-3 sm:p-4 lg:p-5 grid grid-cols-1 ${
-            isBadgeOnly ? 'lg:grid-cols-1' : 'lg:grid-cols-12'
-          } gap-3.5 sm:gap-4 items-stretch content-start lg:content-stretch`}
+          className={`p-3 sm:p-4 grid grid-cols-1 ${
+            showCameraPanel ? 'lg:grid-cols-12' : 'lg:grid-cols-1'
+          } gap-3 sm:gap-3.5 items-stretch`}
         >
-          {/* Column 1: Live Wide-Angle Camera + Local Non-AI Office Elements Verifier */}
-          {!isBadgeOnly && (
+          {/* Column 1: Live Wide-Angle Camera (Rendered ONLY when a camera tab is selected or optional camera is started) */}
+          {showCameraPanel && (
             <div
               className={
                 isCameraFullWindow
                   ? 'fixed inset-0 z-[2800] w-full min-h-screen min-h-[100dvh] overflow-y-auto bg-[#141414] text-[#ffffff] flex flex-col justify-between p-3 sm:p-5 space-y-3 no-print'
-                  : `${
-                      activeTab === 'TOTP_AUTHENTICATOR' && cameraState !== 'active'
-                        ? 'order-2 lg:order-1'
-                        : 'order-1'
-                    } lg:col-span-7 flex flex-col justify-between bg-[#f3f3f3] border border-[#e0e0e0] rounded-[24px] p-3 sm:p-4 space-y-2.5 no-print min-w-0`
+                  : 'lg:col-span-6 flex flex-col justify-between bg-[#f3f3f3] border border-[#e0e0e0] rounded-[20px] p-3 space-y-2 no-print min-w-0'
               }
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1483,14 +1481,12 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                 </div>
               </div>
 
-              {/* Responsive 16:9 Camera Viewport (adapts to phones, tablets, laptops & desktops without clipping controls) */}
+              {/* Responsive 16:9 Camera Viewport (compact & proportional across phones, tablets, laptops & desktops) */}
               <div
-                className={`relative w-full rounded-[18px] bg-[#141414] overflow-hidden flex items-center justify-center border border-[#262626] flex-1 ${
+                className={`relative w-full rounded-[16px] bg-[#141414] overflow-hidden flex items-center justify-center border border-[#262626] flex-1 ${
                   isCameraFullWindow
                     ? 'min-h-[68vh] min-h-[68dvh] h-full'
-                    : activeTab === 'TOTP_AUTHENTICATOR' && cameraState !== 'active'
-                    ? 'min-h-[175px] sm:min-h-[210px] lg:min-h-[290px] xl:min-h-[360px]'
-                    : 'aspect-video min-h-[200px] sm:min-h-[250px] lg:min-h-[310px] xl:min-h-[380px] max-h-[44vh] lg:max-h-[54vh]'
+                    : 'aspect-video min-h-[180px] sm:min-h-[220px] lg:min-h-[265px] max-h-[36vh] lg:max-h-[46vh]'
                 }`}
               >
                 <video
@@ -1657,14 +1653,8 @@ export const BiometricCameraAttendanceGateModal: React.FC<
           {/* Column 2: 4-Mode Segmented Controls (Google Authenticator 6-Digit Primary / Biometric / Barcode / Screen QR) */}
           <div
             className={`${
-              isBadgeOnly
-                ? 'col-span-1'
-                : `${
-                    activeTab === 'TOTP_AUTHENTICATOR' && cameraState !== 'active'
-                      ? 'order-1 lg:order-2'
-                      : 'order-2'
-                  } lg:col-span-5`
-            } flex flex-col justify-between space-y-3 min-w-0`}
+              showCameraPanel ? 'lg:col-span-6' : 'col-span-1'
+            } flex flex-col justify-between space-y-2.5 min-w-0`}
           >
             {!isBadgeOnly && (
               <div
@@ -1779,34 +1769,19 @@ export const BiometricCameraAttendanceGateModal: React.FC<
             {activeTab === 'TOTP_AUTHENTICATOR' && !isBadgeOnly && (
               <form
                 onSubmit={(e) => void handleTotpFormSubmit(e)}
-                className="bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-4 sm:p-5 space-y-4 flex-1 flex flex-col justify-between no-print"
+                className="bg-[#ffffff] border border-[#e0e0e0] rounded-[20px] p-3.5 sm:p-4 space-y-3 flex-1 flex flex-col justify-between no-print"
               >
-                <div className="space-y-3.5">
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-[15px] bg-[#141414] text-[#ffffff] flex items-center justify-center shrink-0">
-                      <KeyRound className="w-5 h-5 text-[#ffffff]" data-colored-icon="true" />
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-bold text-[#141414] m-0">
-                        {isCheckIn
-                          ? 'الدخول الفوري برمز Google Authenticator (6 أرقام)'
-                          : 'الانصراف الفوري برمز Google Authenticator (6 أرقام)'}
-                      </h3>
-                      <p className="text-xs text-[#707070] mt-0.5 m-0 leading-relaxed">
-                        افتح تطبيق <strong>Google Authenticator</strong> على جوالك وأدخل الـ 6 أرقام الخاصة بحسابك الوظيفي — يتم الدخول تلقائياً بمجرد إكمال الرقم السادس.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="p-4 rounded-[20px] bg-[#f3f3f3] border border-[#e0e0e0] space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-[18px] bg-[#f3f3f3] border border-[#e0e0e0] space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
                       <label
                         htmlFor="employee-totp-6digit-input"
-                        className="font-bold text-[#141414]"
+                        className="font-bold text-[#141414] inline-flex items-center gap-1.5"
                       >
-                        رمز المصادقة المكون من 6 أرقام:
+                        <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                        <span>رمز Google Authenticator (6 أرقام):</span>
                       </label>
-                      <span className="px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-mono text-[11px] font-bold text-[#141414]">
+                      <span className="px-2 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] font-mono text-[10.5px] font-bold text-[#141414]">
                         يتجدد خلال {totpSecondsRemaining} ثانية
                       </span>
                     </div>
@@ -1830,10 +1805,10 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                         }
                       }}
                       placeholder="000000"
-                      className="w-full h-14 px-4 rounded-[16px] bg-[#ffffff] border border-[#e0e0e0] text-[#141414] font-mono text-2xl font-bold text-center tracking-[0.38em] outline-none focus:border-[#141414] focus:ring-2 focus:ring-[#141414] transition-all"
+                      className="w-full h-12 sm:h-13 px-4 rounded-[14px] bg-[#ffffff] border border-[#e0e0e0] text-[#141414] font-mono text-xl sm:text-2xl font-bold text-center tracking-[0.36em] outline-none focus:border-[#141414] focus:ring-2 focus:ring-[#141414] transition-all"
                     />
 
-                    <div className="w-full h-1.5 rounded-full bg-[#e0e0e0] overflow-hidden">
+                    <div className="w-full h-1 rounded-full bg-[#e0e0e0] overflow-hidden">
                       <div
                         className="h-full bg-[#141414] transition-all duration-700"
                         style={{
@@ -1843,54 +1818,62 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                     </div>
                   </div>
 
-                  {/* Optional First-Time Phone Pairing Drawer */}
-                  <div className="rounded-[18px] border border-[#e0e0e0] bg-[#ffffff] p-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-xs font-semibold text-[#525252]">
-                        لم تربط تطبيق Google Authenticator بجوالك بعد؟
-                      </span>
+                  {/* Compact First-Time Phone Pairing & Optional Camera Row */}
+                  <div className="rounded-[16px] border border-[#e0e0e0] bg-[#ffffff] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-1.5 flex-wrap">
                       <button
                         type="button"
                         data-slot="toggle-totp-setup-qr-btn"
                         onClick={() => setShowTotpSetupQr((prev) => !prev)}
-                        className="h-8 px-3 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[11px] font-bold text-[#141414] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        className="h-8 px-2.5 rounded-full bg-[#f3f3f3] hover:bg-[#e0e0e0] border border-[#e0e0e0] text-[11px] font-bold text-[#141414] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
                         <QrCode className="w-3.5 h-3.5 shrink-0" />
-                        <span>{showTotpSetupQr ? 'إخفاء باركود الربط' : 'إظهار باركود الربط لأول مرة'}</span>
+                        <span>{showTotpSetupQr ? 'إخفاء باركود الربط' : 'ربط التطبيق لأول مرة (QR)'}</span>
                       </button>
+
+                      {!showCameraPanel && (
+                        <button
+                          type="button"
+                          onClick={() => void startCameraStream(facingMode)}
+                          className="h-8 px-2.5 rounded-full bg-[#ffffff] hover:bg-[#f3f3f3] border border-[#e0e0e0] text-[11px] font-semibold text-[#525252] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <Camera className="w-3.5 h-3.5 shrink-0" />
+                          <span>كاميرا توثيقية (اختياري)</span>
+                        </button>
+                      )}
                     </div>
 
                     {showTotpSetupQr && (
                       <div className="pt-2 border-t border-[#f0f0f0] flex flex-col sm:flex-row items-center gap-3">
                         <div
-                          className="bg-[#ffffff] p-2 rounded-[14px] border border-[#e0e0e0] shrink-0 max-w-full [&_svg]:max-w-full [&_svg]:h-auto"
+                          className="bg-[#ffffff] p-2 rounded-[14px] border border-[#e0e0e0] shrink-0 max-w-[140px] [&_svg]:max-w-full [&_svg]:h-auto"
                           dangerouslySetInnerHTML={{ __html: totpProfile.qrSvg }}
                         />
-                        <div className="flex-1 space-y-2 text-xs min-w-0 w-full">
-                          <div className="font-bold text-[#141414]">
-                            امسح هذا الباركود لمرة واحدة فقط بتطبيق Google Authenticator:
+                        <div className="flex-1 space-y-1.5 text-xs min-w-0 w-full">
+                          <div className="font-bold text-[#141414] text-[11.5px]">
+                            امسح الباركود لمرة واحدة بتطبيق Google Authenticator:
                           </div>
                           <p className="text-[11px] text-[#707070] leading-relaxed m-0">
-                            افتح تطبيق Google Authenticator على الآيفون أو الأندرويد ← اضغط (+) ← مسح رمز QR، ثم اكتب الـ 6 أرقام التي ستظهر لك في الخانة أعلاه.
+                            اضغط (+) في التطبيق ثم (مسح رمز QR)، واكتب الـ 6 أرقام في الخانة أعلاه.
                           </p>
                           <div className="flex items-center gap-1.5">
                             <code
                               dir="ltr"
-                              className="flex-1 px-2.5 py-1.5 rounded-[10px] bg-[#f3f3f3] border border-[#e0e0e0] font-mono text-[10.5px] font-bold text-[#141414] truncate"
+                              className="flex-1 px-2.5 py-1 rounded-[10px] bg-[#f3f3f3] border border-[#e0e0e0] font-mono text-[10.5px] font-bold text-[#141414] truncate"
                             >
                               {totpProfile.totpSecret}
                             </code>
                             <button
                               type="button"
                               onClick={() => void handleCopyTotpSecret()}
-                              className="h-8 px-2.5 rounded-full bg-[#141414] text-[#ffffff] text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                              className="h-7 px-2.5 rounded-full bg-[#141414] text-[#ffffff] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                             >
                               {copiedTotpSecret ? (
                                 <Check className="w-3 h-3" />
                               ) : (
                                 <Copy className="w-3 h-3" />
                               )}
-                              <span>{copiedTotpSecret ? 'تم النسخ' : 'نسخ المفتاح'}</span>
+                              <span>{copiedTotpSecret ? 'تم النسخ' : 'نسخ'}</span>
                             </button>
                           </div>
                         </div>
@@ -1899,12 +1882,12 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                   </div>
                 </div>
 
-                <div className="space-y-2 pt-1">
+                <div>
                   <button
                     type="submit"
                     data-slot="totp-verify-primary-btn"
                     disabled={isProcessing || totpCodeInput.replace(/\D/g, '').length !== 6}
-                    className="w-full min-h-12 py-2.5 px-5 rounded-full bg-[#141414] hover:bg-[#262626] disabled:opacity-50 text-[#ffffff] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                    className="w-full min-h-11 py-2.5 px-5 rounded-full bg-[#141414] hover:bg-[#262626] disabled:opacity-50 text-[#ffffff] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
                   >
                     {isCheckIn ? (
                       <LogIn className="w-4 h-4 shrink-0" />
@@ -2367,11 +2350,11 @@ export const BiometricCameraAttendanceGateModal: React.FC<
         </div>
 
         {/* Bottom Governance & Account Switch Bar */}
-        <div className="px-3.5 sm:px-6 py-3 bg-[#141414] text-[#ffffff] flex flex-wrap items-center justify-between gap-2.5 text-xs shrink-0 no-print">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-[#ffffff] shrink-0" />
-            <span className="text-[#e0e0e0]">
-              حماية السكن المشترك مفعّلة: مطابقة IP المكتب الأساسي • كاميرا عريضة 16:9 • جسر باركود الكمبيوتر للهاتف
+        <div className="px-3.5 sm:px-5 py-2.5 bg-[#141414] text-[#ffffff] rounded-b-[21px] sm:rounded-b-[25px] flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0 no-print">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#ffffff] shrink-0" />
+            <span className="text-[#e0e0e0] truncate">
+              مطابقة IP المكتب • تحقق فوري مخصص لكل موظف
             </span>
           </div>
 
@@ -2382,9 +2365,9 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                 stopCameraStream();
                 onSwitchAccount();
               }}
-              className="h-8 px-3.5 rounded-full bg-[#262626] hover:bg-[#3f3f46] text-[#ffffff] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="h-7 px-3 rounded-full bg-[#262626] hover:bg-[#3f3f46] text-[#ffffff] text-[10.5px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3 h-3" />
               <span>تبديل الحساب / العودة لشاشة الدخول</span>
             </button>
           )}

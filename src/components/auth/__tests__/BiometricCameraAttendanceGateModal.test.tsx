@@ -15,8 +15,8 @@ const MOCK_USER: UserProfile = {
   department_id: 'hr',
 };
 
-describe('BiometricCameraAttendanceGateModal — Multi-Device Unclipped Responsive Layout', () => {
-  it('renders CHECK_IN and CHECK_OUT gates completely without overflow-hidden vertical clipping', () => {
+describe('BiometricCameraAttendanceGateModal — Proportional Multi-Device Quick Entry Gate', () => {
+  it('renders Quick Entry Gate as a compact centered proportional card in TOTP mode and expands smoothly in Biometric/Camera mode', () => {
     const onVerified = vi.fn();
     const onSwitchAccount = vi.fn();
 
@@ -35,14 +35,15 @@ describe('BiometricCameraAttendanceGateModal — Multi-Device Unclipped Responsi
     expect(outerBackdrop).not.toBeNull();
     expect(innerModal).not.toBeNull();
 
-    // Ensure vertical overflow-hidden is NOT applied on the flex modal shell (prevents clipping on phones, tablets & laptops)
+    // Ensure centered scrollable backdrop + compact proportional card (max-w-[540px]) with zero overflow-hidden clipping
     expect(outerBackdrop!.className).toContain('overflow-y-auto');
+    expect(outerBackdrop!.className).toContain('justify-center');
     expect(innerModal!.className).toContain('overflow-x-hidden');
     expect(innerModal!.className).toContain('shrink-0');
-    expect(innerModal!.className).toContain('min-h-[100dvh]');
+    expect(innerModal!.className).toContain('max-w-[540px]');
     expect(innerModal!.className.split(/\s+/)).not.toContain('overflow-hidden');
 
-    // All 4 verification tabs, primary CTA, and bottom switch-account action are present
+    // All 4 verification tabs, primary CTA, and bottom switch-account action are immediately accessible
     expect(container.querySelector('[data-slot="gate-tab-totp"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="gate-tab-biometric"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="gate-tab-barcode"]')).not.toBeNull();
@@ -50,12 +51,13 @@ describe('BiometricCameraAttendanceGateModal — Multi-Device Unclipped Responsi
     expect(container.querySelector('[data-slot="totp-verify-primary-btn"]')).not.toBeNull();
     expect(getByText('تبديل الحساب / العودة لشاشة الدخول')).toBeTruthy();
 
-    // Switching to BIOMETRIC tab renders primary biometric CTA without clipping
+    // Switching to BIOMETRIC tab expands card proportionally to max-w-4xl and renders camera + biometric CTA
     const bioTab = container.querySelector('[data-slot="gate-tab-biometric"]') as HTMLButtonElement;
     fireEvent.click(bioTab);
+    expect(innerModal!.className).toContain('max-w-4xl');
     expect(container.querySelector('[data-slot="biometric-verify-primary-btn"]')).not.toBeNull();
 
-    // Rerender in CHECK_OUT mode and confirm cancel + check-out CTA render completely
+    // Rerender in CHECK_OUT mode and confirm compact proportional layout + cancel button
     const onCancel = vi.fn();
     rerender(
       <BiometricCameraAttendanceGateModal
@@ -69,7 +71,7 @@ describe('BiometricCameraAttendanceGateModal — Multi-Device Unclipped Responsi
     expect(getByText('إلغاء والبقاء في النظام')).toBeTruthy();
     expect(container.querySelector('[data-slot="totp-verify-primary-btn"]')).not.toBeNull();
 
-    // Rerender in BADGE_VIEW mode and verify scrollable max-h-[92dvh] card
+    // Rerender in BADGE_VIEW mode and verify proportional max-w-3xl card
     rerender(
       <BiometricCameraAttendanceGateModal
         isOpen={true}
@@ -80,7 +82,7 @@ describe('BiometricCameraAttendanceGateModal — Multi-Device Unclipped Responsi
       />
     );
     const badgeModal = container.querySelector('[data-printable-modal="true"]');
-    expect(badgeModal!.className).toContain('overflow-y-auto');
+    expect(badgeModal!.className).toContain('max-w-3xl');
     expect(badgeModal!.className.split(/\s+/)).not.toContain('overflow-hidden');
   });
 });
