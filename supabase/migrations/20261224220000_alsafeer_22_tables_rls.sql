@@ -5,7 +5,12 @@
 -- Purely Additive (CREATE TABLE IF NOT EXISTS, Zero DROP/DELETE, Strict RLS)
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS rec_branches (
+DO $alsafeer_migration$
+DECLARE
+  tbl TEXT;
+BEGIN
+
+CREATE TABLE IF NOT EXISTS public.rec_branches (
   id BIGSERIAL PRIMARY KEY,
   company_id TEXT NOT NULL DEFAULT 'SAF',
   branch_code TEXT NOT NULL,
@@ -379,10 +384,6 @@ CREATE TABLE IF NOT EXISTS rec_financial_records (
   UNIQUE (company_id, record_key)
 );
 
-DO $$
-DECLARE
-  tbl TEXT;
-BEGIN
   FOREACH tbl IN ARRAY ARRAY[
     'rec_branches',
     'rec_foreign_agents',
@@ -408,7 +409,40 @@ BEGIN
     'rec_financial_records'
   ]
   LOOP
-    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', tbl);
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon;', tbl);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO authenticated, service_role;', tbl);
+    EXECUTE format('DROP POLICY IF EXISTS "alsafeer_saf_only_rls_policy" ON public.%I;', tbl);
+    EXECUTE format(
+      $pol$
+      CREATE POLICY "alsafeer_saf_only_rls_policy"
+      ON public.%I
+      FOR ALL
+      TO authenticated
+      USING (
+        (SELECT auth.uid()) IS NOT NULL
+        AND upper(COALESCE(company_id, 'SAF')) = 'SAF'
+        AND COALESCE(
+          UPPER(NULLIF((SELECT auth.jwt()) -> 'app_metadata' ->> 'company_id', '')),
+          UPPER(NULLIF((SELECT auth.jwt()) -> 'user_metadata' ->> 'company_id', '')),
+          'SAF'
+        ) IN ('SAF', 'ALL', 'HOLDING', 'HQ')
+      )
+      WITH CHECK (
+        (SELECT auth.uid()) IS NOT NULL
+        AND upper(COALESCE(company_id, 'SAF')) = 'SAF'
+        AND COALESCE(
+          UPPER(NULLIF((SELECT auth.jwt()) -> 'app_metadata' ->> 'company_id', '')),
+          UPPER(NULLIF((SELECT auth.jwt()) -> 'user_metadata' ->> 'company_id', '')),
+          'SAF'
+        ) IN ('SAF', 'ALL', 'HOLDING', 'HQ')
+      )
+      $pol$,
+      tbl
+    );
   END LOOP;
+
+  GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
+  PERFORM pg_notify('pgrst', 'reload schema');
 END
-$$;
+$alsafeer_migration$;
