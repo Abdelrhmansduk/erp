@@ -1572,8 +1572,8 @@ export const AppLauncherPage: React.FC<AppLauncherPageProps> = ({ onSelectApp })
         </div>
 
         {/* Search Bar & Primary Actions */}
-        <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
-          <div className="relative flex items-center">
+        <div className="flex items-center gap-2 sm:gap-3 flex-wrap max-w-full">
+          <div className="relative flex items-center max-w-full">
             <Search className="w-4 h-4 text-[#707070] absolute right-3 pointer-events-none" data-colored-icon="true" />
             <input
               type="text"
@@ -1581,7 +1581,7 @@ export const AppLauncherPage: React.FC<AppLauncherPageProps> = ({ onSelectApp })
               placeholder={t('searchAppPlaceholder', 'ابحث في بطاقات صلاحياتك...')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-full pr-9 pl-4 py-1.5 text-xs text-[#141414] placeholder-[#707070] outline-none w-36 sm:w-64 focus:border-[#141414] focus:bg-[#ffffff] transition-all"
+              className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-full pr-9 pl-4 py-1.5 text-xs text-[#141414] placeholder-[#707070] outline-none w-32 sm:w-64 max-w-full focus:border-[#141414] focus:bg-[#ffffff] transition-all"
             />
           </div>
 

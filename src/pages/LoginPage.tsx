@@ -1594,7 +1594,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   return (
     <div
       dir="rtl"
-      className="min-h-screen w-full bg-[#ffffff] text-[#141414] flex flex-col justify-between select-none relative overflow-x-hidden"
+      className="min-h-screen min-h-[100dvh] w-full bg-[#ffffff] text-[#141414] flex flex-col justify-between select-none relative overflow-x-hidden"
     >
       {/* ═══════════════════════════════════════════════════════════════════════
           1. TOP ANNOUNCEMENT / STATUS BAR (Matching Reference Top Strip)
@@ -1625,8 +1625,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-center relative z-10">
               {/* Right Sub-Column: Brand Copy & 3 Checkmarks */}
-              <div className="xl:col-span-6 space-y-3">
-                <h1 className="text-2xl sm:text-[42px] font-bold tracking-tight text-[#141414] m-0 leading-tight sm:whitespace-nowrap">
+              <div className="xl:col-span-6 space-y-3 min-w-0">
+                <h1 className="text-2xl sm:text-3xl xl:text-[40px] font-bold tracking-tight text-[#141414] m-0 leading-tight xl:whitespace-nowrap">
                   خالد السليم <span className="text-[#adadad] font-light mx-1">|</span>{' '}
                   <span className="font-sans">Al-Sulaim</span>
                 </h1>

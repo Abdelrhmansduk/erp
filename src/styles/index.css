@@ -40,6 +40,8 @@ html {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   letter-spacing: 0;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 body {
@@ -51,8 +53,10 @@ body {
   font-variation-settings: "wght" 456;
   line-height: 1.38;
   letter-spacing: 0;
+  max-width: 100%;
   overflow-x: hidden;
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 /* ─── Mobbin Exact 12-Step Typography Scale (DESIGN-mobbin.md §Typography) ─── */

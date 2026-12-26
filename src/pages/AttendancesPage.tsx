@@ -2956,11 +2956,11 @@ export const AttendancesPage: React.FC = () => {
       {/* MODAL 1: ZKTeco / BioTime Real FileReader Upload & Parser */}
       {showZktModal && (
         <div
-          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           onClick={() => setShowZktModal(false)}
         >
           <div
-            className="bg-[#ffffff] rounded-[24px] w-full max-w-lg border border-[#e0e0e0] overflow-hidden"
+            className="bg-[#ffffff] rounded-[24px] w-full max-w-lg border border-[#e0e0e0] max-h-[90vh] max-h-[90dvh] overflow-y-auto shrink-0 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-4 bg-[#f3f3f3] border-b border-[#e0e0e0] flex items-center justify-between">
@@ -3035,14 +3035,14 @@ export const AttendancesPage: React.FC = () => {
       {/* MODAL 2: Manual / Edit Attendance Entry */}
       {showManualModal && (
         <div
-          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           onClick={() => {
             setShowManualModal(false);
             setEditingAttendanceId(null);
           }}
         >
           <div
-            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] overflow-hidden"
+            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] max-h-[90vh] max-h-[90dvh] overflow-y-auto shrink-0 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-4 bg-[#f3f3f3] border-b border-[#e0e0e0] flex items-center justify-between">
@@ -3165,11 +3165,11 @@ export const AttendancesPage: React.FC = () => {
       {/* MODAL 3: Create Shift */}
       {showShiftModal && (
         <div
-          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           onClick={() => setShowShiftModal(false)}
         >
           <div
-            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] overflow-hidden"
+            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] max-h-[90vh] max-h-[90dvh] overflow-y-auto shrink-0 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-4 bg-[#f3f3f3] border-b border-[#e0e0e0] flex items-center justify-between">
@@ -3268,11 +3268,11 @@ export const AttendancesPage: React.FC = () => {
       {/* MODAL 4: Add Geofence Location */}
       {showGeofenceModal && (
         <div
-          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           onClick={() => setShowGeofenceModal(false)}
         >
           <div
-            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] overflow-hidden"
+            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] max-h-[90vh] max-h-[90dvh] overflow-y-auto shrink-0 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-4 bg-[#f3f3f3] border-b border-[#e0e0e0] flex items-center justify-between">
@@ -3375,14 +3375,14 @@ export const AttendancesPage: React.FC = () => {
       {/* MODAL 5: Shared Tablet Kiosk Mode with Real WebRTC Camera Verification */}
       {showKioskModal && (
         <div
-          className="fixed inset-0 bg-[#141414]/70 z-[2250] flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#141414]/70 z-[2250] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           onClick={() => {
             stopKioskCamera();
             setShowKioskModal(false);
           }}
         >
           <div
-            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] overflow-hidden"
+            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] max-h-[90vh] max-h-[90dvh] overflow-y-auto shrink-0 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-5 bg-[#141414] text-[#ffffff] flex items-center justify-between">
@@ -3505,11 +3505,11 @@ export const AttendancesPage: React.FC = () => {
       {/* MODAL 6: Punch Correction Request */}
       {showCorrectionModal && (
         <div
-          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#141414]/60 z-[2200] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           onClick={() => setShowCorrectionModal(false)}
         >
           <div
-            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] overflow-hidden"
+            className="bg-[#ffffff] rounded-[24px] w-full max-w-md border border-[#e0e0e0] max-h-[90vh] max-h-[90dvh] overflow-y-auto shrink-0 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-4 bg-[#f3f3f3] border-b border-[#e0e0e0] flex items-center justify-between">

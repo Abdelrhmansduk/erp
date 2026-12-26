@@ -222,10 +222,10 @@ export const DeskQrPhoneScanPage: React.FC<DeskQrPhoneScanPageProps> = ({
     <div
       dir="rtl"
       data-slot="desk-qr-phone-scan-page"
-      className="min-h-screen min-h-[100dvh] w-full bg-[#f7f7f7] text-[#141414] flex flex-col justify-between p-4 sm:p-6"
+      className="min-h-screen min-h-[100dvh] w-full bg-[#f7f7f7] text-[#141414] flex flex-col justify-between p-3 sm:p-6 overflow-y-auto"
     >
-      <div className="w-full max-w-xl mx-auto my-auto bg-[#ffffff] border border-[#e0e0e0] rounded-[28px] overflow-hidden">
-        <div className="px-5 py-4 bg-[#141414] text-[#ffffff] flex items-center justify-between gap-3">
+      <div className="w-full max-w-xl mx-auto my-auto bg-[#ffffff] border border-[#e0e0e0] rounded-[28px] overflow-x-hidden shrink-0">
+        <div className="px-5 py-4 bg-[#141414] text-[#ffffff] flex items-center justify-between gap-3 rounded-t-[27px]">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-[14px] bg-[#262626] flex items-center justify-center shrink-0">
               <Smartphone className="w-5 h-5 text-[#ffffff]" />

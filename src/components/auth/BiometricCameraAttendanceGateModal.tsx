@@ -1275,20 +1275,20 @@ export const BiometricCameraAttendanceGateModal: React.FC<
       data-slot="biometric-attendance-gate-modal"
       data-gate-mode={mode}
       dir="rtl"
-      className={`fixed inset-0 z-[2600] bg-[#141414]/80 backdrop-blur-sm overflow-y-auto ${
-        isBadgeOnly ? 'flex items-start sm:items-center justify-center p-2 sm:p-5' : 'p-0 flex flex-col'
+      className={`fixed inset-0 z-[2600] bg-[#141414]/80 backdrop-blur-sm overflow-y-auto overscroll-contain ${
+        isBadgeOnly ? 'flex items-start sm:items-center justify-center p-2 sm:p-5' : 'p-0 block'
       }`}
     >
       <div
         data-printable-modal="true"
-        className={`w-full bg-[#ffffff] text-[#141414] overflow-hidden ${
+        className={`w-full bg-[#ffffff] text-[#141414] overflow-x-hidden shrink-0 ${
           isBadgeOnly
-            ? 'max-w-5xl rounded-[24px] sm:rounded-[28px] border border-[#e0e0e0] my-auto'
-            : 'min-h-screen max-w-none rounded-none border-0 flex flex-col justify-between'
+            ? 'max-w-5xl rounded-[24px] sm:rounded-[28px] border border-[#e0e0e0] my-auto max-h-[92vh] max-h-[92dvh] overflow-y-auto'
+            : 'min-h-screen min-h-[100dvh] max-w-none rounded-none border-0 flex flex-col justify-between pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]'
         }`}
       >
         {/* Top Institutional Header */}
-        <div className="px-4 sm:px-7 py-4 bg-[#ffffff] border-b border-[#e0e0e0] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-6 py-3 sm:py-3.5 bg-[#ffffff] border-b border-[#e0e0e0] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-[15px] bg-[#141414] text-[#ffffff] flex items-center justify-center shrink-0">
               {isCheckOut ? (
@@ -1327,7 +1327,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
         </div>
 
         {/* Employee & Entity Identity Strip + Registered Device IP, Office IP Match & Browser */}
-        <div className="px-4 sm:px-7 py-3 bg-[#f3f3f3] border-b border-[#e0e0e0] space-y-2 text-xs">
+        <div className="px-3.5 sm:px-6 py-2.5 bg-[#f3f3f3] border-b border-[#e0e0e0] space-y-1.5 text-xs shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-bold text-[#141414]">
@@ -1414,19 +1414,23 @@ export const BiometricCameraAttendanceGateModal: React.FC<
           </div>
         </div>
 
-        {/* Main Body Grid — Expanded Full-Window Camera + Side Verification Controls */}
+        {/* Main Body Grid — Responsive Camera + Verification Controls */}
         <div
-          className={`flex-1 p-3 sm:p-5 grid grid-cols-1 ${
+          className={`flex-1 p-3 sm:p-4 lg:p-5 grid grid-cols-1 ${
             isBadgeOnly ? 'lg:grid-cols-1' : 'lg:grid-cols-12'
-          } gap-4 sm:gap-5 items-stretch`}
+          } gap-3.5 sm:gap-4 items-stretch content-start lg:content-stretch`}
         >
-          {/* Column 1: Full-Window Live Camera + Local Non-AI Office Elements Verifier */}
+          {/* Column 1: Live Wide-Angle Camera + Local Non-AI Office Elements Verifier */}
           {!isBadgeOnly && (
             <div
               className={
                 isCameraFullWindow
-                  ? 'fixed inset-0 z-[2800] w-screen h-screen bg-[#141414] text-[#ffffff] flex flex-col justify-between p-3 sm:p-5 space-y-3 no-print'
-                  : 'lg:col-span-7 flex flex-col justify-between bg-[#f3f3f3] border border-[#e0e0e0] rounded-[24px] p-3.5 sm:p-4 space-y-3 no-print'
+                  ? 'fixed inset-0 z-[2800] w-full min-h-screen min-h-[100dvh] overflow-y-auto bg-[#141414] text-[#ffffff] flex flex-col justify-between p-3 sm:p-5 space-y-3 no-print'
+                  : `${
+                      activeTab === 'TOTP_AUTHENTICATOR' && cameraState !== 'active'
+                        ? 'order-2 lg:order-1'
+                        : 'order-1'
+                    } lg:col-span-7 flex flex-col justify-between bg-[#f3f3f3] border border-[#e0e0e0] rounded-[24px] p-3 sm:p-4 space-y-2.5 no-print min-w-0`
               }
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1479,12 +1483,14 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                 </div>
               </div>
 
-              {/* Full-Height / Full-Window 16:9 Camera Viewport */}
+              {/* Responsive 16:9 Camera Viewport (adapts to phones, tablets, laptops & desktops without clipping controls) */}
               <div
                 className={`relative w-full rounded-[18px] bg-[#141414] overflow-hidden flex items-center justify-center border border-[#262626] flex-1 ${
                   isCameraFullWindow
-                    ? 'min-h-[68vh] h-full'
-                    : 'min-h-[360px] sm:min-h-[460px] lg:min-h-[540px]'
+                    ? 'min-h-[68vh] min-h-[68dvh] h-full'
+                    : activeTab === 'TOTP_AUTHENTICATOR' && cameraState !== 'active'
+                    ? 'min-h-[175px] sm:min-h-[210px] lg:min-h-[290px] xl:min-h-[360px]'
+                    : 'aspect-video min-h-[200px] sm:min-h-[250px] lg:min-h-[310px] xl:min-h-[380px] max-h-[44vh] lg:max-h-[54vh]'
                 }`}
               >
                 <video
@@ -1651,8 +1657,14 @@ export const BiometricCameraAttendanceGateModal: React.FC<
           {/* Column 2: 4-Mode Segmented Controls (Google Authenticator 6-Digit Primary / Biometric / Barcode / Screen QR) */}
           <div
             className={`${
-              isBadgeOnly ? 'col-span-1' : 'lg:col-span-5'
-            } flex flex-col justify-between space-y-3.5 min-w-0`}
+              isBadgeOnly
+                ? 'col-span-1'
+                : `${
+                    activeTab === 'TOTP_AUTHENTICATOR' && cameraState !== 'active'
+                      ? 'order-1 lg:order-2'
+                      : 'order-2'
+                  } lg:col-span-5`
+            } flex flex-col justify-between space-y-3 min-w-0`}
           >
             {!isBadgeOnly && (
               <div
@@ -1851,7 +1863,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                     {showTotpSetupQr && (
                       <div className="pt-2 border-t border-[#f0f0f0] flex flex-col sm:flex-row items-center gap-3">
                         <div
-                          className="bg-[#ffffff] p-2 rounded-[14px] border border-[#e0e0e0] shrink-0"
+                          className="bg-[#ffffff] p-2 rounded-[14px] border border-[#e0e0e0] shrink-0 max-w-full [&_svg]:max-w-full [&_svg]:h-auto"
                           dangerouslySetInnerHTML={{ __html: totpProfile.qrSvg }}
                         />
                         <div className="flex-1 space-y-2 text-xs min-w-0 w-full">
@@ -2111,18 +2123,18 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                   </div>
 
                   <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-[#ffffff] p-3.5 rounded-[16px] border border-[#e0e0e0]">
-                    <div className="flex flex-col items-center sm:items-start gap-1.5 max-w-full">
+                    <div className="flex flex-col items-center sm:items-start gap-1.5 max-w-full min-w-0">
                       <div
-                        className="max-w-full overflow-hidden"
+                        className="max-w-full overflow-hidden [&_svg]:max-w-full [&_svg]:h-auto"
                         dangerouslySetInnerHTML={{ __html: code128Svg }}
                       />
-                      <span className="text-[11px] text-[#707070] font-mono">
+                      <span className="text-[11px] text-[#707070] font-mono text-center sm:text-right">
                         الرمز اليومي المختصر: <strong className="text-[#141414]">{identity.shortPinCode}</strong> •{' '}
                         <span className="text-[#141414] font-semibold">يتجدد تلقائياً كل يوم ({identity.validForDate})</span>
                       </span>
                     </div>
                     <div
-                      className="shrink-0"
+                      className="shrink-0 max-w-full [&_svg]:max-w-full [&_svg]:h-auto"
                       dangerouslySetInnerHTML={{ __html: qrCodeSvg }}
                     />
                   </div>
@@ -2186,10 +2198,11 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                     </div>
 
                     {desktopChallenge && rollingDesktopToken && (
-                      <div className="p-4 rounded-[20px] bg-[#f3f3f3] border border-[#e0e0e0] flex flex-col sm:flex-row items-center justify-between gap-4">
-                        <div className="bg-[#ffffff] p-3 rounded-[18px] border border-[#e0e0e0] shrink-0 flex flex-col items-center gap-1.5">
+                      <div className="p-3.5 sm:p-4 rounded-[20px] bg-[#f3f3f3] border border-[#e0e0e0] flex flex-col xl:flex-row items-center justify-between gap-3.5">
+                        <div className="bg-[#ffffff] p-2.5 rounded-[18px] border border-[#e0e0e0] shrink-0 flex flex-col items-center gap-1.5 max-w-full">
                           <div
                             data-slot="desktop-rolling-qr-svg"
+                            className="max-w-[180px] sm:max-w-[204px] [&_svg]:max-w-full [&_svg]:h-auto"
                             dangerouslySetInnerHTML={{ __html: rollingDesktopQrSvg }}
                           />
                           <span className="text-[10px] font-mono font-bold text-[#141414]">
@@ -2197,7 +2210,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
                           </span>
                         </div>
 
-                        <div className="flex-1 space-y-2.5 text-center sm:text-right w-full">
+                        <div className="flex-1 space-y-2.5 text-center xl:text-right w-full min-w-0">
                           <div className="text-xs font-bold text-[#141414]">
                             ١. وجّه كاميرا هاتفك وامسح الباركود ليظهر لك كود الدخول على الهاتف
                           </div>
@@ -2354,7 +2367,7 @@ export const BiometricCameraAttendanceGateModal: React.FC<
         </div>
 
         {/* Bottom Governance & Account Switch Bar */}
-        <div className="px-4 sm:px-7 py-3.5 bg-[#141414] text-[#ffffff] flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+        <div className="px-3.5 sm:px-6 py-3 bg-[#141414] text-[#ffffff] flex flex-wrap items-center justify-between gap-2.5 text-xs shrink-0 no-print">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#ffffff] shrink-0" />
             <span className="text-[#e0e0e0]">
