@@ -591,6 +591,11 @@ async function kasBridgeSendRecoveryOrMagicLinkEmail({
     ? 'تعيين كلمة المرور الجديدة على kas-erp.com'
     : 'الدخول المباشر إلى المنظومة (kas-erp.com)';
 
+  const domainMatch = String(resendFromEmail || '').match(/@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+  const verifiedDomain = domainMatch ? domainMatch[1].toLowerCase() : 'kas-erp.com';
+  const supportFromEmail = `support@${verifiedDomain}`;
+  const fromHeader = `KAS Technical Support <${supportFromEmail}>`;
+
   const plainText = [
     `مرحباً ${displayName}،`,
     introAr,
@@ -598,7 +603,7 @@ async function kasBridgeSendRecoveryOrMagicLinkEmail({
     `الرابط الرسمي المباشر: ${actionLink}`,
     '',
     'ملاحظة أمنية: هذا الرابط مخصص للاستخدام مرة واحدة فقط ومرتبط بالدومين الرسمي https://kas-erp.com. إذا لم تطلب هذا الإجراء يمكنك تجاهل هذه الرسالة بأمان.',
-    'إدارة تقنية المعلومات والموارد البشرية — مجموعة خالد السليم القابضة',
+    `الدعم الفني وأمن المعلومات — مجموعة خالد السليم القابضة | support@kas.sa | ${supportFromEmail}`,
   ].join('\n');
 
   const html = `<!DOCTYPE html>
@@ -607,7 +612,7 @@ async function kasBridgeSendRecoveryOrMagicLinkEmail({
 <body style="margin:0;padding:24px;background-color:#f3f3f3;font-family:'Segoe UI',Tahoma,Arial,sans-serif;color:#141414;">
   <div style="max-width:600px;margin:0 auto;background-color:#ffffff;border:1px solid #e0e0e0;border-radius:24px;overflow:hidden;">
     <div style="background-color:#141414;color:#ffffff;padding:22px 28px;">
-      <div style="font-size:12px;color:#d4d4d4;margin-bottom:6px;">مجموعة خالد السليم القابضة — بوابة النفاذ الموحد</div>
+      <div style="font-size:12px;color:#d4d4d4;margin-bottom:6px;">مجموعة خالد السليم القابضة — الدعم الفني وبوابة النفاذ الموحد</div>
       <h1 style="margin:0;font-size:19px;font-weight:700;">${kasBridgeEscapeHtml(headingAr)}</h1>
     </div>
     <div style="padding:28px;">
@@ -625,11 +630,13 @@ async function kasBridgeSendRecoveryOrMagicLinkEmail({
         هذا الرابط يعمل لمرة واحدة فقط ويوجّهك مباشرة إلى الدومين الرسمي <strong>https://kas-erp.com</strong>. إذا لم تطلب هذا الإجراء يرجى تجاهل الرسالة.
       </p>
     </div>
+    <div style="background-color:#fafafa;border-top:1px solid #efefef;padding:14px 28px;font-size:11px;color:#707070;">
+      الدعم الفني وأمن المعلومات — مجموعة خالد السليم القابضة | support@kas.sa | ${kasBridgeEscapeHtml(supportFromEmail)}
+    </div>
   </div>
 </body>
 </html>`;
 
-  const fromHeader = String(resendFromEmail || '').trim() || 'KAS Holding Security <HR@kas-erp.com>';
   const deliveredTo = [];
   let firstMessageId = null;
   let lastError = null;
@@ -644,7 +651,7 @@ async function kasBridgeSendRecoveryOrMagicLinkEmail({
         },
         body: JSON.stringify({
           from: fromHeader,
-          reply_to: ['HR@kas-erp.com', 'HR@kas.sa'],
+          reply_to: [supportFromEmail, 'support@kas.sa'],
           to: [recipient],
           subject,
           html,

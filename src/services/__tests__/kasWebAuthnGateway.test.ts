@@ -63,7 +63,7 @@ describe('Server-Side Cloudflare Edge WebAuthn & Resend Activation OTP Gateway',
   let kv: ReturnType<typeof createInMemoryKv>;
   let dbBiometrics: Array<Record<string, unknown>>;
   let dbAuditLogs: Array<Record<string, unknown>>;
-  let sentResendEmails: Array<{ to: string[]; html: string }>;
+  let sentResendEmails: Array<{ from?: string; reply_to?: string[]; to: string[]; html: string }>;
 
   beforeEach(() => {
     kv = createInMemoryKv();
@@ -79,7 +79,12 @@ describe('Server-Side Cloudflare Edge WebAuthn & Resend Activation OTP Gateway',
 
         // Resend API mock
         if (url === 'https://api.resend.com/emails' && method === 'POST') {
-          const parsed = JSON.parse(String(init?.body || '{}')) as { to: string[]; html: string };
+          const parsed = JSON.parse(String(init?.body || '{}')) as {
+            from?: string;
+            reply_to?: string[];
+            to: string[];
+            html: string;
+          };
           sentResendEmails.push(parsed);
           return new Response(JSON.stringify({ id: 'resend-msg-1' }), { status: 200 });
         }
@@ -295,14 +300,19 @@ describe('Server-Side Cloudflare Edge WebAuthn & Resend Activation OTP Gateway',
   it('sends real hashed 6-digit Activation OTP via Resend, enforces 5-attempt lockout, and verifies accurately', async () => {
     const sendRes = await handleKasWebAuthnGateway({
       ...baseCtx(),
+      resendFromEmail: 'KAS Holding HR <HR@kas-erp.com>',
       method: 'POST',
       pathname: '/api/auth/activation-otp',
       body: { action: 'send', email: khalidEmail, fullName: 'خالد السليم' },
     });
     expect(sendRes.status).toBe(200);
     expect(sendRes.body.sent).toBe(true);
+    expect(sendRes.body.senderEmail).toBe('support@kas-erp.com');
     expect(JSON.stringify(sendRes.body)).not.toContain('482910');
     expect(sentResendEmails).toHaveLength(1);
+    expect(sentResendEmails[0].from).toBe('KAS Technical Support <support@kas-erp.com>');
+    expect(sentResendEmails[0].from?.toLowerCase()).not.toContain('hr@');
+    expect(sentResendEmails[0].reply_to).toEqual(['support@kas-erp.com', 'support@kas.sa']);
 
     // Extract the randomly generated 6-digit OTP from the dispatched Resend HTML email
     const otpMatch = sentResendEmails[0].html.match(/>\s*(\d{6})\s*</);

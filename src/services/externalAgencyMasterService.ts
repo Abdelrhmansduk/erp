@@ -14,6 +14,7 @@ import {
   validateStrongPasswordPolicy,
 } from '../config/kasEmployeePasswordHashes';
 import { decryptStoragePayload, encryptStoragePayload } from '../utils/securitySanitizers';
+import { authService } from './authService';
 
 export type RecruitmentSubsidiaryCode = 'SAF' | 'TOP' | 'YAQ' | 'DAR';
 
@@ -3562,21 +3563,41 @@ export async function dispatchViaEmailAndWhatsApp(
 
   if (params.channel === 'email' || params.channel === 'both') {
     const cleanRecipientEmail = String(params.recipientEmail || '').trim();
+    const activeEmp = authService.getCurrentUser();
+    const effectiveFollowupSenderEmail =
+      params.senderEmail || activeEmp?.email || 'followup@kas.sa';
+    const effectiveFollowupSenderName =
+      params.senderName ||
+      (activeEmp?.full_name
+        ? `${activeEmp.full_name} — ${activeEmp.role || 'قسم المتابعة الخارجية'}`
+        : 'قسم المتابعة الخارجية — مجموعة خالد السليم');
     if (cleanRecipientEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecipientEmail) && typeof fetch === 'function') {
       try {
+        let authHeaders: Record<string, string> = {};
+        if (!isDummySupabase) {
+          try {
+            const { data: sData } = await supabase.auth.getSession();
+            if (sData?.session?.access_token) {
+              authHeaders = { Authorization: `Bearer ${sData.session.access_token}` };
+            }
+          } catch {
+            // proceed with cookie
+          }
+        }
         const res = await fetch('/api/hr-email-send', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
+            mailScope: 'outbound_external',
             subject: params.subject,
             toEmails: [cleanRecipientEmail],
             ccEmails: params.ccEmails || [],
             htmlBody:
               params.htmlBody ||
-              buildMonochromeFollowupEmailHtml(params.subject, params.bodyText, params.senderName),
+              buildMonochromeFollowupEmailHtml(params.subject, params.bodyText, effectiveFollowupSenderName),
             plainTextBody: params.bodyText,
-            senderName: params.senderName || 'قسم المتابعة الخارجية — مجموعة خالد السليم',
-            senderEmail: params.senderEmail || 'followup@kas.sa',
+            senderName: effectiveFollowupSenderName,
+            senderEmail: effectiveFollowupSenderEmail,
             skipHrSignature: true,
             skipMandatoryCc: true,
           }),
@@ -3600,7 +3621,7 @@ export async function dispatchViaEmailAndWhatsApp(
       recipient_name: params.recipientName,
       recipient: cleanRecipientEmail,
       phone: cleanRecipientEmail || params.recipientPhone || '—',
-      channel: 'Email (HR@kas.sa)',
+      channel: `Email (${effectiveFollowupSenderEmail})`,
       template: params.templateName,
       subject: params.subject,
       content: params.bodyText,

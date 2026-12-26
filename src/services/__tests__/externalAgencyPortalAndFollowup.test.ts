@@ -345,7 +345,10 @@ describe('External Agencies Portal, 5-Sheet Musaned Follow-up Engine, Smart MRZ 
     expect(dispatchRes.loggedIds).toHaveLength(2);
     const sentLogs = await realErpDataStore.getRecords<any>('sent_messages', []);
     expect(sentLogs.some((m) => m.id === dispatchRes.loggedIds[0] && m.channel === 'WhatsApp')).toBe(true);
-    expect(sentLogs.some((m) => m.id === dispatchRes.loggedIds[1] && m.channel === 'Email (HR@kas.sa)')).toBe(true);
+    const emailLog = sentLogs.find((m) => m.id === dispatchRes.loggedIds[1]);
+    expect(emailLog).toBeDefined();
+    expect(emailLog?.channel).toMatch(/^Email \([^)]+@kas\.sa\)$/i);
+    expect(String(emailLog?.channel).toLowerCase()).not.toBe('email (hr@kas.sa)');
   });
 
   it('routes coordinator alerts smartly to Mahmoud Fouda & Islam Arafa and persists coordinator contact overrides', () => {

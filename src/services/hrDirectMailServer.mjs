@@ -400,6 +400,8 @@ export function buildServerLiveMimeMessage({
   liveMimeMessage,
   includeUnsentHeader = false,
   includeReemSignature = true,
+  senderName,
+  senderEmail,
 }) {
   if (typeof liveMimeMessage === 'string' && liveMimeMessage.trim().length > 80) {
     const cleaned = liveMimeMessage
@@ -471,10 +473,19 @@ export function buildServerLiveMimeMessage({
     messageId || `hr-kas-${Date.now()}-${crypto.randomBytes(4).toString('hex')}@kas.sa`
   ).replace(/[<>]/g, '');
 
+  const effectiveFromName =
+    sanitizeHeaderValue(senderName || '').replace(/"/g, '') || FIXED_HR_FROM_NAME;
+  const effectiveReplyAddr =
+    sanitizeHeaderValue(senderEmail || '') || FIXED_HR_FROM_EMAIL;
+  const effectiveFromAddr =
+    includeReemSignature === false && effectiveReplyAddr.includes('@')
+      ? effectiveReplyAddr
+      : FIXED_HR_FROM_EMAIL;
+
   const lines = [
     ...(includeUnsentHeader ? ['X-Unsent: 1'] : []),
-    `From: "${FIXED_HR_FROM_NAME}" <${FIXED_HR_FROM_EMAIL}>`,
-    `Reply-To: "${FIXED_HR_FROM_NAME}" <${FIXED_HR_FROM_EMAIL}>`,
+    `From: "${effectiveFromName}" <${effectiveFromAddr}>`,
+    `Reply-To: "${effectiveFromName}" <${effectiveReplyAddr}>`,
     `To: ${toEmails.join(', ')}`,
     `Cc: ${ccEmails.join(', ')}`,
     `Subject: ${encodedSubject}`,
@@ -820,6 +831,9 @@ export async function sendViaDirectSmtp({
   inlineLogoBase64,
   attachments,
   liveMimeMessage,
+  senderName,
+  senderEmail,
+  skipHrSignature = false,
   verifyOnly = false,
 }) {
   const host = sanitizeHeaderValue(config.smtpHost || 'smtp.office365.com');
@@ -929,7 +943,10 @@ export async function sendViaDirectSmtp({
       inlineLogoBase64,
       attachments,
       messageId,
-      liveMimeMessage,
+      liveMimeMessage: skipHrSignature ? undefined : liveMimeMessage,
+      includeReemSignature: !skipHrSignature,
+      senderName,
+      senderEmail,
     });
 
     const stuffed = dotStuffMime(mimePayload);

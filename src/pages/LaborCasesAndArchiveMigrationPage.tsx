@@ -35,6 +35,7 @@ import {
   type Worker360DossierRecord,
 } from '../services/advancedRecruitmentOperationsEngine';
 import { authService } from '../services/authService';
+import { resolveEmployeeClassification } from '../services/employeeDataScopeEngine';
 import { formatSaudiRiyal } from '../utils/saudiRiyal';
 
 export type LaborCasesAndArchiveTabId =
@@ -112,14 +113,21 @@ function openDossierPrintWindow(title: string, html: string): void {
 
 export const LaborCasesAndArchiveMigrationPage: React.FC<Props> = ({ initialTab }) => {
   const { activeCompanyId } = useCompany();
+  const currentUser = authService.getCurrentUser();
+  const empCls = useMemo(() => resolveEmployeeClassification(currentUser), [currentUser]);
+  const lockedSub: RecruitmentSubsidiaryId | null =
+    empCls.isSingleCompanyLocked && empCls.companyId !== 'KAS'
+      ? normalizeRecCompanyId(empCls.companyId)
+      : null;
+
   const [selectedSub, setSelectedSub] = useState<RecruitmentSubsidiaryId>(() =>
-    normalizeRecCompanyId(activeCompanyId)
+    lockedSub || normalizeRecCompanyId(activeCompanyId)
   );
   const [activeTab, setActiveTab] = useState<LaborCasesAndArchiveTabId>(
     initialTab || 'ministry-labor-cases'
   );
   const [store, setStore] = useState<AdvancedRecruitmentStoreSnapshot>(() =>
-    loadAdvancedRecruitmentSnapshot(normalizeRecCompanyId(activeCompanyId))
+    loadAdvancedRecruitmentSnapshot(lockedSub || normalizeRecCompanyId(activeCompanyId))
   );
   const [banner, setBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
@@ -133,10 +141,14 @@ export const LaborCasesAndArchiveMigrationPage: React.FC<Props> = ({ initialTab 
   }, [initialTab]);
 
   useEffect(() => {
+    if (lockedSub) {
+      setSelectedSub(lockedSub);
+      return;
+    }
     if (activeCompanyId && activeCompanyId !== 'all' && activeCompanyId !== 'KAS') {
       setSelectedSub(normalizeRecCompanyId(activeCompanyId));
     }
-  }, [activeCompanyId]);
+  }, [activeCompanyId, lockedSub]);
 
   useEffect(() => {
     let mounted = true;
@@ -515,13 +527,16 @@ export const LaborCasesAndArchiveMigrationPage: React.FC<Props> = ({ initialTab 
     }
   };
 
-  const navTabs: Array<{ id: LaborCasesAndArchiveTabId; label: string }> = [
-    { id: 'ministry-labor-cases', label: 'القضايا الرسمية ووحدة الدعم والحماية (تصعيد 5/10 أيام)' },
-    { id: 'worker-360-dossier', label: 'ملف العاملة الموحّد 360° (20 قسماً وخصوصية الطباعة)' },
-    { id: 'shelter-staff-and-docs', label: 'مشرفو الإيواء • الترحيل • تنبيهات مستندات المنشأة' },
-    { id: 'saudi-sms-tracking', label: 'بوابات الرسائل السعودية (Mora / mobile.net.sa)' },
-    { id: 'historical-archive-migration', label: 'معالج استيراد وترحيل الأرشيف التشغيلي السابق' },
+  const allNavTabs: Array<{ id: LaborCasesAndArchiveTabId; href: string; label: string }> = [
+    { id: 'ministry-labor-cases', href: 'ministry-labor-cases', label: 'القضايا الرسمية ووحدة الدعم والحماية (تصعيد 5/10 أيام)' },
+    { id: 'worker-360-dossier', href: 'worker-360-dossier', label: 'ملف العاملة الموحّد 360° (20 قسماً وخصوصية الطباعة)' },
+    { id: 'shelter-staff-and-docs', href: 'shelter-staff-facility-docs', label: 'مشرفو الإيواء • الترحيل • تنبيهات مستندات المنشأة' },
+    { id: 'saudi-sms-tracking', href: 'saudi-sms-gateways', label: 'بوابات الرسائل السعودية (Mora / mobile.net.sa)' },
+    { id: 'historical-archive-migration', href: 'archive-migration-wizard', label: 'معالج استيراد وترحيل الأرشيف التشغيلي السابق' },
   ];
+  const navTabs = currentUser
+    ? allNavTabs.filter((t) => authService.isTabAuthorizedForUser(currentUser, t.href))
+    : allNavTabs;
 
   return (
     <div className="min-h-screen bg-[#ffffff] text-[#141414] p-4 md:p-6 space-y-6" dir="rtl">
@@ -540,28 +555,34 @@ export const LaborCasesAndArchiveMigrationPage: React.FC<Props> = ({ initialTab 
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 bg-[#ffffff] p-1.5 rounded-full border border-[#e0e0e0]">
-          {(['SAF', 'TOP', 'YAQ', 'DAR'] as RecruitmentSubsidiaryId[]).map((sub) => (
-            <button
-              key={sub}
-              type="button"
-              onClick={() => setSelectedSub(sub)}
-              className={`px-4 py-2 rounded-full text-xs font-bold cursor-pointer ${
-                selectedSub === sub
-                  ? 'bg-[#141414] text-[#ffffff]'
-                  : 'text-[#707070] hover:text-[#141414]'
-              }`}
-            >
-              {sub === 'SAF'
-                ? 'السفير الماسي'
-                : sub === 'TOP'
-                ? 'توباز'
-                : sub === 'YAQ'
-                ? 'ياقوت نجد'
-                : 'دار الرواد'}
-            </button>
-          ))}
-        </div>
+        {lockedSub ? (
+          <div className="px-4 py-2 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold">
+            {SUBSIDIARY_META[lockedSub].nameAr} ({empCls.jobTitleAr})
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#ffffff] p-1.5 rounded-full border border-[#e0e0e0]">
+            {(['SAF', 'TOP', 'YAQ', 'DAR'] as RecruitmentSubsidiaryId[]).map((sub) => (
+              <button
+                key={sub}
+                type="button"
+                onClick={() => setSelectedSub(sub)}
+                className={`px-4 py-2 rounded-full text-xs font-bold cursor-pointer ${
+                  selectedSub === sub
+                    ? 'bg-[#141414] text-[#ffffff]'
+                    : 'text-[#707070] hover:text-[#141414]'
+                }`}
+              >
+                {sub === 'SAF'
+                  ? 'السفير الماسي'
+                  : sub === 'TOP'
+                  ? 'توباز'
+                  : sub === 'YAQ'
+                  ? 'ياقوت نجد'
+                  : 'دار الرواد'}
+              </button>
+            ))}
+          </div>
+        )}
       </header>
 
       {banner && (

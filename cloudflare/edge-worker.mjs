@@ -48,8 +48,6 @@ const EDGE_ADMIN_EMAILS = new Set([
 ]);
 
 const EDGE_SHARED_CORPORATE_SENDERS = new Set([
-  'hr@kas.sa',
-  'hr@kas-erp.com',
   'shelter@kas.sa',
   'followup@kas.sa',
 ]);
@@ -1674,8 +1672,8 @@ export default {
         configured: hasResend,
         activeProvider: hasResend ? 'resend' : 'none',
         provider: hasResend ? 'resend' : 'none',
-        fromEmail: 'HR@kas.sa',
-        fromName: 'Human Resources Department',
+        fromEmail: session.email || 'HR@kas.sa',
+        fromName: session.email && session.email.toLowerCase() !== 'hr@kas.sa' ? session.email.split('@')[0] : 'Human Resources Department',
         mandatoryCc: '',
         optionalExecutiveCc: '',
         smtpHost: '',
@@ -1788,17 +1786,32 @@ export default {
           `${url.origin}/logos/khalid-alsulaim-trading-group.png`
         );
 
-        const requestedSenderEmail = String(body?.senderEmail || body?.replyTo || '')
+        const rawRequestedSenderEmail = String(body?.senderEmail || body?.replyTo || '')
           .trim()
           .toLowerCase()
           .replace(/[\r\n]/g, '');
+        const isHrOrAdminSession =
+          session.email === 'hr@kas.sa' ||
+          session.email === 'a.alanazi@kas.sa' ||
+          session.departmentId === 'hr' ||
+          EDGE_ADMIN_EMAILS.has(session.email);
+        const isRequestedHrAlias =
+          rawRequestedSenderEmail === 'hr@kas.sa' || rawRequestedSenderEmail === 'hr@kas-erp.com';
+
+        // Never let a non-HR employee accidentally send under HR@kas.sa; rewrite to their own authenticated email
+        const requestedSenderEmail =
+          isRequestedHrAlias && !isHrOrAdminSession ? session.email : rawRequestedSenderEmail;
+
         if (requestedSenderEmail) {
           const isSelf = requestedSenderEmail === session.email;
+          const isAllowedHrAlias = isRequestedHrAlias && isHrOrAdminSession;
           const isAllowedSharedAlias =
             session.email.endsWith('@kas.sa') &&
             EDGE_SHARED_CORPORATE_SENDERS.has(requestedSenderEmail);
-          const isPrivilegedAdmin = EDGE_ADMIN_EMAILS.has(session.email) && requestedSenderEmail.endsWith('@kas.sa');
-          if (!isSelf && !isAllowedSharedAlias && !isPrivilegedAdmin) {
+          const isPrivilegedAdmin =
+            EDGE_ADMIN_EMAILS.has(session.email) &&
+            (requestedSenderEmail.endsWith('@kas.sa') || requestedSenderEmail.endsWith('@kas-erp.com'));
+          if (!isSelf && !isAllowedHrAlias && !isAllowedSharedAlias && !isPrivilegedAdmin) {
             return jsonResponse(
               {
                 ok: false,
@@ -1811,20 +1824,26 @@ export default {
         }
 
         const effectiveSenderEmail = requestedSenderEmail || session.email || 'HR@kas-erp.com';
-        const requestedSenderName = String(body?.senderName || '')
+        const rawRequestedSenderName = String(body?.senderName || '')
           .replace(/[<>"\r\n]/g, '')
           .trim()
           .slice(0, 120);
+        const requestedSenderName =
+          !isHrOrAdminSession && /Human Resources|الموارد البشرية/i.test(rawRequestedSenderName)
+            ? `${effectiveSenderEmail.split('@')[0]} - KAS Group`
+            : rawRequestedSenderName;
         const senderLocalPart = effectiveSenderEmail
           .split('@')[0]
           .replace(/[^a-zA-Z0-9._+-]/g, '')
           .toLowerCase();
+        const configuredFromMatch = String(env.RESEND_FROM_EMAIL || '').match(/@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+        const verifiedResendDomain = configuredFromMatch ? configuredFromMatch[1].toLowerCase() : 'kas-erp.com';
         const verifiedSenderAddr = senderLocalPart
-          ? `${senderLocalPart}@kas-erp.com`
-          : 'HR@kas-erp.com';
+          ? `${senderLocalPart}@${verifiedResendDomain}`
+          : `noreply@${verifiedResendDomain}`;
         const fromAddr = senderLocalPart
           ? `${requestedSenderName || 'KAS Holding Group'} <${verifiedSenderAddr}>`
-          : env.RESEND_FROM_EMAIL || 'KAS Holding HR <HR@kas-erp.com>';
+          : env.RESEND_FROM_EMAIL || `KAS Holding Group <${verifiedSenderAddr}>`;
 
         const replyToSet = new Set([verifiedSenderAddr]);
         if (effectiveSenderEmail && emailRegex.test(effectiveSenderEmail)) {
@@ -3668,7 +3687,10 @@ export default {
           // eslint-disable-next-line no-undef
           verifyPasswordFn: typeof kasBridgeVerifyPassword === 'function' ? kasBridgeVerifyPassword : null,
           resendApiKey: env.RESEND_API_KEY || '',
-          resendFromEmail: env.RESEND_FROM_EMAIL || 'KAS Holding Security <HR@kas-erp.com>',
+          resendFromEmail:
+            env.RESEND_SUPPORT_EMAIL ||
+            env.RESEND_FROM_EMAIL ||
+            'KAS Technical Support <support@kas-erp.com>',
         });
         const extraHeaders = {};
         if (path === '/api/webauthn/login/verify' && out.status === 200 && out.body?.verified) {

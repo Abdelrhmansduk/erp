@@ -55,6 +55,7 @@ import {
 } from '../services/advancedRecruitmentOperationsEngine';
 import { realErpDataStore } from '../services/realErpDataStore';
 import { authService } from '../services/authService';
+import { resolveEmployeeClassification } from '../services/employeeDataScopeEngine';
 import { formatSaudiRiyal } from '../utils/saudiRiyal';
 
 export type AdvancedRecruitmentTabId =
@@ -134,18 +135,25 @@ function openCleanPrintDocument(title: string, bodyHtml: string): void {
 
 export const AdvancedRecruitmentSuitePage: React.FC<Props> = ({ initialTab }) => {
   const { activeCompanyId } = useCompany();
+  const currentUser = authService.getCurrentUser();
+  const empCls = useMemo(() => resolveEmployeeClassification(currentUser), [currentUser]);
+  const lockedSub: RecruitmentSubsidiaryId | null =
+    empCls.isSingleCompanyLocked && empCls.companyId !== 'KAS'
+      ? normalizeRecCompanyId(empCls.companyId)
+      : null;
+
   const [selectedSub, setSelectedSub] = useState<RecruitmentSubsidiaryId>(() =>
-    normalizeRecCompanyId(activeCompanyId)
+    lockedSub || normalizeRecCompanyId(activeCompanyId)
   );
   const [activeTab, setActiveTab] = useState<AdvancedRecruitmentTabId>(
     initialTab || 'mediation-offers'
   );
   const [store, setStore] = useState<AdvancedRecruitmentStoreSnapshot>(() =>
-    loadAdvancedRecruitmentSnapshot(normalizeRecCompanyId(activeCompanyId))
+    loadAdvancedRecruitmentSnapshot(lockedSub || normalizeRecCompanyId(activeCompanyId))
   );
   const [banner, setBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [dossierLogs, setDossierLogs] = useState<Record<string, ContractDossierExtraLog>>(() =>
-    loadContractDossierLogs(normalizeRecCompanyId(activeCompanyId))
+    loadContractDossierLogs(lockedSub || normalizeRecCompanyId(activeCompanyId))
   );
 
   const currentUserName = useMemo(() => {
@@ -158,10 +166,14 @@ export const AdvancedRecruitmentSuitePage: React.FC<Props> = ({ initialTab }) =>
   }, [initialTab]);
 
   useEffect(() => {
+    if (lockedSub) {
+      setSelectedSub(lockedSub);
+      return;
+    }
     if (activeCompanyId && activeCompanyId !== 'all' && activeCompanyId !== 'KAS') {
       setSelectedSub(normalizeRecCompanyId(activeCompanyId));
     }
-  }, [activeCompanyId]);
+  }, [activeCompanyId, lockedSub]);
 
   useEffect(() => {
     let mounted = true;
@@ -1132,14 +1144,17 @@ export const AdvancedRecruitmentSuitePage: React.FC<Props> = ({ initialTab }) =>
     );
   };
 
-  const navTabs: Array<{ id: AdvancedRecruitmentTabId; label: string }> = [
-    { id: 'mediation-offers', label: 'عروض الاستقدام وحاسبة خصم المدير (3 أنماط)' },
-    { id: 'granular-followup', label: 'المتابعة الدقيقة (11 مرحلة + Go Signal + البدائل)' },
-    { id: 'agent-transmittals', label: 'إرساليات العقود للوكلاء (Transmittal)' },
-    { id: 'contract-19-dossier', label: 'ملف العقد (19 قسماً) والنماذج الـ 9 ورابط الاختيار' },
-    { id: 'templates-and-reports', label: 'محرّر القوالب {{Mustache}} ومنشئ التقارير' },
-    { id: 'warranty-quality-penalties', label: 'الضمان المتقدم • الجودة 10/10 • تعميد الاسترجاع' },
+  const allNavTabs: Array<{ id: AdvancedRecruitmentTabId; href: string; label: string }> = [
+    { id: 'mediation-offers', href: 'mediation-offers-pricing', label: 'عروض الاستقدام وحاسبة خصم المدير (3 أنماط)' },
+    { id: 'granular-followup', href: 'granular-followup-11', label: 'المتابعة الدقيقة (11 مرحلة + Go Signal + البدائل)' },
+    { id: 'agent-transmittals', href: 'agent-transmittals', label: 'إرساليات العقود للوكلاء (Transmittal)' },
+    { id: 'contract-19-dossier', href: 'contract-19-dossier', label: 'ملف العقد (19 قسماً) والنماذج الـ 9 ورابط الاختيار' },
+    { id: 'templates-and-reports', href: 'custom-templates-reports', label: 'محرّر القوالب {{Mustache}} ومنشئ التقارير' },
+    { id: 'warranty-quality-penalties', href: 'warranty-quality-refunds', label: 'الضمان المتقدم • الجودة 10/10 • تعميد الاسترجاع' },
   ];
+  const navTabs = currentUser
+    ? allNavTabs.filter((t) => authService.isTabAuthorizedForUser(currentUser, t.href))
+    : allNavTabs;
 
   return (
     <div className="min-h-screen bg-[#ffffff] text-[#141414] p-4 md:p-6 space-y-6" dir="rtl">
@@ -1158,29 +1173,35 @@ export const AdvancedRecruitmentSuitePage: React.FC<Props> = ({ initialTab }) =>
           </p>
         </div>
 
-        {/* Subsidiary Switcher */}
-        <div className="flex flex-wrap items-center gap-1.5 bg-[#ffffff] p-1.5 rounded-full border border-[#e0e0e0]">
-          {(['SAF', 'TOP', 'YAQ', 'DAR'] as RecruitmentSubsidiaryId[]).map((sub) => (
-            <button
-              key={sub}
-              type="button"
-              onClick={() => setSelectedSub(sub)}
-              className={`px-4 py-2 rounded-full text-xs font-bold transition-colors cursor-pointer ${
-                selectedSub === sub
-                  ? 'bg-[#141414] text-[#ffffff]'
-                  : 'bg-transparent text-[#707070] hover:text-[#141414]'
-              }`}
-            >
-              {sub === 'SAF'
-                ? 'السفير الماسي'
-                : sub === 'TOP'
-                ? 'توباز'
-                : sub === 'YAQ'
-                ? 'ياقوت نجد'
-                : 'دار الرواد'}
-            </button>
-          ))}
-        </div>
+        {/* Subsidiary Switcher (hidden & locked for single-company employees) */}
+        {lockedSub ? (
+          <div className="px-4 py-2 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold">
+            {SUBSIDIARY_META[lockedSub].nameAr} ({empCls.jobTitleAr})
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#ffffff] p-1.5 rounded-full border border-[#e0e0e0]">
+            {(['SAF', 'TOP', 'YAQ', 'DAR'] as RecruitmentSubsidiaryId[]).map((sub) => (
+              <button
+                key={sub}
+                type="button"
+                onClick={() => setSelectedSub(sub)}
+                className={`px-4 py-2 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                  selectedSub === sub
+                    ? 'bg-[#141414] text-[#ffffff]'
+                    : 'bg-transparent text-[#707070] hover:text-[#141414]'
+                }`}
+              >
+                {sub === 'SAF'
+                  ? 'السفير الماسي'
+                  : sub === 'TOP'
+                  ? 'توباز'
+                  : sub === 'YAQ'
+                  ? 'ياقوت نجد'
+                  : 'دار الرواد'}
+              </button>
+            ))}
+          </div>
+        )}
       </header>
 
       {banner && (

@@ -35,6 +35,10 @@ import { useModalEscape } from '../hooks/useModalEscape';
 import { useCompany } from '../contexts/CompanyContext';
 import { useAppStore } from '../stores/appStore';
 import { authService } from '../services/authService';
+import {
+  canAccessMarketingAndClientsDomain,
+  isCreativeStudioOnlyStaff,
+} from '../services/employeeDataScopeEngine';
 import { realErpDataStore } from '../services/realErpDataStore';
 import { ExportDropdown } from '../components/common/ExportDropdown';
 import { ExportPreviewModal } from '../components/common/ExportPreviewModal';
@@ -109,8 +113,14 @@ export const CrmMarketingHubPage: React.FC = () => {
   const storeActiveTab = useAppStore((s) => s.activeTab);
   const { addNotification, setActiveTab: setGlobalAppTab } = useAppStore();
   const currentUser = authService.getCurrentUser();
+  const isFullMoathOrAdminCrm = canAccessMarketingAndClientsDomain(currentUser);
+  const isStudioOnlyRole = isCreativeStudioOnlyStaff(currentUser);
 
-  const [activeTab, setActiveTab] = useState<HubTabId>(() => resolveInitialHubTab(storeActiveTab));
+  const [activeTab, setActiveTab] = useState<HubTabId>(() =>
+    isCreativeStudioOnlyStaff(authService.getCurrentUser())
+      ? 'studio'
+      : resolveInitialHubTab(storeActiveTab)
+  );
   const [campaigns, setCampaigns] = useState<CrmAdCampaign[]>(DEFAULT_CRM_CAMPAIGNS);
   const [leads, setLeads] = useState<CrmLead[]>(DEFAULT_CRM_LEADS);
   const [contentTasks, setContentTasks] = useState<CrmContentTask[]>(DEFAULT_CONTENT_TASKS);
@@ -1106,6 +1116,17 @@ export const CrmMarketingHubPage: React.FC = () => {
     };
   }, [activeTab, activeCompanyId, campaignPortfolio.items, pipelineForecast.scopedLeads, scopedContentTasks, scopedPromos, groupSites]);
 
+  if (currentUser && !isFullMoathOrAdminCrm && !isStudioOnlyRole) {
+    return (
+      <div className="max-w-lg mx-auto mt-16 bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-8 text-center space-y-3" dir="rtl">
+        <h2 className="text-lg font-bold text-[#141414]">قسم التسويق والعملاء مخصص حصرياً لأستاذ معاذ الخضر</h2>
+        <p className="text-xs text-[#707070] leading-relaxed">
+          حسب تصنيف الموظفين وصلاحيات المنظومة، لا يظهر قسم التسويق والعملاء إلا لمسؤول الدعاية والتسويق وعلاقات العملاء (أ. معاذ عبدالكريم الخضر) والإدارة التنفيذية.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6" dir="rtl">
       {/* Mobbin Clean Executive Header */}
@@ -1117,39 +1138,49 @@ export const CrmMarketingHubPage: React.FC = () => {
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap mb-1.5">
               <span className="px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#ffffff] border border-[#e0e0e0] text-[#141414]">
-                CRM, PAID ADS & CREATIVE COMMAND
+                {isStudioOnlyRole ? 'CREATIVE & CONTENT STUDIO' : 'CRM, PAID ADS & CREATIVE COMMAND'}
               </span>
-              <span className="px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#0066ff] text-white">
-                مؤشر جودة القياس: {signalReadiness.score}/100 ({signalReadiness.verdict})
-              </span>
+              {isFullMoathOrAdminCrm && (
+                <span className="px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#0066ff] text-white">
+                  مؤشر جودة القياس: {signalReadiness.score}/100 ({signalReadiness.verdict})
+                </span>
+              )}
             </div>
             <h1 className="text-lg sm:text-2xl font-bold text-[#141414] m-0 leading-snug">
-              منظومة إدارة العملاء والتسويق والإعلانات الموحدة.
+              {isStudioOnlyRole
+                ? 'استوديو التصميم وصناعة المحتوى الإعلاني.'
+                : 'منظومة إدارة العملاء والتسويق والإعلانات الموحدة.'}
             </h1>
             <p className="text-xs text-[#707070] mt-1 mb-0 leading-relaxed">
-              بوابة أ. معاذ عبدالكريم الخضر وفريق التسويق — إدارة حملات سناب شات وتيك توك وجوجل، خط أنابيب المبيعات المرجّح، واستوديو المحتوى المتوافق مع نظام PDPL السعودي
+              {isStudioOnlyRole
+                ? `نطاق الوظيفة (${currentUser?.role || 'استوديو التصميم'}): إدارة مهام المحتوى المرئي والتصميم الإبداعي دون صلاحية الاطلاع على سجل العملاء.`
+                : 'بوابة أ. معاذ عبدالكريم الخضر — إدارة العملاء، حملات سناب شات وتيك توك وجوجل، خط أنابيب المبيعات المرجّح، واستوديو المحتوى المتوافق مع نظام PDPL السعودي'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowCampaignModal(true)}
-            className="px-4 py-2 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#262626] transition-colors cursor-pointer"
-          >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span>حملة إعلانية جديدة</span>
-          </button>
+          {isFullMoathOrAdminCrm && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowCampaignModal(true)}
+                className="px-4 py-2 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#262626] transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>حملة إعلانية جديدة</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setShowLeadModal(true)}
-            className="px-4 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] transition-colors cursor-pointer"
-          >
-            <Users className="w-4 h-4 shrink-0" />
-            <span>+ فرصة بيعية (Lead)</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setShowLeadModal(true)}
+                className="px-4 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] transition-colors cursor-pointer"
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                <span>+ فرصة بيعية (Lead)</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -1160,14 +1191,16 @@ export const CrmMarketingHubPage: React.FC = () => {
             <span>+ مهمة استوديو إعلاني</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowContractExtractorModal(true)}
-            className="px-4 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] transition-colors cursor-pointer"
-          >
-            <FileSpreadsheet className="w-4 h-4 shrink-0" />
-            <span>استخلاص وتوزيع عقد مساند (PDF)</span>
-          </button>
+          {isFullMoathOrAdminCrm && (
+            <button
+              type="button"
+              onClick={() => setShowContractExtractorModal(true)}
+              className="px-4 py-2 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[#141414] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[#141414] transition-colors cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span>استخلاص وتوزيع عقد مساند (PDF)</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1221,7 +1254,8 @@ export const CrmMarketingHubPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Top 4 Executive KPI Cards — clickable for full drill-down details */}
+      {/* Top 4 Executive KPI Cards — exclusively visible to Moath & Executive Admins */}
+      {isFullMoathOrAdminCrm && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <button
           type="button"
@@ -1282,19 +1316,22 @@ export const CrmMarketingHubPage: React.FC = () => {
           <div className="text-[10px] font-bold text-[#141414] mt-2 underline">عرض التفاصيل ←</div>
         </button>
       </div>
+      )}
 
-      {/* 5 Skill-Driven Sub-Navigation Pills */}
+      {/* Role-Scoped Sub-Navigation Pills */}
       <div className="flex items-center gap-2 flex-wrap p-1.5 rounded-full bg-[#f3f3f3] border border-[#e0e0e0] w-fit">
         {[
-          { id: 'overview' as const, label: '١. قيادة AARRR وجودة القياس والميزانية', icon: Calculator },
-          { id: 'campaigns' as const, label: `٢. محلل الحملات الممولة والـ ROAS (${campaignPortfolio.items.length})`, icon: Megaphone },
-          { id: 'pipeline' as const, label: `٣. خط أنابيب المبيعات Kanban (${pipelineForecast.scopedLeads.length})`, icon: Target },
-          { id: 'studio' as const, label: `٤. استوديو المحتوى والـ 8 زوايا (${scopedContentTasks.length})`, icon: Sparkles },
-          { id: 'referrals' as const, label: `٥. العروض وإعادة الاستهداف والإحالات (${scopedPromos.length})`, icon: Award },
-          { id: 'ai-studio' as const, label: '٦. الذكاء الاصطناعي وتوليد المحتوى والتحليل', icon: Brain },
-          { id: 'group-sites' as const, label: `٧. مواقع المجموعة والمنصة التحليلية (${groupSites.length})`, icon: Globe },
-          { id: 'voice-center' as const, label: '٨. مركز الاتصال الذكي للاستقدام', icon: PhoneCall },
-        ].map((t) => {
+          { id: 'overview' as const, label: '١. قيادة AARRR وجودة القياس والميزانية', icon: Calculator, moathOnly: true },
+          { id: 'campaigns' as const, label: `٢. محلل الحملات الممولة والـ ROAS (${campaignPortfolio.items.length})`, icon: Megaphone, moathOnly: true },
+          { id: 'pipeline' as const, label: `٣. خط أنابيب المبيعات Kanban (${pipelineForecast.scopedLeads.length})`, icon: Target, moathOnly: true },
+          { id: 'studio' as const, label: `٤. استوديو المحتوى والـ 8 زوايا (${scopedContentTasks.length})`, icon: Sparkles, moathOnly: false },
+          { id: 'referrals' as const, label: `٥. العروض وإعادة الاستهداف والإحالات (${scopedPromos.length})`, icon: Award, moathOnly: true },
+          { id: 'ai-studio' as const, label: '٦. الذكاء الاصطناعي وتوليد المحتوى والتحليل', icon: Brain, moathOnly: false },
+          { id: 'group-sites' as const, label: `٧. مواقع المجموعة والمنصة التحليلية (${groupSites.length})`, icon: Globe, moathOnly: true },
+          { id: 'voice-center' as const, label: '٨. مركز الاتصال الذكي للاستقدام', icon: PhoneCall, moathOnly: true },
+        ]
+          .filter((t) => isFullMoathOrAdminCrm || !t.moathOnly)
+          .map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
           return (

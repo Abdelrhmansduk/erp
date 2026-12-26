@@ -21,6 +21,23 @@ import { decryptStoragePayload, encryptStoragePayload } from '../utils/securityS
 import { erpIndexedStorage } from './storage/erpIndexedStorage';
 import { SUPABASE_TABLE_COLUMNS } from './supabaseTableColumns';
 import { getCachedDeviceTelemetry } from './deviceTelemetryService';
+import {
+  filterErpRecordsForEmployeeScope,
+  resolveEmployeeClassification,
+  type MinimalScopedUser,
+} from './employeeDataScopeEngine';
+
+function getActiveSessionUserForScope(): MinimalScopedUser | null {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = decryptStoragePayload(localStorage.getItem('ALSULAIM_AUTH_USER'));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as MinimalScopedUser;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 const STORAGE_PREFIX = 'ALSULAIM_ERP_DB_V1_';
 const DATA_MODE_KEY = 'ALSULAIM_ERP_DATA_MODE';
@@ -2569,12 +2586,19 @@ export const realErpDataStore = {
     initialSeed: T[] = [],
     companyId?: string
   ): Promise<T[]> {
-    const activeCompany =
+    const sessionUser = getActiveSessionUserForScope();
+    const sessionCls = sessionUser ? resolveEmployeeClassification(sessionUser) : null;
+    const rawRequestedCompany =
       companyId ||
       (typeof window !== 'undefined'
         ? decryptStoragePayload(localStorage.getItem('alsulaim_active_company'))
         : null) ||
       undefined;
+    // Enforce strict company lock for single-company employees (`SAF`, `TOP`, `YAQ`, `DAR`, `KAS`)
+    const activeCompany =
+      sessionCls && sessionCls.isSingleCompanyLocked
+        ? sessionCls.companyId
+        : rawRequestedCompany;
 
     const isTestOrDemo = import.meta.env.MODE === 'test' || getDataMode() === 'demo_preview';
     const supabaseTable = resolveSupabaseTableName(entityKey);
@@ -2607,7 +2631,7 @@ export const realErpDataStore = {
           activeCompany
         );
         if (mergedCached.length > 0 || initialSeed.length === 0) {
-          return mergedCached;
+          return filterErpRecordsForEmployeeScope(entityKey, mergedCached, sessionUser);
         }
       } else {
         try {
@@ -2672,7 +2696,7 @@ export const realErpDataStore = {
                   syncEmployeeMirrorStore(entityKey, merged);
                 }
               }
-              return merged;
+              return filterErpRecordsForEmployeeScope(entityKey, merged, sessionUser);
             }
           }
         } catch (e) {
@@ -2701,11 +2725,12 @@ export const realErpDataStore = {
       localData = getLocalStore<T>(entityKey, initialSeed);
     }
     if (activeCompany && normalizeStoreCompanyScope(activeCompany) !== 'ALL') {
-      return localData.filter((item: any) =>
+      const companyFiltered = localData.filter((item: any) =>
         recordMatchesCompanyScope(item, activeCompany, supabaseTable)
       );
+      return filterErpRecordsForEmployeeScope(entityKey, companyFiltered, sessionUser);
     }
-    return localData;
+    return filterErpRecordsForEmployeeScope(entityKey, localData, sessionUser);
   },
 
   /**

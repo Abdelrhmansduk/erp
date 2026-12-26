@@ -32,6 +32,7 @@ import {
   type RecruitmentSubsidiaryId,
 } from '../services/advancedRecruitmentOperationsEngine';
 import { authService } from '../services/authService';
+import { resolveEmployeeClassification } from '../services/employeeDataScopeEngine';
 import { formatSaudiRiyal } from '../utils/saudiRiyal';
 
 export type RentalAndContractFinanceTabId =
@@ -77,14 +78,21 @@ function openPrintVoucher(title: string, html: string): void {
 
 export const AdvancedRentalAndContractFinancePage: React.FC<Props> = ({ initialTab }) => {
   const { activeCompanyId } = useCompany();
+  const currentUser = authService.getCurrentUser();
+  const empCls = useMemo(() => resolveEmployeeClassification(currentUser), [currentUser]);
+  const lockedSub: RecruitmentSubsidiaryId | null =
+    empCls.isSingleCompanyLocked && empCls.companyId !== 'KAS'
+      ? normalizeRecCompanyId(empCls.companyId)
+      : null;
+
   const [selectedSub, setSelectedSub] = useState<RecruitmentSubsidiaryId>(() =>
-    normalizeRecCompanyId(activeCompanyId)
+    lockedSub || normalizeRecCompanyId(activeCompanyId)
   );
   const [activeTab, setActiveTab] = useState<RentalAndContractFinanceTabId>(
     initialTab || 'rental-13-sla'
   );
   const [store, setStore] = useState<AdvancedRecruitmentStoreSnapshot>(() =>
-    loadAdvancedRecruitmentSnapshot(normalizeRecCompanyId(activeCompanyId))
+    loadAdvancedRecruitmentSnapshot(lockedSub || normalizeRecCompanyId(activeCompanyId))
   );
   const [banner, setBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [completedSlaSteps, setCompletedSlaSteps] = useState<number[]>([1, 2, 3]);
@@ -99,10 +107,14 @@ export const AdvancedRentalAndContractFinancePage: React.FC<Props> = ({ initialT
   }, [initialTab]);
 
   useEffect(() => {
+    if (lockedSub) {
+      setSelectedSub(lockedSub);
+      return;
+    }
     if (activeCompanyId && activeCompanyId !== 'all' && activeCompanyId !== 'KAS') {
       setSelectedSub(normalizeRecCompanyId(activeCompanyId));
     }
-  }, [activeCompanyId]);
+  }, [activeCompanyId, lockedSub]);
 
   useEffect(() => {
     let mounted = true;
@@ -471,13 +483,16 @@ export const AdvancedRentalAndContractFinancePage: React.FC<Props> = ({ initialT
     notify('تم إضافة شريحة العمولة التصاعدية بنجاح.');
   };
 
-  const navTabs: Array<{ id: RentalAndContractFinanceTabId; label: string }> = [
-    { id: 'rental-13-sla', label: 'تجهيز عمالة التشغيل (13 خطوة SLA) والعقود اليومية' },
-    { id: 'collection-renewal', label: 'رادار التحصيل والتجديد لعقود التشغيل' },
-    { id: 'contract-clearances-profit', label: 'مخالصات العقود الثلاثية • ربحية العقد • السيولة' },
-    { id: 'worker-salaries-installments', label: 'مسير رواتب العمالة • جدولة أقساط العقود' },
-    { id: 'commissions-productivity', label: 'شرائح العمولات التصاعدية • تقارير الإنتاجية الخمسة' },
+  const allNavTabs: Array<{ id: RentalAndContractFinanceTabId; href: string; label: string }> = [
+    { id: 'rental-13-sla', href: 'rental-13-sla', label: 'تجهيز عمالة التشغيل (13 خطوة SLA) والعقود اليومية' },
+    { id: 'collection-renewal', href: 'rental-collection-renewal', label: 'رادار التحصيل والتجديد لعقود التشغيل' },
+    { id: 'contract-clearances-profit', href: 'contract-clearances-profit', label: 'مخالصات العقود الثلاثية • ربحية العقد • السيولة' },
+    { id: 'worker-salaries-installments', href: 'worker-salaries-installments', label: 'مسير رواتب العمالة • جدولة أقساط العقود' },
+    { id: 'commissions-productivity', href: 'commissions-productivity', label: 'شرائح العمولات التصاعدية • تقارير الإنتاجية الخمسة' },
   ];
+  const navTabs = currentUser
+    ? allNavTabs.filter((t) => authService.isTabAuthorizedForUser(currentUser, t.href))
+    : allNavTabs;
 
   return (
     <div className="min-h-screen bg-[#ffffff] text-[#141414] p-4 md:p-6 space-y-6" dir="rtl">
@@ -496,28 +511,34 @@ export const AdvancedRentalAndContractFinancePage: React.FC<Props> = ({ initialT
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 bg-[#ffffff] p-1.5 rounded-full border border-[#e0e0e0]">
-          {(['SAF', 'TOP', 'YAQ', 'DAR'] as RecruitmentSubsidiaryId[]).map((sub) => (
-            <button
-              key={sub}
-              type="button"
-              onClick={() => setSelectedSub(sub)}
-              className={`px-4 py-2 rounded-full text-xs font-bold cursor-pointer ${
-                selectedSub === sub
-                  ? 'bg-[#141414] text-[#ffffff]'
-                  : 'text-[#707070] hover:text-[#141414]'
-              }`}
-            >
-              {sub === 'SAF'
-                ? 'السفير الماسي'
-                : sub === 'TOP'
-                ? 'توباز'
-                : sub === 'YAQ'
-                ? 'ياقوت نجد'
-                : 'دار الرواد'}
-            </button>
-          ))}
-        </div>
+        {lockedSub ? (
+          <div className="px-4 py-2 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold">
+            {SUBSIDIARY_META[lockedSub].nameAr} ({empCls.jobTitleAr})
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#ffffff] p-1.5 rounded-full border border-[#e0e0e0]">
+            {(['SAF', 'TOP', 'YAQ', 'DAR'] as RecruitmentSubsidiaryId[]).map((sub) => (
+              <button
+                key={sub}
+                type="button"
+                onClick={() => setSelectedSub(sub)}
+                className={`px-4 py-2 rounded-full text-xs font-bold cursor-pointer ${
+                  selectedSub === sub
+                    ? 'bg-[#141414] text-[#ffffff]'
+                    : 'text-[#707070] hover:text-[#141414]'
+                }`}
+              >
+                {sub === 'SAF'
+                  ? 'السفير الماسي'
+                  : sub === 'TOP'
+                  ? 'توباز'
+                  : sub === 'YAQ'
+                  ? 'ياقوت نجد'
+                  : 'دار الرواد'}
+              </button>
+            ))}
+          </div>
+        )}
       </header>
 
       {banner && (

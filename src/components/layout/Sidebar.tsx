@@ -11,6 +11,11 @@ import {
   COMPANY_AUTH_METADATA,
   resolveDepartmentAndCompany,
 } from '../../services/authService';
+import {
+  isCreativeStudioOnlyStaff,
+  isMoathMarketingClientsOwner,
+  isSidebarDepartmentAllowedForEmployee,
+} from '../../services/employeeDataScopeEngine';
 import { EmployeePhotoAvatar } from '../auth/EmployeePhotoAvatar';
 import { useModuleVisibility } from '../../hooks/useModuleVisibility';
 import {
@@ -347,13 +352,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return userCompanyUpper === item.exclusiveToCompany.toUpperCase();
     };
 
-    const filterLeafOrNode = (item: NavItem, ignoreSearchMatch = false): NavItem | null => {
+    const filterLeafOrNode = (item: NavItem, ignoreSearchMatch = false, depth = 0): NavItem | null => {
       if (!isItemCompanyAllowed(item)) return null;
+
+      // Enforce strict top-level department section isolation by employee classification & company
+      if (depth === 0 && !isAdminUser) {
+        // `dept-7-crm` (`7. العملاء والتسويق والإعلانات`) is STRICTLY exclusive to Moath (`m.alkhader.marketing@kas.sa`) + Executive Admins
+        if (item.id === 'dept-7-crm') {
+          if (!isSidebarDepartmentAllowedForEmployee(item.id, effectiveProfile, activeCompanyUpper)) {
+            return null;
+          }
+        } else if (!isSidebarDepartmentAllowedForEmployee(item.id, effectiveProfile, activeCompanyUpper)) {
+          const hasExplicitGrant =
+            grantedIds.has(item.id) ||
+            Boolean(item.href && grantedHrefs.has(item.href)) ||
+            Boolean(item.children?.some((c) => grantedIds.has(c.id) || (c.href && grantedHrefs.has(c.href))));
+          if (!hasExplicitGrant) {
+            return null;
+          }
+        }
+      }
 
       if (item.children && item.children.length > 0) {
         const selfMatches = query ? item.title.toLowerCase().includes(query) : false;
         const authorizedChildren = item.children
-          .map((child) => filterLeafOrNode(child, selfMatches || ignoreSearchMatch))
+          .map((child) => filterLeafOrNode(child, selfMatches || ignoreSearchMatch, depth + 1))
           .filter((child): child is NavItem => child !== null);
 
         if (authorizedChildren.length === 0) return null;
@@ -371,8 +394,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
 
     const authorizedList = visibleMenu
-      .map((item) => filterLeafOrNode(item))
+      .map((item) => filterLeafOrNode(item, false, 0))
       .filter((item): item is NavItem => item !== null);
+
+    // Creative design & video production staff (`nagati`, `m.almontaser`, etc.) see ONLY their studio workspace (never `dept-7-crm` / Customers)
+    if (
+      effectiveProfile &&
+      isCreativeStudioOnlyStaff(effectiveProfile) &&
+      !authorizedList.some((navItem) => itemContainsTab(navItem, 'marketing-studio')) &&
+      (!query || 'استوديو التصميم وصناعة المحتوى الإعلاني'.includes(query))
+    ) {
+      authorizedList.unshift({
+        id: 'creative-studio-only',
+        title: 'استوديو التصميم وصناعة المحتوى الإعلاني',
+        icon: 'Sparkles',
+        href: 'marketing-studio',
+      });
+    }
+
+    // Moath (`m.alkhader.marketing@kas.sa`) on Al-Safeer Al-Masi (`SAF`) gets direct shortcut to Al-Safeer Customers & Offers slice
+    if (
+      effectiveProfile &&
+      isMoathMarketingClientsOwner(effectiveProfile) &&
+      isActiveSafCompany &&
+      !authorizedList.some((navItem) => itemContainsTab(navItem, 'alsafeer-22-vault')) &&
+      (!query || 'مستودع عملاء وعروض السفير الماسي'.includes(query))
+    ) {
+      authorizedList.push({
+        id: 'moath-saf-customers-vault',
+        title: 'مستودع عملاء وعروض السفير الماسي',
+        icon: 'Database',
+        href: 'alsafeer-22-vault',
+      });
+    }
 
     // Always provide Employee Self-Service portal entry when not already present in authorizedList (including nested children)
     const hasProfileEntry = authorizedList.some((navItem) => itemContainsTab(navItem, 'profile'));

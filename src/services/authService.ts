@@ -71,6 +71,11 @@ import {
   verifyExternalAgencyCredentialsAsync,
   getExternalAgencyAccountsSync,
 } from './externalAgencyMasterService';
+import {
+  MOATH_EXCLUSIVE_CRM_AND_CLIENTS_TABS,
+  canAccessMarketingAndClientsDomain,
+  getAuthorizedAlSafeer22TablesForUser,
+} from './employeeDataScopeEngine';
 
 export {
   KAS_ALLOWED_EMPLOYEES,
@@ -219,7 +224,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'hr-employee-housing',
       'staff-housing',
       'corporate-mail',
-      'unified-communication',
       'profile',
     ],
   },
@@ -315,7 +319,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'group-dispatch',
       'recruitment-reports',
       'corporate-mail',
-      'unified-communication',
       'profile',
     ],
   },
@@ -360,7 +363,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'orders',
       'create-order',
       'corporate-mail',
-      'unified-communication',
       'profile',
     ],
   },
@@ -427,7 +429,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'data-import',
       'sent-messages',
       'corporate-mail',
-      'unified-communication',
       'profile',
     ],
   },
@@ -494,11 +495,8 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'reem-hr-emails',
       'hr-official-emails',
       'corporate-mail',
-      'unified-communication',
       'legal-compliance',
       'ess-self-service',
-      'corporate-mail',
-      'unified-communication',
       'profile',
     ],
   },
@@ -604,7 +602,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'fleet-compliance',
       'fleet-maintenance',
       'corporate-mail',
-      'unified-communication',
       'profile',
     ],
   },
@@ -638,7 +635,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'fleet-compliance',
       'fleet-maintenance',
       'corporate-mail',
-      'unified-communication',
       'profile',
     ],
   },
@@ -676,7 +672,6 @@ export const CORPORATE_DEPARTMENTS: Record<DepartmentId, DepartmentDefinition> =
       'government-hub',
       'gov-integration-hub',
       'corporate-mail',
-      'unified-communication',
       'profile',
     ],
   },
@@ -2271,6 +2266,27 @@ export const authService = {
         ? 'ALL'
         : overrideCompUpper || (officialKas?.company_id || profile.company_id || '').toUpperCase();
     const effectiveDefaultTab = officialKas?.defaultTab || profile.default_tab;
+
+    // Strict Marketing & Customers Exclusivity Gate (`وقسم التسويق والعملاء يظهر فقط إلى معاذ`):
+    // All Customers (`clients`, `new-client`, `client-portal`, `complaints`) & Marketing CRM Hub tabs
+    // are strictly restricted to Moath Abdulkarim Al-Khader (`m.alkhader.marketing@kas.sa`) + Executive Admins.
+    if (
+      MOATH_EXCLUSIVE_CRM_AND_CLIENTS_TABS.has(tabHref) &&
+      !canAccessMarketingAndClientsDomain(profile)
+    ) {
+      return false;
+    }
+
+    // Strict Al-Safeer Al-Masi 22-Table Vault Gate (`حسب الشركة وحسب وظيفته`):
+    // Only SAF / Group (`all`) employees whose job role has >= 1 authorized table may open `alsafeer-22-vault`.
+    if (tabHref === 'alsafeer-22-vault') {
+      if (!this.isAdmin(profile) && effectiveCompany !== 'SAF' && effectiveCompany !== 'ALL') {
+        return false;
+      }
+      if (getAuthorizedAlSafeer22TablesForUser(profile).length === 0) {
+        return false;
+      }
+    }
 
     const KAS_TRADE_EXCLUSIVE_TABS = new Set([
       'kas-suite',

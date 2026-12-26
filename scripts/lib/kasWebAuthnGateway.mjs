@@ -415,15 +415,21 @@ export async function handleKasWebAuthnGateway({
       }
 
       const fullName = waEscapeHtml(String(body?.fullName || email).trim());
-      const fromAddr = resendFromEmail || 'KAS Holding Security <HR@kas-erp.com>';
+      const domainMatch = String(resendFromEmail || '').match(/@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+      const verifiedDomain = domainMatch ? domainMatch[1].toLowerCase() : 'kas-erp.com';
+      const supportFromEmail = `support@${verifiedDomain}`;
+      const fromAddr = `KAS Technical Support <${supportFromEmail}>`;
       const htmlBody = `
         <div dir="rtl" style="font-family: 'Segoe UI', Tahoma, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #ffffff; border: 1px solid #e0e0e0; border-radius: 16px; padding: 28px; color: #141414;">
-          <h2 style="margin: 0 0 10px; font-size: 18px; color: #141414;">مجموعة خالد السليم القابضة — رمز تفعيل الحساب</h2>
-          <p style="margin: 0 0 18px; font-size: 14px; color: #707070;">مرحباً <strong>${fullName}</strong>، استخدم رمز التحقق التالي لإتمام تفعيل حسابك المؤسسي:</p>
+          <h2 style="margin: 0 0 10px; font-size: 18px; color: #141414;">مجموعة خالد السليم القابضة — رمز التحقق والدعم الفني</h2>
+          <p style="margin: 0 0 18px; font-size: 14px; color: #707070;">مرحباً <strong>${fullName}</strong>، استخدم رمز التحقق التالي لإتمام تفعيل الحساب أو تسجيل الدخول المؤسسي:</p>
           <div style="background: #f3f3f3; border: 1px solid #e0e0e0; border-radius: 12px; padding: 18px; text-align: center; font-size: 28px; font-weight: 800; letter-spacing: 8px; color: #141414; font-family: monospace;">
             ${otpCode}
           </div>
           <p style="margin: 18px 0 0; font-size: 12px; color: #707070;">هذا الرمز صالح لمدة <strong>10 دقائق</strong> فقط ولمرة واحدة. لا تشارك هذا الرمز مع أي شخص.</p>
+          <div style="margin-top: 18px; padding-top: 12px; border-top: 1px solid #efefef; font-size: 11px; color: #707070;">
+            الدعم الفني وأمن المعلومات — مجموعة خالد السليم القابضة | support@kas.sa | ${waEscapeHtml(supportFromEmail)}
+          </div>
         </div>
       `;
 
@@ -442,8 +448,9 @@ export async function handleKasWebAuthnGateway({
               },
               body: JSON.stringify({
                 from: fromAddr,
+                reply_to: [supportFromEmail, 'support@kas.sa'],
                 to: [targetTo],
-                subject: 'رمز التحقق الثنائي وتفعيل الحساب (OTP) — مجموعة خالد السليم القابضة',
+                subject: 'رمز التحقق الثنائي وتفعيل الحساب (OTP) — الدعم الفني لمجموعة خالد السليم',
                 html: htmlBody,
               }),
             });
@@ -459,7 +466,7 @@ export async function handleKasWebAuthnGateway({
           status: 502,
           body: {
             ok: false,
-            errorAr: 'تعذر إرسال رمز التفعيل إلى البريد الإلكتروني حالياً. يرجى المحاولة بعد قليل.',
+            errorAr: 'تعذر إرسال رمز التحقق عبر بريد الدعم الفني حالياً. يرجى المحاولة بعد قليل.',
           },
         };
       }
@@ -469,6 +476,7 @@ export async function handleKasWebAuthnGateway({
         body: {
           ok: true,
           sent: true,
+          senderEmail: supportFromEmail,
           maskedEmail: waMaskEmail(email),
           expiresInSeconds: 600,
         },

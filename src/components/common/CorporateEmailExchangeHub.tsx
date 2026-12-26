@@ -176,6 +176,16 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
     }>
   >([]);
 
+  const currentUser = authService.getCurrentUser();
+  const canActOnBehalfOfOtherSenders = useMemo(() => {
+    if (!currentUser) return false;
+    return (
+      authService.isAdmin(currentUser) ||
+      currentUser.department_id === 'hr' ||
+      currentUser.email?.toLowerCase() === 'hr@kas.sa'
+    );
+  }, [currentUser]);
+
   const activeEmployees = useMemo(() => {
     const base = KAS_ALLOWED_EMPLOYEES.filter(
       (emp) => !(emp.email.toLowerCase() in EXCLUDED_KAS_EMAILS)
@@ -189,6 +199,22 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
       titleAr: string;
       department_id: KasDepartmentId;
     }> = [...base];
+
+    if (currentUser?.email) {
+      const lowerCurrent = currentUser.email.trim().toLowerCase();
+      if (!seenEmails.has(lowerCurrent) && !(lowerCurrent in EXCLUDED_KAS_EMAILS)) {
+        seenEmails.add(lowerCurrent);
+        merged.unshift({
+          id: String(currentUser.id || 'CURRENT-SESSION-EMP'),
+          email: currentUser.email.trim(),
+          nameAr: String(currentUser.full_name || currentUser.email.trim()),
+          nameEn: String(currentUser.full_name || currentUser.email.trim()),
+          titleAr: String(currentUser.role || 'موظف المجموعة'),
+          department_id: (currentUser.department_id as KasDepartmentId) || 'recruitment',
+        });
+      }
+    }
+
     for (const d of dbEmployees) {
       const lower = d.email.toLowerCase();
       if (!seenEmails.has(lower) && !(lower in EXCLUDED_KAS_EMAILS)) {
@@ -197,9 +223,8 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
       }
     }
     return merged;
-  }, [dbEmployees]);
+  }, [dbEmployees, currentUser]);
 
-  const currentUser = authService.getCurrentUser();
   const defaultSenderEmp = useMemo(() => {
     if (currentUser?.email) {
       const match = activeEmployees.find(
@@ -207,16 +232,30 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
       );
       if (match) return match;
     }
-    return (
-      activeEmployees.find((e) => e.email.toLowerCase() === 'hr@kas.sa') || activeEmployees[0]
-    );
+    return activeEmployees[0];
   }, [activeEmployees, currentUser?.email]);
 
   const [direction, setDirection] = useState<EmailDirectionMode>('INTERNAL_EMPLOYEES');
   const [viewMode, setViewMode] = useState<'compose' | 'inbox_internal' | 'sent_log'>('compose');
 
-  // Sender identity
-  const [senderEmail, setSenderEmail] = useState<string>(defaultSenderEmp?.email || 'HR@kas.sa');
+  // Sender identity — strictly synced to logged-in employee by default
+  const [senderEmail, setSenderEmail] = useState<string>(
+    () => currentUser?.email || defaultSenderEmp?.email || ''
+  );
+
+  useEffect(() => {
+    if (!currentUser?.email) return;
+    setSenderEmail((prev) => {
+      if (!canActOnBehalfOfOtherSenders) {
+        return currentUser.email;
+      }
+      if (!prev || prev.toLowerCase() === 'hr@kas.sa') {
+        return currentUser.email;
+      }
+      return prev;
+    });
+  }, [currentUser?.email, canActOnBehalfOfOtherSenders]);
+
   const selectedSenderObj = useMemo(
     () =>
       activeEmployees.find((e) => e.email.toLowerCase() === senderEmail.toLowerCase()) ||
@@ -225,11 +264,12 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
   );
 
   const resendVerifiedFrom = useMemo(() => {
-    const localPart = (selectedSenderObj?.email || 'hr@kas.sa')
+    const fallbackAddr = currentUser?.email || selectedSenderObj?.email || 'noreply@kas.sa';
+    const localPart = fallbackAddr
       .split('@')[0]
       .replace(/[^a-zA-Z0-9._+-]/g, '');
-    return `${localPart || 'hr'}@kas-erp.com`;
-  }, [selectedSenderObj]);
+    return `${localPart || 'noreply'}@kas-erp.com`;
+  }, [selectedSenderObj, currentUser?.email]);
 
   // Internal recipients state
   const [selectedInternalEmails, setSelectedInternalEmails] = useState<string[]>(() => {
@@ -509,15 +549,29 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
     try {
       let data: any = {};
       let externalDeliveryOk = false;
+      const effectiveSenderEmailAddr =
+        (!canActOnBehalfOfOtherSenders && currentUser?.email)
+          ? currentUser.email
+          : selectedSenderObj?.email || currentUser?.email || 'noreply@kas.sa';
       try {
+        let authHeaders: Record<string, string> = {};
+        if (!isDummySupabase) {
+          try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            if (token) authHeaders = { Authorization: `Bearer ${token}` };
+          } catch {
+            // proceed with session cookie
+          }
+        }
         const response = await fetch('/api/hr-email-send', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             mailScope:
               direction === 'INTERNAL_EMPLOYEES' ? 'internal_employees' : 'outbound_external',
-            senderName: `${selectedSenderObj?.nameEn || selectedSenderObj?.nameAr || 'KAS Group'} - KAS Group`,
-            senderEmail: selectedSenderObj?.email || 'HR@kas.sa',
+            senderName: `${selectedSenderObj?.nameEn || selectedSenderObj?.nameAr || currentUser?.full_name || 'KAS Group'} - KAS Group`,
+            senderEmail: effectiveSenderEmailAddr,
             skipMandatoryCc: !ccExecutive,
             skipHrSignature: true,
             subject: subject.trim(),
@@ -771,10 +825,16 @@ export const CorporateEmailExchangeHub: React.FC<CorporateEmailExchangeHubProps>
               </label>
               <select
                 value={senderEmail}
+                disabled={!canActOnBehalfOfOtherSenders}
                 onChange={(e) => setSenderEmail(e.target.value)}
-                className="w-full h-10 rounded-[16px] bg-[#ffffff] px-3 text-xs font-bold text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414]"
+                className="w-full h-10 rounded-[16px] bg-[#ffffff] px-3 text-xs font-bold text-[#141414] focus:outline-none focus:ring-2 focus:ring-[#141414] disabled:opacity-90"
               >
-                {activeEmployees.map((emp) => (
+                {(canActOnBehalfOfOtherSenders
+                  ? activeEmployees
+                  : activeEmployees.filter(
+                      (emp) => emp.email.toLowerCase() === (currentUser?.email || senderEmail).toLowerCase()
+                    )
+                ).map((emp) => (
                   <option key={emp.id} value={emp.email}>
                     {emp.nameAr} — {emp.titleAr} ({emp.email})
                   </option>

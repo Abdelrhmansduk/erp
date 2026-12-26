@@ -20,6 +20,8 @@ import {
   getProviderDisplayNameAr,
 } from './hrDirectEmailDispatchService';
 import { KAS_ALLOWED_EMPLOYEES, EXCLUDED_KAS_EMAILS } from '../config/kasAllowedEmails';
+import { authService } from './authService';
+import { supabase, isDummySupabase, isSupabaseConfigured } from './supabaseClient';
 import {
   cryptoRandomInt,
   decryptStoragePayload,
@@ -66,7 +68,7 @@ export const HR_OFFICIAL_SIGNATURE_TEXT = [
 ].join('\n');
 
 const HR_CONTEXT_PATTERN =
-  /(الموارد البشرية|\bhr\b|hr_|موظف|الموظف|شؤون الموظفين|قسيمة|راتب|رواتب|إجازة|اجازة|سلفة|جزاء|مخالفة|تأديب|إنذار|انذار|استئذان|مكافأة|عهدة|حضور|انصراف|بصمة|تعريف|مخالصة|إخلاء|اخلاء|شهادة خبرة|عدم ممانعة|ترقية|تأمينات|قوى|مقيم|توطين|نطاقات|مرشح|عرض وظيفي|تقييم أداء|مباشرة|تجربة|خطاب رسمي|تنبيه امتثال|مساند|إيواء|سكن العمالة|payslip|payroll|onboarding|offboarding|employee|attendance|custod|biometric)/i;
+  /(الموارد البشرية|\bhr\b|hr_|شؤون الموظفين|سجل الموظفين|قسيمة|رواتب|مسير الرواتب|إجازة|اجازة|سلفة|جزاء|مخالفة|تأديب|إنذار|انذار|استئذان|مكافأة|عهدة|حضور|انصراف|بصمة|تعريف بالراتب|مخالصة|إخلاء طرف|اخلاء طرف|شهادة خبرة|عدم ممانعة|ترقية|تأمينات|قوى|مقيم|توطين|نطاقات|عرض وظيفي|تقييم أداء|فترة تجربة|payslip|payroll|onboarding|offboarding|attendance|custod|biometric)/i;
 
 export function isHrSharePayload(payload: QuickSharePayload): boolean {
   if ((payload.department || '').trim().toLowerCase() === 'hr') return true;
@@ -955,17 +957,104 @@ export function shareHrOfficialEmailEml(payload: QuickSharePayload): ComposedRee
 }
 
 export function shareViaEmail(payload: QuickSharePayload): string {
-  if (isHrSharePayload(payload)) {
-    const composed = sendHrOfficialEmailDirect({
-      ...payload,
-      department: 'hr',
-    });
-    return composed.outlookWebUrl;
+  const currentUser = authService.getCurrentUser();
+  const isLoggedHrAccount =
+    !currentUser ||
+    currentUser.department_id === 'hr' ||
+    currentUser.email?.toLowerCase() === 'hr@kas.sa';
+  const isExplicitHrTemplate =
+    (payload.department || '').trim().toLowerCase() === 'hr' || Boolean(payload.templateId);
+
+  if (isHrSharePayload(payload) && (isLoggedHrAccount || isExplicitHrTemplate)) {
+    // Only use HR@kas.sa when the sender actually belongs to HR (or unauthenticated HR automated flow)
+    if (isLoggedHrAccount) {
+      const composed = sendHrOfficialEmailDirect({
+        ...payload,
+        department: 'hr',
+      });
+      return composed.outlookWebUrl;
+    }
   }
 
-  const { subject, body, companyNameAr } = buildEntityShareText(payload);
+  const { subject, body, companyNameAr } = buildEntityShareText({
+    ...payload,
+    includeReemSignature: isLoggedHrAccount ? payload.includeReemSignature : false,
+  });
   const cleanBody = body.replace(/\*/g, '');
   const to = (payload.recipientEmail || '').trim();
+
+  // If a logged-in non-HR employee shares to a valid email address, dispatch directly from THEIR OWN email
+  if (
+    currentUser?.email &&
+    !isLoggedHrAccount &&
+    to &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) &&
+    typeof fetch === 'function'
+  ) {
+    const senderAddr = currentUser.email.trim();
+    const senderNameAr = currentUser.full_name || senderAddr.split('@')[0];
+    const senderRoleAr = currentUser.role || companyNameAr;
+    const isInternalRecipient =
+      to.toLowerCase().endsWith('@kas.sa') || to.toLowerCase().endsWith('@kas-erp.com');
+
+    void (async () => {
+      let authHeaders: Record<string, string> = {};
+      if (isSupabaseConfigured && !isDummySupabase) {
+        try {
+          const { data } = await supabase.auth.getSession();
+          if (data?.session?.access_token) {
+            authHeaders = { Authorization: `Bearer ${data.session.access_token}` };
+          }
+        } catch {
+          // proceed with cookie
+        }
+      }
+      try {
+        const res = await fetch('/api/hr-email-send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            mailScope: isInternalRecipient ? 'internal_employees' : 'outbound_external',
+            senderName: `${senderNameAr} - ${companyNameAr}`,
+            senderEmail: senderAddr,
+            skipHrSignature: true,
+            skipMandatoryCc: true,
+            subject,
+            toEmails: [to],
+            ccEmails: [],
+            plainTextBody: `${cleanBody}\n\n---\n${senderNameAr} — ${senderRoleAr}\nEmail: ${senderAddr}`,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json?.ok) {
+          void logOutboundCommunication('بريد إلكتروني', payload, companyNameAr);
+          useAppStore.getState().addNotification({
+            type: 'success',
+            title: 'تم إرسال البريد الإلكتروني ببريدك الوظيفي',
+            message: `أُرسلت الرسالة من (${senderAddr}) إلى (${to}) بنجاح.`,
+          });
+          return;
+        }
+      } catch {
+        // Fallback to mailto below if cloud gateway is offline
+      }
+
+      if (typeof window !== 'undefined') {
+        const fallbackMailto = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(
+          subject
+        )}&body=${encodeURIComponent(cleanBody.slice(0, 2000))}`;
+        const link = document.createElement('a');
+        link.href = fallbackMailto;
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+    })();
+
+    return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}`;
+  }
+
   const basePrefix = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=`;
   const maxBodyEncodedBudget = Math.max(3600, 8200 - basePrefix.length);
   let boundedBody = cleanBody;

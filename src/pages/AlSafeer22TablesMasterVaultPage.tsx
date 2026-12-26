@@ -14,6 +14,12 @@ import {
 import { useCompany } from '../contexts/CompanyContext';
 import { authService } from '../services/authService';
 import {
+  doesAttributionMatchEmployee,
+  filterAlSafeerTableRowsForUser,
+  getAuthorizedAlSafeer22TablesForUser,
+  resolveEmployeeClassification,
+} from '../services/employeeDataScopeEngine';
+import {
   ALSAFEER_COLUMN_LABELS_AR,
   ALSAFEER_CURRENCY_COLUMNS,
   fetchAlSafeerManifest,
@@ -35,18 +41,66 @@ export const AlSafeer22TablesMasterVaultPage: React.FC = () => {
   const userCompanyUpper = String(currentUser?.company_id || '').trim().toUpperCase();
   const activeCompanyUpper = String(activeCompanyId || '').trim().toUpperCase();
 
-  const isAuthorizedForSaf = isAdmin || userCompanyUpper === 'SAF' || userCompanyUpper === 'ALL';
+  const employeeCls = useMemo(() => resolveEmployeeClassification(currentUser), [currentUser]);
+  const authorizedTableKeys = useMemo(
+    () => getAuthorizedAlSafeer22TablesForUser(currentUser),
+    [currentUser]
+  );
+  const authorizedTableKeySet = useMemo(
+    () => new Set<AlSafeerTableKey>(authorizedTableKeys),
+    [authorizedTableKeys]
+  );
+
+  const isAuthorizedForSaf =
+    (isAdmin || userCompanyUpper === 'SAF' || userCompanyUpper === 'ALL') &&
+    authorizedTableKeys.length > 0;
   const isCurrentlyInSafScope = activeCompanyUpper === 'SAF';
 
   const [manifest, setManifest] = useState<AlSafeer22Manifest | null>(null);
-  const [activeTableKey, setActiveTableKey] = useState<AlSafeerTableKey>('rec_mediation_contracts');
+  const [activeTableKey, setActiveTableKey] = useState<AlSafeerTableKey>(
+    () => authorizedTableKeys[0] || 'rec_mediation_contracts'
+  );
   const [activeBundle, setActiveBundle] = useState<AlSafeerTableBundle | null>(null);
+  const [ownedContractNumbers, setOwnedContractNumbers] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
   const [loadingTable, setLoadingTable] = useState<boolean>(true);
   const [syncingErp, setSyncingErp] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [categoryFilter, setCategoryFilter] = useState<string>('الكل');
   const [page, setPage] = useState<number>(1);
   const [banner, setBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authorizedTableKeys.length > 0 && !authorizedTableKeySet.has(activeTableKey)) {
+      setActiveTableKey(authorizedTableKeys[0]);
+    }
+  }, [authorizedTableKeys, authorizedTableKeySet, activeTableKey]);
+
+  useEffect(() => {
+    if (!isAuthorizedForSaf || !isCurrentlyInSafScope || !employeeCls.isPersonalSalesRowScoped) {
+      return;
+    }
+    let mounted = true;
+    void fetchAlSafeerTable('rec_mediation_contracts')
+      .then((bundle) => {
+        if (!mounted) return;
+        const owned = new Set<string>();
+        bundle.rows.forEach((r) => {
+          if (doesAttributionMatchEmployee(r.created_by_ar, currentUser)) {
+            const cNo = String(r.contract_no ?? '').trim();
+            if (cNo) owned.add(cNo);
+          }
+        });
+        setOwnedContractNumbers(owned);
+      })
+      .catch(() => {
+        // ignore background lookup error
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [isAuthorizedForSaf, isCurrentlyInSafScope, employeeCls.isPersonalSalesRowScoped, currentUser]);
 
   useEffect(() => {
     if (!isAuthorizedForSaf || !isCurrentlyInSafScope) return;
@@ -101,29 +155,43 @@ export const AlSafeer22TablesMasterVaultPage: React.FC = () => {
     };
   }, [activeTableKey, isAuthorizedForSaf, isCurrentlyInSafScope]);
 
+  const authorizedManifestTables = useMemo(() => {
+    if (!manifest) return [];
+    return manifest.tables.filter((t) => authorizedTableKeySet.has(t.key));
+  }, [manifest, authorizedTableKeySet]);
+
   const categories = useMemo(() => {
-    if (!manifest) return ['الكل'];
+    if (authorizedManifestTables.length === 0) return ['الكل'];
     const set = new Set<string>(['الكل']);
-    manifest.tables.forEach((t) => set.add(t.categoryAr));
+    authorizedManifestTables.forEach((t) => set.add(t.categoryAr));
     return Array.from(set);
-  }, [manifest]);
+  }, [authorizedManifestTables]);
 
   const visibleTableEntries = useMemo(() => {
-    if (!manifest) return [];
-    if (categoryFilter === 'الكل') return manifest.tables;
-    return manifest.tables.filter((t) => t.categoryAr === categoryFilter);
-  }, [manifest, categoryFilter]);
+    if (authorizedManifestTables.length === 0) return [];
+    if (categoryFilter === 'الكل') return authorizedManifestTables;
+    return authorizedManifestTables.filter((t) => t.categoryAr === categoryFilter);
+  }, [authorizedManifestTables, categoryFilter]);
+
+  const roleScopedRows = useMemo(() => {
+    if (!activeBundle) return [];
+    return filterAlSafeerTableRowsForUser(
+      activeBundle.tableKey,
+      activeBundle.rows,
+      currentUser,
+      ownedContractNumbers
+    );
+  }, [activeBundle, currentUser, ownedContractNumbers]);
 
   const filteredRows = useMemo(() => {
-    if (!activeBundle) return [];
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return activeBundle.rows;
-    return activeBundle.rows.filter((row) =>
+    if (!q) return roleScopedRows;
+    return roleScopedRows.filter((row) =>
       Object.values(row).some(
         (v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q)
       )
     );
-  }, [activeBundle, searchQuery]);
+  }, [roleScopedRows, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
   const currentRows = useMemo(() => {
@@ -275,9 +343,17 @@ export const AlSafeer22TablesMasterVaultPage: React.FC = () => {
       {/* Header */}
       <header className="bg-[#f3f3f3] border border-[#e0e0e0] rounded-[24px] p-6 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-xs font-bold mb-2">
-            <Database className="w-3.5 h-3.5" />
-            <span>مستودع خاص ومعزول حصرياً لشركة السفير الماسي للاستقدام (SAF فقط • 22 جدولاً)</span>
+          <div className="flex flex-wrap items-center gap-2 mb-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-xs font-bold">
+              <Database className="w-3.5 h-3.5" />
+              <span>
+                مستودع شركة السفير الماسي للاستقدام (SAF فقط • {authorizedManifestTables.length || authorizedTableKeys.length} جدولاً مصرحاً لوظيفتك)
+              </span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#141414] text-[#ffffff] text-xs font-bold">
+              <Lock className="w-3 h-3" />
+              <span>{employeeCls.scopeBadgeAr}</span>
+            </div>
           </div>
           <h1 className="text-2xl md:text-3xl font-bold text-[#141414]">
             قاعدة البيانات التشغيلية والمالية — شركة السفير الماسي للاستقدام.
@@ -320,18 +396,92 @@ export const AlSafeer22TablesMasterVaultPage: React.FC = () => {
         </div>
       )}
 
-      {/* Executive KPI Grid Strictly for Al-Safeer Al-Masi */}
+      {/* Executive & Role-Scoped KPI Grid Strictly for Al-Safeer Al-Masi */}
       {manifest && (
         <section className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3">
           {[
-            { label: 'عقود التوسط النشطة', value: manifest.executiveMetrics.mediationContractsActive.toLocaleString(), sub: `من أصل ${manifest.executiveMetrics.mediationContractsTotal.toLocaleString()} عقد` },
-            { label: 'دليل عملاء السفير الماسي', value: manifest.executiveMetrics.customersPopulatedRows.toLocaleString(), sub: `إجمالي السجل ${manifest.executiveMetrics.customersDirectoryTotal.toLocaleString()}` },
-            { label: 'التأشيرات الرسمية الصادرة', value: manifest.executiveMetrics.visasIssuedTotal.toLocaleString(), sub: 'مربوطة بعقود الشركة' },
-            { label: 'تقارير الوصول الفعلي', value: manifest.executiveMetrics.arrivalsTotal.toLocaleString(), sub: 'مطارات المملكة' },
-            { label: 'الدخل المحقق بالسيولة', value: formatSaudiRiyal(manifest.executiveMetrics.liquidityRealizedIncomeSar), sub: '3,470 سجل سيولة عقد' },
-            { label: 'السندات العامة بالتفقيط', value: manifest.executiveMetrics.generalVouchersTotal.toLocaleString(), sub: formatSaudiRiyal(manifest.executiveMetrics.vouchersTotalSar) },
-            { label: 'الشكاوى والقضايا', value: manifest.executiveMetrics.complaintsTotal.toLocaleString(), sub: 'مفتوحة ومغلقة' },
-            { label: 'دور الإيواء والمقيمات', value: `${manifest.executiveMetrics.housingResidentsListed} مقيمة`, sub: `${manifest.executiveMetrics.housingSheltersTotal} دار إيواء (${manifest.executiveMetrics.foreignAgentsTotal} وكيلاً)` },
+            ...(authorizedTableKeySet.has('rec_mediation_contracts')
+              ? [
+                  {
+                    label: employeeCls.isPersonalSalesRowScoped
+                      ? 'عقود الموظف المسجلة'
+                      : 'عقود التوسط النشطة',
+                    value: employeeCls.isPersonalSalesRowScoped
+                      ? ownedContractNumbers.size.toLocaleString()
+                      : manifest.executiveMetrics.mediationContractsActive.toLocaleString(),
+                    sub: employeeCls.isPersonalSalesRowScoped
+                      ? 'ضمن نطاق وظيفتك فقط'
+                      : `من أصل ${manifest.executiveMetrics.mediationContractsTotal.toLocaleString()} عقد`,
+                  },
+                ]
+              : []),
+            ...(authorizedTableKeySet.has('rec_customers')
+              ? [
+                  {
+                    label: 'دليل عملاء السفير الماسي',
+                    value: manifest.executiveMetrics.customersPopulatedRows.toLocaleString(),
+                    sub: `إجمالي السجل ${manifest.executiveMetrics.customersDirectoryTotal.toLocaleString()}`,
+                  },
+                ]
+              : []),
+            ...(authorizedTableKeySet.has('rec_visas')
+              ? [
+                  {
+                    label: 'التأشيرات الرسمية الصادرة',
+                    value: employeeCls.isPersonalSalesRowScoped
+                      ? `${ownedContractNumbers.size.toLocaleString()} مرتبطة`
+                      : manifest.executiveMetrics.visasIssuedTotal.toLocaleString(),
+                    sub: 'مربوطة بعقود الشركة',
+                  },
+                ]
+              : []),
+            ...(authorizedTableKeySet.has('rec_arrivals')
+              ? [
+                  {
+                    label: 'تقارير الوصول الفعلي',
+                    value: employeeCls.isPersonalSalesRowScoped
+                      ? 'حسب عقود الموظف'
+                      : manifest.executiveMetrics.arrivalsTotal.toLocaleString(),
+                    sub: 'مطارات المملكة',
+                  },
+                ]
+              : []),
+            ...(authorizedTableKeySet.has('rec_contract_liquidity')
+              ? [
+                  {
+                    label: 'الدخل المحقق بالسيولة',
+                    value: formatSaudiRiyal(manifest.executiveMetrics.liquidityRealizedIncomeSar),
+                    sub: '3,470 سجل سيولة عقد',
+                  },
+                ]
+              : []),
+            ...(authorizedTableKeySet.has('rec_general_vouchers')
+              ? [
+                  {
+                    label: 'السندات العامة بالتفقيط',
+                    value: manifest.executiveMetrics.generalVouchersTotal.toLocaleString(),
+                    sub: formatSaudiRiyal(manifest.executiveMetrics.vouchersTotalSar),
+                  },
+                ]
+              : []),
+            ...(authorizedTableKeySet.has('rec_complaints')
+              ? [
+                  {
+                    label: 'الشكاوى والقضايا',
+                    value: manifest.executiveMetrics.complaintsTotal.toLocaleString(),
+                    sub: 'مفتوحة ومغلقة',
+                  },
+                ]
+              : []),
+            ...(authorizedTableKeySet.has('rec_housing_residents')
+              ? [
+                  {
+                    label: 'دور الإيواء والمقيمات',
+                    value: `${manifest.executiveMetrics.housingResidentsListed} مقيمة`,
+                    sub: `${manifest.executiveMetrics.housingSheltersTotal} دار إيواء`,
+                  },
+                ]
+              : []),
           ].map((kpi) => (
             <div
               key={kpi.label}
@@ -350,9 +500,9 @@ export const AlSafeer22TablesMasterVaultPage: React.FC = () => {
         {/* Left Sidebar: 22 Tables Selector */}
         <aside className="xl:col-span-3 bg-[#f3f3f3] border border-[#e0e0e0] rounded-[24px] p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold">جداول السفير الماسي الـ 22</h2>
+            <h2 className="text-sm font-bold">الجداول المصرحة لوظيفتك</h2>
             <span className="px-2.5 py-0.5 rounded-full bg-[#ffffff] border border-[#e0e0e0] text-[11px] font-bold">
-              {(manifest?.totalRows || 34395).toLocaleString()} سجل
+              {authorizedManifestTables.length} جدولاً
             </span>
           </div>
 

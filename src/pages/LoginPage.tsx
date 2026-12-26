@@ -1449,7 +1449,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       setRegOtpCode('');
       setRegStep(2);
       setSuccessMsg(
-        `تم التحقق من كلمة المرور القوية وإرسال رمز تحقق حقيقي مكون من 6 أرقام إلى بريدك الوظيفي (${otpJson.maskedEmail || kasMatch.email}) عبر Resend (صالح لمدة 10 دقائق).`
+        `تم التحقق من كلمة المرور القوية وإرسال رمز تحقق مكون من 6 أرقام إلى بريدك الوظيفي (${otpJson.maskedEmail || kasMatch.email}) عبر بريد الدعم الفني (${otpJson.senderEmail || 'support@kas-erp.com'}) — صالح لمدة 10 دقائق.`
       );
     } catch {
       setErrorMsg('تعذر الاتصال بخدمة إرسال رمز التفعيل السحابية.');
@@ -2174,7 +2174,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                                       j.maskedEmail || pendingTwoFactor.kasEmail
                                     );
                                     setSuccessMsg(
-                                      `تم إرسال رمز تحقق مكون من 6 أرقام إلى بريدك (${j.maskedEmail || pendingTwoFactor.kasEmail}).`
+                                      `تم إرسال رمز تحقق مكون من 6 أرقام عبر بريد الدعم الفني (${j.senderEmail || 'support@kas-erp.com'}) إلى بريدك (${j.maskedEmail || pendingTwoFactor.kasEmail}).`
                                     );
                                   } catch {
                                     setErrorMsg('تعذر الاتصال بخدمة إرسال رمز التحقق عبر البريد.');

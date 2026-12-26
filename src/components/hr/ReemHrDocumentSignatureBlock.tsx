@@ -6,10 +6,10 @@ import {
 } from '../../services/reemHrEmailTemplatesEngine';
 
 const HR_SECTION_KEY_PATTERN =
-  /^(?:employees|payroll|attendance|attendances|leaves|custodies|recruitment|hr_|kas_official_emails|musaned|shelter|workers|maids|visas|eosb|gosi|qiwa|muqeem)/i;
+  /^(?:employees|payroll|attendance|attendances|leaves|custodies|hr_|kas_official_emails|eosb|gosi|qiwa|muqeem)/i;
 
 const HR_TITLE_KEYWORD_PATTERN =
-  /(الموارد البشرية|\bhr\b|موظف|الموظفين|شؤون الموظفين|قسيمة|راتب|رواتب|إجازة|اجازة|سلفة|سلف|جزاء|مخالفة|تأديب|إنذار|انذار|استئذان|مكافأة|عهدة|عهد|حضور|انصراف|بصمة|تعريف|مخالصة|إخلاء|اخلاء|شهادة خبرة|عدم ممانعة|ترقية|تأمينات|قوى|مقيم|توطين|نطاقات|مرشح|عرض وظيفي|تقييم أداء|مباشرة|تجربة|خطاب|امتثال|مساند|إيواء|سكن العمالة|توقيع|اتفاقية|payslip|payroll|onboarding|offboarding|employee|attendance|custod)/i;
+  /(الموارد البشرية|\bhr\b|شؤون الموظفين|سجل الموظفين|قسيمة|رواتب|مسير الرواتب|إجازة|اجازة|سلفة|سلف|جزاء|مخالفة|تأديب|إنذار|انذار|استئذان|مكافأة|عهدة|عهد|حضور|انصراف|بصمة|تعريف بالراتب|مخالصة|إخلاء طرف|اخلاء طرف|شهادة خبرة|عدم ممانعة|ترقية|تأمينات|قوى|مقيم|توطين|نطاقات|عرض وظيفي|تقييم أداء|فترة تجربة|payslip|payroll|onboarding|offboarding|attendance|custod)/i;
 
 export function isHrDocumentSection(sectionKey?: string, title?: string): boolean {
   const cleanKey = String(sectionKey || '').trim();

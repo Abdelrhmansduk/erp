@@ -6,6 +6,7 @@ import { useClients, useTableMutation } from '../hooks/queries/useErpQueries';
 import { useCompany } from '../contexts/CompanyContext';
 import { useAppStore } from '../stores/appStore';
 import { authService } from '../services/authService';
+import { canAccessMarketingAndClientsDomain } from '../services/employeeDataScopeEngine';
 import { 
   UserCheck, Plus, FileSpreadsheet, FileText, Printer, Search, 
   Upload, X, Check, MessageSquare, ShieldAlert, Trash2, Edit,
@@ -158,6 +159,21 @@ export const ClientsPage: React.FC = () => {
 
     return matchesSearch && matchesFilter;
   });
+
+  const currentUser = authService.getCurrentUser();
+  if (currentUser && !canAccessMarketingAndClientsDomain(currentUser)) {
+    return (
+      <div className="max-w-lg mx-auto mt-16 bg-[#ffffff] border border-[#e0e0e0] rounded-[24px] p-8 text-center space-y-3" dir="rtl">
+        <div className="w-12 h-12 rounded-full bg-[#f3f3f3] flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-5 h-5 text-[#141414]" />
+        </div>
+        <h2 className="text-lg font-bold text-[#141414]">قسم العملاء والتسويق مقيد الصلاحية (RBAC)</h2>
+        <p className="text-xs text-[#707070] leading-relaxed">
+          سجل العملاء وبيانات التسويق وعلاقات العملاء مخصصة حصرياً لأستاذ معاذ عبدالكريم علي الخضر (مسؤول الدعاية والتسويق وعلاقات العملاء) والقيادة التنفيذية.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

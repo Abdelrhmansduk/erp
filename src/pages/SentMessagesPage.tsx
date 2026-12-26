@@ -24,6 +24,8 @@ import {
   type HrMailGatewayStatus,
 } from '../services/hrDirectEmailDispatchService';
 import { KAS_ALLOWED_EMPLOYEES, EXCLUDED_KAS_EMAILS } from '../config/kasAllowedEmails';
+import { authService } from '../services/authService';
+import { supabase, isDummySupabase, isSupabaseConfigured } from '../services/supabaseClient';
 
 type SentMessagesTabId = 'logs' | 'compose' | 'templates' | 'gateways' | 'hr-emails';
 
@@ -223,6 +225,14 @@ export const SentMessagesPage: React.FC = () => {
   const storeActiveTab = useAppStore(state => state.activeTab);
   const { activeCompanyId } = useCompany();
   const isKasTrade = isKasTradeCompany(activeCompanyId);
+  const currentSenderUser = authService.getCurrentUser();
+  const isHrSenderAccount =
+    !currentSenderUser ||
+    currentSenderUser.department_id === 'hr' ||
+    currentSenderUser.email?.toLowerCase() === 'hr@kas.sa';
+  const activeSenderEmailLabel = isHrSenderAccount
+    ? REEM_HR_SIGNATORY.email
+    : currentSenderUser?.email || 'noreply@kas.sa';
 
   const getMappedState = (tabKey: string): { tab: SentMessagesTabId, channel: 'SMS' | 'WhatsApp' | 'Email (HR@kas.sa)' } => {
     if (tabKey === 'whatsapp-dispatch') return { tab: 'compose', channel: 'WhatsApp' };
@@ -415,7 +425,134 @@ export const SentMessagesPage: React.FC = () => {
           : matchedDir?.email || allowedHrDirectory[0]?.email || REEM_HR_SIGNATORY.email;
 
       const resolvedNameAr = recipientName.trim() || matchedDir?.nameAr || 'الزميل المختص';
-      const resolvedSubjectAr = emailSubjectAr.trim() || selectedTplTitle;
+      const resolvedSubjectAr =
+        emailSubjectAr.trim() ||
+        (isHrSenderAccount ? selectedTplTitle : `مراسلة رسمية — ${currentSenderUser?.full_name || 'مجموعة خالد السليم'}`);
+
+      // Non-HR employees ALWAYS send using their own corporate email & job title (never HR@kas.sa)
+      if (!isHrSenderAccount && currentSenderUser?.email) {
+        const senderAddr = currentSenderUser.email.trim();
+        const senderLocalPart = senderAddr.split('@')[0].replace(/[^a-zA-Z0-9._+-]/g, '').toLowerCase();
+        const verifiedEnvelopeAddr = `${senderLocalPart || 'noreply'}@kas-erp.com`;
+        const senderFullName = currentSenderUser.full_name || senderAddr;
+        const senderRole = currentSenderUser.role || 'موظف المجموعة';
+        const isInternalColleague =
+          safeToEmail.toLowerCase().endsWith('@kas.sa') ||
+          safeToEmail.toLowerCase().endsWith('@kas-erp.com');
+        const finalCc = ccExecutive ? [REEM_HR_SIGNATORY.optionalExecutiveCc] : [];
+        const refNo = `${isInternalColleague ? 'INT' : 'EXT'}-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+
+        const escHtml = (s: string) =>
+          String(s || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        const htmlParagraphs = messageBody
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => `<p style="margin:0 0 10px 0;font-size:14px;line-height:1.8;color:#141414;">${escHtml(line)}</p>`)
+          .join('');
+        const employeeHtml = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/></head><body style="margin:0;padding:20px;background:#f3f3f3;font-family:'Segoe UI',Tahoma,Arial,sans-serif;color:#141414;"><div style="max-width:660px;margin:0 auto;background:#ffffff;border:1px solid #e0e0e0;border-radius:20px;overflow:hidden;"><div style="background:#141414;color:#ffffff;padding:18px 24px;text-align:right;"><div style="font-size:16px;font-weight:700;">مجموعة خالد السليم — مراسلة رسمية</div></div><div style="padding:24px;text-align:right;"><div style="font-size:14px;font-weight:700;margin-bottom:12px;">إلى / ${escHtml(resolvedNameAr)}</div>${htmlParagraphs}<div style="margin-top:20px;padding-top:14px;border-top:1px solid #e0e0e0;"><div style="font-size:13.5px;font-weight:700;">${escHtml(senderFullName)}</div><div style="font-size:12px;color:#707070;">${escHtml(senderRole)}</div><div dir="ltr" style="font-size:11.5px;color:#707070;text-align:right;margin-top:3px;">Email: ${escHtml(senderAddr)}</div></div></div></div></body></html>`;
+        const employeePlain = `إلى / ${resolvedNameAr}\n\n${messageBody.trim()}\n\n---\n${senderFullName} — ${senderRole}\nEmail: ${senderAddr}`;
+
+        let deliveredOk = false;
+        let deliveryErr = '';
+        let msgId = `erp-mail-${Date.now()}`;
+        try {
+          let authHeaders: Record<string, string> = {};
+          if (isSupabaseConfigured && !isDummySupabase) {
+            try {
+              const { data: sData } = await supabase.auth.getSession();
+              if (sData?.session?.access_token) {
+                authHeaders = { Authorization: `Bearer ${sData.session.access_token}` };
+              }
+            } catch {
+              // proceed with cookie
+            }
+          }
+          const resp = await fetch('/api/hr-email-send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              mailScope: isInternalColleague ? 'internal_employees' : 'outbound_external',
+              senderName: `${senderFullName} - KAS Group`,
+              senderEmail: senderAddr,
+              skipHrSignature: true,
+              skipMandatoryCc: !ccExecutive,
+              subject: resolvedSubjectAr,
+              toEmails: [safeToEmail],
+              ccEmails: finalCc,
+              htmlBody: employeeHtml,
+              plainTextBody: employeePlain,
+            }),
+          });
+          const respJson = await resp.json().catch(() => ({}));
+          deliveredOk = Boolean(resp.ok && respJson?.ok);
+          if (respJson?.messageId) msgId = String(respJson.messageId);
+          if (!deliveredOk && respJson?.errorAr) deliveryErr = String(respJson.errorAr);
+        } catch {
+          deliveredOk = false;
+        }
+
+        if (isInternalColleague || deliveredOk) {
+          await realErpDataStore.addRecord('corporate_internal_mailbox', {
+            id: `MAIL-${Date.now()}`,
+            reference_no: refNo,
+            company_id: isInternalColleague ? 'ALL' : activeCompanyId || 'SAF',
+            direction: isInternalColleague ? 'INTERNAL_EMPLOYEES' : 'OUTBOUND_EXTERNAL',
+            sender_name: senderFullName,
+            sender_title: senderRole,
+            sender_email: senderAddr,
+            resend_envelope_from: verifiedEnvelopeAddr,
+            to_emails: [safeToEmail],
+            cc_emails: finalCc,
+            recipient_label: resolvedNameAr,
+            subject: resolvedSubjectAr,
+            body_text: messageBody.trim(),
+            attachment_names: [],
+            provider: deliveredOk ? 'resend' : 'erp-internal-mailbox',
+            message_id: msgId,
+            status: 'تم الإرسال والتسليم',
+            created_at: nowIso,
+          });
+          await realErpDataStore.addRecord('sent_messages', {
+            id: `MSG-EMP-MAIL-${Date.now()}`,
+            company_id: activeCompanyId || 'SAF',
+            recipient_name: resolvedNameAr,
+            recipient: safeToEmail,
+            phone: safeToEmail,
+            channel: `بريد الموظف المباشر (${senderAddr})`,
+            template: resolvedSubjectAr,
+            subject: resolvedSubjectAr,
+            content: `[${refNo}] من: ${senderAddr} • إلى: ${safeToEmail} — ${messageBody.trim().slice(0, 140)}`,
+            status: 'تم التسليم',
+            cost_sar: 0,
+            sent_at: nowIso.slice(0, 16).replace('T', ' '),
+          });
+          refreshSentMessages();
+          setIsSending(false);
+          setSendSuccess(true);
+          setSendFeedback({
+            type: 'success',
+            text: `تم إرسال البريد مباشرة بهويتك الوظيفية (${senderAddr}) إلى (${safeToEmail}) بنجاح.`,
+          });
+          setRecipientName('');
+          setRecipientEmail('');
+          setEmailSubjectAr('');
+          setMessageBody('');
+          return;
+        }
+
+        setIsSending(false);
+        setSendSuccess(false);
+        setSendFeedback({
+          type: 'warning',
+          text: deliveryErr || 'تعذر إرسال البريد الخارجي حالياً؛ يرجى التحقق من اتصال البوابة والمحاولة مجدداً.',
+        });
+        return;
+      }
 
       const composed = composeReemHrOfficialEmail({
         templateId: 'CUSTOM_OFFICIAL_CORRESPONDENCE',
@@ -857,7 +994,7 @@ export const SentMessagesPage: React.FC = () => {
                       onChange={() => setComposeChannel('Email (HR@kas.sa)')}
                     />
                     <Mail className="w-3.5 h-3.5 text-[#141414]" />
-                    <span>Email (HR@kas.sa)</span>
+                    <span>{isHrSenderAccount ? 'Email (HR@kas.sa)' : `بريد إلكتروني (${activeSenderEmailLabel})`}</span>
                   </label>
                 </div>
               </div>
@@ -890,12 +1027,12 @@ export const SentMessagesPage: React.FC = () => {
               {composeChannel === 'Email (HR@kas.sa)' ? (
                 <div>
                   <label className="block text-xs font-semibold text-[#141414] mb-1">
-                    البريد الإلكتروني للمستلم (@kas.sa) *
+                    البريد الإلكتروني للمستلم (زميل داخلي أو عميل خارجي) *
                   </label>
                   <input
                     type="email"
                     list="kas-compose-hr-emails"
-                    placeholder="employee@kas.sa"
+                    placeholder="colleague@kas.sa أو client@domain.com"
                     value={recipientEmail}
                     onChange={(e) => setRecipientEmail(e.target.value)}
                     className="w-full bg-[#f3f3f3] border border-[#e0e0e0] rounded-2xl py-2 px-3 text-xs font-mono text-[#141414] focus:border-[#141414] focus:outline-none"
@@ -944,16 +1081,26 @@ export const SentMessagesPage: React.FC = () => {
                       className="w-11 h-11 object-contain rounded-[12px] bg-[#ffffff] border border-[#e0e0e0] p-1"
                     />
                     <div dir="ltr" className="text-left leading-snug text-[#141414]">
-                      <div className="font-bold">{REEM_HR_SIGNATORY.signatureNameEn}</div>
-                      <div className="text-[11px] text-[#707070]">{REEM_HR_SIGNATORY.consultantTitleEn}</div>
+                      <div className="font-bold">
+                        {isHrSenderAccount
+                          ? REEM_HR_SIGNATORY.signatureNameEn
+                          : currentSenderUser?.full_name || activeSenderEmailLabel}
+                      </div>
+                      <div className="text-[11px] text-[#707070]">
+                        {isHrSenderAccount
+                          ? REEM_HR_SIGNATORY.consultantTitleEn
+                          : currentSenderUser?.role || 'مجموعة خالد السليم'}
+                      </div>
                       <div className="text-[11px] font-mono">
-                        Email: {REEM_HR_SIGNATORY.email} • Mobile: {REEM_HR_SIGNATORY.mobile}
+                        {isHrSenderAccount
+                          ? `Email: ${REEM_HR_SIGNATORY.email} • Mobile: ${REEM_HR_SIGNATORY.mobile}`
+                          : `Email: ${activeSenderEmailLabel}`}
                       </div>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#141414]">
                     <div>
-                      المرسل المباشر: {REEM_HR_SIGNATORY.email} •{' '}
+                      المرسل المباشر: {activeSenderEmailLabel} •{' '}
                       {gatewayStatus?.configured
                         ? `متصل (${getProviderDisplayNameAr(gatewayStatus.activeProvider)})`
                         : 'بوابة Outlook Web / بانتظار SMTP/Graph'}

@@ -221,7 +221,7 @@ describe('Skill-Driven Saudi CRM, Paid Ads & Moaz Marketing Hub Suite', () => {
     expect(videographer?.defaultTab).toBe('marketing-studio');
 
     const magdy = findAllowedKasEmployee('a.magdy.marketing@kas.sa');
-    expect(magdy?.defaultTab).toBe('crm-leads-pipeline');
+    expect(magdy?.defaultTab).toBe('marketing-studio');
     expect(magdy?.titleAr).not.toContain('مصطفي');
 
     // Enforce two-way isolation: Moaz (.marketing) cannot open standalone KAS Trade tenders

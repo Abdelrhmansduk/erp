@@ -18,6 +18,7 @@ import { useAppStore } from '../../stores/appStore';
 import { useModuleVisibility } from '../../hooks/useModuleVisibility';
 import { useCompany } from '../../contexts/CompanyContext';
 import { authService } from '../../services/authService';
+import { isSidebarDepartmentAllowedForEmployee } from '../../services/employeeDataScopeEngine';
 import { BusinessIllustration } from './BusinessIllustration';
 import { CorporateAvatar } from './CorporateAvatar';
 import { resolveIllustrationForTab } from '../../services/visualAssetsRegistry';
@@ -100,6 +101,12 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({ onNavigate }
     };
 
     visibleMenu.forEach((section) => {
+      if (
+        !isAdminUser &&
+        !isSidebarDepartmentAllowedForEmployee(section.id, currentUser, activeCompanyUpper)
+      ) {
+        return;
+      }
       if (section.href && canAccessItem(section.href, section.exclusiveToCompany) && !seenHrefs.has(section.href)) {
         seenHrefs.add(section.href);
         list.push({

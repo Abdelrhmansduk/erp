@@ -18,6 +18,7 @@ import {
   reconcileExitBelongings,
 } from './ewaaHousingEngine';
 import { cryptoRandomInt } from '../utils/securitySanitizers';
+import { authService } from './authService';
 import type { GroupOfficeId, WorkerProfile } from '../types/shelterTransferSuite';
 
 export type EwaaEvidenceVerificationStatus =
@@ -757,13 +758,32 @@ export async function dispatchDailyEwaaStagesEmailReport(params: {
   ].join('\n');
 
   try {
+    const activeShelterEmp = authService.getCurrentUser();
+    const effectiveShelterEmail =
+      params.senderEmail || activeShelterEmp?.email || 'shelter@kas.sa';
+    const effectiveShelterName =
+      params.senderName ||
+      (activeShelterEmp?.full_name
+        ? `${activeShelterEmp.full_name} - Ewaa Housing`
+        : 'Ewaa Housing Operations - KAS Group');
+    let authHeaders: Record<string, string> = {};
+    if (!isDummySupabase) {
+      try {
+        const { data: sData } = await supabase.auth.getSession();
+        if (sData?.session?.access_token) {
+          authHeaders = { Authorization: `Bearer ${sData.session.access_token}` };
+        }
+      } catch {
+        // proceed with cookie
+      }
+    }
     const resp = await fetch('/api/hr-email-send', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({
         mailScope: 'internal_employees',
-        senderName: params.senderName || 'Ewaa Housing Operations - KAS Group',
-        senderEmail: params.senderEmail || 'shelter@kas.sa',
+        senderName: effectiveShelterName,
+        senderEmail: effectiveShelterEmail,
         skipHrSignature: true,
         subject: `التقرير اليومي الفعلي لمراحل السكن والإيواء (${insideWorkers.length} داخل السكن • ${over20Days.length} تنبيه مكوث)`,
         toEmails: [params.recipientEmail],
