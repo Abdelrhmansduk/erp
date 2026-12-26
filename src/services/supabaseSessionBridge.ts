@@ -311,6 +311,7 @@ export interface ProvisionHrEmployeeAuthInput {
   defaultTabTitle?: string;
   sendCredentialsEmail?: boolean;
   portalUrl?: string;
+  allowStaticPasswordReset?: boolean;
 }
 
 export interface ProvisionHrEmployeeAuthResult {

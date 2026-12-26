@@ -324,33 +324,20 @@ const MOBBIN_SECTOR_CHIPS: Array<{
   },
 ];
 
-function getDefaultEmailForPortalCode(code?: string | null): string {
-  const hostCtx =
-    typeof window !== 'undefined'
-      ? resolvePortalContextFromHostname(window.location?.hostname)
-      : null;
-  if (!code && hostCtx?.mode === 'EXTERNAL_AGENCY') {
-    return '';
+function getDefaultEmailForPortalCode(_code?: string | null): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      const explicitEmail = (params.get('email') || params.get('user') || '').trim();
+      if (explicitEmail) return explicitEmail;
+    } catch {
+      // ignore URL parse errors
+    }
   }
-  const norm = (code || hostCtx?.portalCode || '').trim().toUpperCase();
-  switch (norm) {
-    case 'AGENTS':
-      return '';
-    case 'YAQ':
-      return 'h.yousef.yaqoot@kas.sa';
-    case 'TOP':
-      return 'a.eissa.topaz@kas.sa';
-    case 'KAS':
-      return 'm.alsaleh.imal@kas.sa';
-    case 'DAR':
-    case 'SHELTER':
-    case 'EWAA':
-      return 'r.aljbr.housing@kas.sa';
-    case 'SAF':
-      return 'h.hassan.safir@kas.sa';
-    default:
-      return 'khalid@kas.sa';
-  }
+  // Keep login email field empty by default so browser password autofill never pairs
+  // a pre-filled demo/default employee email (e.g. h.hassan.safir@kas.sa) with the
+  // current user's own saved password on subdomains such as saf.kas-erp.com/login.
+  return '';
 }
 
 function getInitialCompanyFilterForPortalCode(code?: string | null): string {

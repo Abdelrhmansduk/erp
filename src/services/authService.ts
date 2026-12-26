@@ -47,8 +47,10 @@ import {
   ensureSupabaseSessionFromGoogleToken,
   fetchCloudHrEmployeeCredentials,
   provisionHrEmployeeAuthAccount,
+  recoverSupabaseSessionFromEdgeOrGoogle,
   syncServerGoogleBinding,
 } from './supabaseSessionBridge';
+import { resolvePortalContextFromHostname } from '../config/kasErpDomainConfig';
 import {
   resolveUserVisibilityAccess,
   isVisibilityControllerUser,
@@ -1518,9 +1520,7 @@ export async function getHrIssuedEmployeeCredentials(email: string): Promise<{
   if (!cleanEmail || !cleanEmail.includes('@')) {
     return { isStaticAccount: false, hasStoredPassword: false, password: null, personalEmail: null };
   }
-  if (findAllowedKasEmployee(cleanEmail)) {
-    return { isStaticAccount: true, hasStoredPassword: false, password: null, personalEmail: null };
-  }
+  const isStatic = Boolean(findAllowedKasEmployee(cleanEmail));
   const localVault = readLocalHrIssuedVault();
   const localHit = localVault[cleanEmail];
 
@@ -1528,7 +1528,7 @@ export async function getHrIssuedEmployeeCredentials(email: string): Promise<{
   if (cloudRes.ok && cloudRes.hasStoredPassword && cloudRes.password) {
     saveLocalHrIssuedCredentials(cleanEmail, cloudRes.password, cloudRes.personalEmail || undefined);
     return {
-      isStaticAccount: Boolean(cloudRes.isStaticAccount),
+      isStaticAccount: isStatic || Boolean(cloudRes.isStaticAccount),
       hasStoredPassword: true,
       password: cloudRes.password,
       personalEmail: cloudRes.personalEmail || localHit?.personalEmail || null,
@@ -1536,14 +1536,14 @@ export async function getHrIssuedEmployeeCredentials(email: string): Promise<{
   }
   if (localHit?.password) {
     return {
-      isStaticAccount: false,
+      isStaticAccount: isStatic,
       hasStoredPassword: true,
       password: localHit.password,
       personalEmail: localHit.personalEmail || cloudRes.personalEmail || null,
     };
   }
   return {
-    isStaticAccount: Boolean(cloudRes.isStaticAccount),
+    isStaticAccount: isStatic || Boolean(cloudRes.isStaticAccount),
     hasStoredPassword: false,
     password: null,
     personalEmail: cloudRes.personalEmail || null,
@@ -1565,6 +1565,7 @@ export async function provisionNewlyAddedHrEmployeeAccount(input: {
   branch?: string;
   sendCredentialsEmail?: boolean;
   portalUrl?: string;
+  allowStaticPasswordReset?: boolean;
 }): Promise<{
   ok: boolean;
   email: string;
@@ -1598,8 +1599,15 @@ export async function provisionNewlyAddedHrEmployeeAccount(input: {
   const deptDef = CORPORATE_DEPARTMENTS[departmentId] || CORPORATE_DEPARTMENTS.crm;
   const staticMatch = findAllowedKasEmployee(cleanEmail);
 
-  // Never overwrite password hash of one of the 68 static directory accounts
-  if (!staticMatch && input.initialPassword.trim().length >= 8) {
+  // For explicit HR/Admin password issuance on static accounts (`allowStaticPasswordReset`), store vault credentials without altering static directory RBAC
+  if (staticMatch && input.allowStaticPasswordReset && input.initialPassword.trim().length >= 8) {
+    saveLocalHrIssuedCredentials(cleanEmail, input.initialPassword.trim(), cleanPersonalEmail || undefined);
+    try {
+      saveCustomEmployeePassword(cleanEmail, input.initialPassword.trim());
+    } catch {
+      // cloud provisioning still sets password if valid
+    }
+  } else if (!staticMatch && input.initialPassword.trim().length >= 8) {
     saveLocalHrIssuedCredentials(cleanEmail, input.initialPassword.trim(), cleanPersonalEmail || undefined);
     try {
       saveCustomEmployeePassword(cleanEmail, input.initialPassword.trim());
@@ -1650,10 +1658,11 @@ export async function provisionNewlyAddedHrEmployeeAccount(input: {
     departmentId,
     employeeCode: input.employeeCode,
     branch: input.branch || 'الفرع الرئيسي - الرياض',
-    defaultTab: deptDef.defaultTab,
-    defaultTabTitle: deptDef.defaultTabTitle,
+    defaultTab: staticMatch?.defaultTab || deptDef.defaultTab,
+    defaultTabTitle: staticMatch?.defaultTabTitle || deptDef.defaultTabTitle,
     sendCredentialsEmail: input.sendCredentialsEmail !== false,
     portalUrl: input.portalUrl || 'https://kas-erp.com',
+    allowStaticPasswordReset: Boolean(input.allowStaticPasswordReset),
   });
 
   return {
@@ -3457,6 +3466,14 @@ export const authService = {
     queryClient.clear();
     erpIndexedStorage.resetSessionRuntimeCaches();
     multiTierCacheEngine.invalidateAll();
+    if (typeof window !== 'undefined' && import.meta.env?.MODE !== 'test') {
+      void fetch('/api/auth/supabase-session', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout_edge_cookie' }),
+      }).catch(() => {});
+    }
     await signOutFirebase();
     window.dispatchEvent(new CustomEvent('alsulaim-auth-updated', { detail: { profile: null } }));
     if (!isSupabaseConfigured) return { error: null };
@@ -3838,7 +3855,23 @@ export const authService = {
 
     if (!isSupabaseConfigured) return { session: null, error: null };
     try {
-      const { data: { session }, error } = await supabase.auth.getSession();
+      let { data: { session }, error } = await supabase.auth.getSession();
+
+      // Seamless Cross-Subdomain SSO across *.kas-erp.com (e.g. kas-erp.com -> saf.kas-erp.com):
+      // Recover verified HMAC HttpOnly `.kas-erp.com` cookie when opening a company subdomain
+      const isTestEnv = Boolean((import.meta as any)?.env?.VITEST || import.meta.env?.MODE === 'test');
+      const explicitLogout =
+        typeof sessionStorage !== 'undefined' &&
+        sessionStorage.getItem('ALSULAIM_EXPLICIT_LOGOUT') === 'true';
+      if (!session?.user && !isTestEnv && !explicitLogout && typeof window !== 'undefined') {
+        const edgeRecovered = await recoverSupabaseSessionFromEdgeOrGoogle().catch(() => null);
+        if (edgeRecovered?.ok) {
+          const refreshed = await supabase.auth.getSession();
+          session = refreshed.data.session;
+          error = refreshed.error;
+        }
+      }
+
       if (session?.user) {
         const cachedSame = this.getCurrentUser();
         if (
@@ -3854,6 +3887,20 @@ export const authService = {
           ? { data: null }
           : await this.getUserProfile(session.user.id);
         const resolvedProfile = profile || buildProfileFromAuthUser(session.user, session.user.email || '');
+
+        // Enforce strict company subdomain access check on cross-subdomain SSO
+        if (typeof window !== 'undefined') {
+          const hostCtx = resolvePortalContextFromHostname(window.location?.hostname);
+          const subCode = (hostCtx?.portalCode || '').trim().toUpperCase();
+          if (['SAF', 'TOP', 'YAQ', 'DAR', 'KAS'].includes(subCode)) {
+            const access = this.validateCompanyAccess(resolvedProfile, subCode);
+            if (!access.allowed) {
+              await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+              return { session: null, error: null };
+            }
+          }
+        }
+
         cacheProfile(resolvedProfile);
         markBrowserSessionAuthenticated();
         return {

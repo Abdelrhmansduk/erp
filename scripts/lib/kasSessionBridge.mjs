@@ -752,6 +752,11 @@ export async function kasSessionBridge({
     'Content-Type': 'application/json',
   };
 
+  // 0-logout. Clear cross-subdomain HttpOnly kas_edge_session cookie on explicit sign-out
+  if (cleanAction === 'logout_edge_cookie') {
+    return { status: 200, body: { ok: true, loggedOut: true } };
+  }
+
   // 0. Cryptographically verified HMAC HttpOnly Edge Session Cookie -> mint fresh Supabase session OTP hash
   if (cleanAction === 'resume_edge_cookie') {
     const trustedCookieEmail = String(verifiedEdgeEmail || '').trim().toLowerCase();
@@ -975,18 +980,40 @@ export async function kasSessionBridge({
     if (KAS_BRIDGE_EXCLUDED_EMAILS.includes(targetEmail)) {
       return { status: 403, body: { ok: false, error: 'Excluded email address' } };
     }
-    if (hashes && hashes[targetEmail]) {
-      // Never overwrite one of the 68 static directory employee password digests
+    if (hashes && hashes[targetEmail] && !prov.allowStaticPasswordReset) {
+      // Never overwrite one of the 68 static directory employee password digests during automated bulk sync
       return {
         status: 200,
         body: { ok: true, provisioned: false, skippedStaticAccount: true, email: targetEmail },
+      };
+    }
+    const executiveProtectedEmails = [
+      'khalid@kas.sa',
+      'a.salif.dev@kas.sa',
+      'hani@kas.sa',
+      'n.alshetwi@kas.sa',
+    ];
+    const callerEmailLower = String(callerUser?.email || '').trim().toLowerCase();
+    const callerIsExecutive =
+      executiveProtectedEmails.includes(callerEmailLower) ||
+      String(callerUser?.app_metadata?.department_id || '').trim().toLowerCase() === 'executive';
+    if (executiveProtectedEmails.includes(targetEmail) && !callerIsExecutive) {
+      return {
+        status: 403,
+        body: { ok: false, error: 'Only Executive Leadership may rotate an Executive account password' },
       };
     }
     if (!initialPass || initialPass.length < 8 || initialPass.length > 256) {
       return { status: 400, body: { ok: false, error: 'Initial password must be at least 8 characters' } };
     }
 
-    const rawComp = String(prov.companyId || 'SAF').trim().toUpperCase();
+    const staticCanonicalMeta =
+      hashes && hashes[targetEmail] ? resolveKasBridgeEmployeeMeta(targetEmail, employeeMeta) : null;
+    const rawComp = String(
+      staticCanonicalMeta?.company_id || prov.companyId || 'SAF'
+    )
+      .trim()
+      .toUpperCase();
     const isGroupComp = rawComp === 'ALL' || rawComp === 'HQ' || rawComp === 'HOLDING';
     const validComp = isGroupComp
       ? 'all'
@@ -997,8 +1024,12 @@ export async function kasSessionBridge({
       return { status: 403, body: { ok: false, error: 'Cannot provision employee outside your authorized company scope' } };
     }
 
-    const validDepts = ['finance', 'recruitment', 'rental', 'ats', 'hr', 'crm', 'shelter', 'tenders', 'executive'];
-    const rawDept = String(prov.departmentId || 'crm').trim().toLowerCase();
+    const validDepts = ['finance', 'recruitment', 'rental', 'ats', 'hr', 'crm', 'shelter', 'logistics', 'tenders', 'executive'];
+    const rawDept = String(
+      staticCanonicalMeta?.department_id || prov.departmentId || 'crm'
+    )
+      .trim()
+      .toLowerCase();
     const targetDept = validDepts.includes(rawDept) ? rawDept : 'crm';
     const fullNameAr = String(prov.fullNameAr || targetEmail.split('@')[0]).trim().slice(0, 140);
     const fullNameEn = String(prov.fullNameEn || '').trim().slice(0, 140);
@@ -1514,6 +1545,20 @@ export async function kasSessionBridge({
   let valid = await kasBridgeVerifyPassword(hashes || {}, cleanEmail, cleanPass);
   let verifiedViaGoTrueCustomPass = false;
   let dynamicAllowedRow = null;
+
+  // Check encrypted HR/Admin vault cipher (`hr_vault_cipher` in public.kas_allowed_emails) when password was issued/rotated in Employee 360 / IAM
+  if (!valid) {
+    dynamicAllowedRow = await kasBridgeFindAllowedEmailRow(supabaseUrl, serviceKey, cleanEmail);
+    if (dynamicAllowedRow?.payload?.hr_vault_cipher) {
+      const vaultPlain = await kasBridgeDecryptHrVaultSecret(
+        serviceKey,
+        dynamicAllowedRow.payload.hr_vault_cipher
+      );
+      if (vaultPlain && kasBridgeTimingSafeEqual(vaultPlain, cleanPass)) {
+        valid = true;
+      }
+    }
+  }
 
   if (!valid && allowGoTrueFallback === true && hashes && hashes[cleanEmail]) {
     const tokenCheck = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=password`, {

@@ -527,6 +527,18 @@ async function verifyEdgeSessionToken(secret, token) {
   }
 }
 
+function resolveEdgeCookieDomainAttr(requestUrl) {
+  try {
+    const host = new URL(String(requestUrl || 'https://kas-erp.com')).hostname.toLowerCase();
+    if (host === 'kas-erp.com' || host.endsWith('.kas-erp.com')) {
+      return 'Domain=.kas-erp.com; ';
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return '';
+}
+
 export async function buildKasEdgeSessionCookie(env, requestUrl, { email, companyId = null, jkt = null, ttlSeconds = 28800 }) {
   const secret = getEdgeSessionHmacSecret(env);
   const cleanEmail = String(email || '').trim().toLowerCase();
@@ -541,12 +553,14 @@ export async function buildKasEdgeSessionCookie(env, requestUrl, { email, compan
   });
   if (!token) return '';
   const isHttps = !String(requestUrl || '').startsWith('http://');
-  return `${KAS_EDGE_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; ${isHttps ? 'Secure; ' : ''}SameSite=Lax; Max-Age=${ttlSeconds}`;
+  const domainAttr = resolveEdgeCookieDomainAttr(requestUrl);
+  return `${KAS_EDGE_SESSION_COOKIE}=${encodeURIComponent(token)}; ${domainAttr}Path=/; HttpOnly; ${isHttps ? 'Secure; ' : ''}SameSite=Lax; Max-Age=${ttlSeconds}`;
 }
 
 function clearKasEdgeSessionCookie(requestUrl) {
   const isHttps = !String(requestUrl || '').startsWith('http://');
-  return `${KAS_EDGE_SESSION_COOKIE}=; Path=/; HttpOnly; ${isHttps ? 'Secure; ' : ''}SameSite=Lax; Max-Age=0`;
+  const domainAttr = resolveEdgeCookieDomainAttr(requestUrl);
+  return `${KAS_EDGE_SESSION_COOKIE}=; ${domainAttr}Path=/; HttpOnly; ${isHttps ? 'Secure; ' : ''}SameSite=Lax; Max-Age=0`;
 }
 
 /**
@@ -3641,10 +3655,15 @@ export default {
           silentProbe: Boolean(body?.silentProbe),
         });
         const extraHeaders = {};
-        if (
+        const reqAction = String(body?.action || 'password').trim().toLowerCase();
+        if (reqAction === 'logout_edge_cookie') {
+          extraHeaders['Set-Cookie'] = clearKasEdgeSessionCookie(request.url);
+        } else if (
           result.status === 200 &&
           result.body?.ok &&
-          String(body?.action || 'password').trim().toLowerCase() !== 'provision_hr_employee'
+          reqAction !== 'provision_hr_employee' &&
+          reqAction !== 'get_hr_employee_credentials' &&
+          reqAction !== 'sync_visibility_permissions'
         ) {
           const sessionEmail = String(result.body?.email || body?.email || '').trim().toLowerCase();
           const cookieStr = await buildKasEdgeSessionCookie(env, request.url, {

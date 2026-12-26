@@ -17,6 +17,7 @@ import {
   type VisibilityDepartmentId,
 } from '../../services/moduleVisibility';
 import { authService } from '../../services/authService';
+import { Employee360CredentialsPanel } from '../hr/Employee360CredentialsPanel';
 
 interface UserScopeEditModalProps {
   user: IamUser;
@@ -521,6 +522,24 @@ export const UserScopeEditModal: React.FC<UserScopeEditModalProps> = ({
               })}
             </div>
           </div>
+
+          {/* Section 5C: Direct Employee Credentials & Password Vault (View / Generate / Copy / Activate) */}
+          <Employee360CredentialsPanel
+            employee={{
+              id: user.id,
+              employee_code: user.id,
+              name: fullName,
+              email,
+              phone,
+              job_title: jobTitle,
+            }}
+            companyCode={selectedCompanies[0] || 'SAF'}
+            companyNameAr={
+              ALL_COMPANIES.find((c) => c.code === selectedCompanies[0])?.name ||
+              'مجموعة خالد السليم القابضة'
+            }
+            compact
+          />
 
           {/* Section 6: Exceptions & Expiration Override */}
           <div className="p-4 rounded-2xl bg-[#f3f3f3] border border-[#e0e0e0] space-y-3">
