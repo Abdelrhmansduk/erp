@@ -1039,6 +1039,72 @@ const ttsPlugin = () => ({
         return;
       }
 
+      // Local Dev Parity for Activation & 2FA Email OTP (/api/auth/activation-otp) via Support Email
+      if (req.url && (req.url.startsWith('/api/auth/activation-otp') || req.url.startsWith('/api/webauthn/'))) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        try {
+          const rawBody =
+            req.method === 'POST'
+              ? await new Promise<string>((resolve) => {
+                  let buf = '';
+                  req.on('data', (chunk: any) => {
+                    buf += chunk;
+                  });
+                  req.on('end', () => resolve(buf));
+                })
+              : '{}';
+          const parsedBody = JSON.parse(rawBody || '{}');
+          const devOtpKvStore: Map<string, string> =
+            (globalThis as any).__KAS_DEV_OTP_KV__ ||
+            ((globalThis as any).__KAS_DEV_OTP_KV__ = new Map<string, string>());
+          const devKv = {
+            get: async (k: string) => devOtpKvStore.get(k) ?? null,
+            put: async (k: string, v: string) => {
+              devOtpKvStore.set(k, v);
+            },
+            delete: async (k: string) => {
+              devOtpKvStore.delete(k);
+            },
+          };
+          // @ts-ignore - pure ESM Node helper
+          const bridge = await import('./scripts/lib/kasSessionBridge.mjs');
+          // @ts-ignore - pure ESM Node helper
+          const wa = await import('./scripts/lib/kasWebAuthnGateway.mjs');
+          const fsMod = await import('node:fs');
+          const hashes = bridge.extractKasEmployeeHashes(
+            fsMod.readFileSync('./src/config/kasEmployeePasswordHashes.ts', 'utf8')
+          );
+          const cleanPath = req.url.split('?')[0];
+          const host = String(req.headers?.host || 'localhost:5180');
+          const out = await wa.handleKasWebAuthnGateway({
+            method: req.method,
+            pathname: cleanPath,
+            origin: `http://${host}`,
+            hostname: host.replace(/:\d+$/, ''),
+            ip: '127.0.0.1',
+            colo: 'LOCAL',
+            body: parsedBody,
+            authHeader: req.headers['authorization'] || '',
+            kv: devKv,
+            supabaseUrl: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '',
+            serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '',
+            hashes,
+            verifyPasswordFn: bridge.kasBridgeVerifyPassword || null,
+            resendApiKey: process.env.RESEND_API_KEY || '',
+            resendFromEmail:
+              process.env.RESEND_SUPPORT_EMAIL ||
+              process.env.RESEND_FROM_EMAIL ||
+              'KAS Technical Support <support@kas-erp.com>',
+          });
+          res.statusCode = out.status || 200;
+          res.end(JSON.stringify(out.body || {}));
+        } catch (err: any) {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ ok: false, errorAr: err?.message || 'OTP gateway error' }));
+        }
+        return;
+      }
+
       // Server-Side External Agency Authentication Gateway (service_role only)
       if (req.url && req.url.startsWith('/api/external-agency-auth') && req.method === 'POST') {
         const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';

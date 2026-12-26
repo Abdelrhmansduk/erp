@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { handleKasWebAuthnGateway } from '../../../scripts/lib/kasWebAuthnGateway.mjs';
+// @ts-expect-error pure ESM Node/Edge session bridge module
+import { kasSessionBridge } from '../../../scripts/lib/kasSessionBridge.mjs';
 import { bytesToBase64Url, computeEmployeeUserHandle } from '../webAuthnBiometricService';
 
 function createInMemoryKv() {
@@ -346,5 +348,54 @@ describe('Server-Side Cloudflare Edge WebAuthn & Resend Activation OTP Gateway',
       body: { action: 'verify', email: khalidEmail, code: realOtp },
     });
     expect(reuseRes.status).toBe(400);
+  });
+
+  it('dispatches password recovery and magic link security tokens from support@kas-erp.com instead of HR@kas-erp.com', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method || 'GET').toUpperCase();
+        if (url === 'https://api.resend.com/emails' && method === 'POST') {
+          const parsed = JSON.parse(String(init?.body || '{}'));
+          sentResendEmails.push(parsed);
+          return new Response(JSON.stringify({ id: 'resend-support-rec-1' }), { status: 200 });
+        }
+        if (url.includes('/rest/v1/kas_allowed_emails')) {
+          return new Response('[]', { status: 200 });
+        }
+        if (url.includes('/auth/v1/admin/users')) {
+          return new Response(
+            JSON.stringify({ users: [{ id: 'uid-khalid', email: khalidEmail }] }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/auth/v1/admin/generate_link')) {
+          return new Response(JSON.stringify({ hashed_token: 'recovery-otp-token-hash' }), {
+            status: 200,
+          });
+        }
+        if (url.includes('/rest/v1/employees')) {
+          return new Response('[]', { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      })
+    );
+
+    const recRes = await kasSessionBridge({
+      supabaseUrl,
+      serviceKey,
+      hashes: { [khalidEmail]: 'a'.repeat(64) },
+      email: khalidEmail,
+      action: 'send_password_recovery',
+      resendApiKey: 're_test_123',
+      resendFromEmail: 'KAS Holding HR <HR@kas-erp.com>',
+    });
+
+    expect(recRes.status).toBe(200);
+    expect(sentResendEmails).toHaveLength(1);
+    expect(sentResendEmails[0].from).toBe('KAS Technical Support <support@kas-erp.com>');
+    expect(sentResendEmails[0].from?.toLowerCase()).not.toContain('hr@');
+    expect(sentResendEmails[0].reply_to).toEqual(['support@kas-erp.com', 'support@kas.sa']);
   });
 });
