@@ -287,6 +287,24 @@ export function isBannedLegacyDemoRecord(entityOrTableKey: string, row: any): bo
   const idSet = BANNED_LEGACY_DEMO_IDS_BY_TABLE[entityOrTableKey];
   if (idSet && idSet.has(idStr)) return true;
 
+  if (
+    entityOrTableKey === 'contracts' ||
+    entityOrTableKey === 'recruitment_contracts' ||
+    entityOrTableKey === 'recruitment-contracts'
+  ) {
+    const unpacked = row.payload && typeof row.payload === 'object' ? { ...row.payload, ...row } : row;
+    const src = String(unpacked.source || '').trim();
+    const clientName = String(unpacked.client_name || '').trim();
+    const maidName = String(unpacked.maid_name || unpacked.worker_name || '').trim();
+    const musanedNo = String(unpacked.musaned_number || unpacked.musaned_contract_no || '').trim();
+    const compUpper = String(unpacked.company_id || unpacked.companyId || '').trim().toUpperCase();
+    // Purge legacy SAF B2B partnership stubs & unattributed empty RPA stubs so real SAF-CNT-* records appear cleanly
+    if (compUpper === 'SAF' && idStr.startsWith('MSN-PRT-')) return true;
+    if (clientName.includes('شركة السفير الماسي للاستقدام')) return true;
+    if (src === 'MUSANED_RPA_AUTO' && clientName === 'عميل مساند' && !maidName) return true;
+    if (compUpper === 'SAF' && src === 'MUSANED_RPA_AUTO' && !maidName && !musanedNo) return true;
+  }
+
   if (entityOrTableKey === 'legal_undertakings') {
     const unpacked = row.payload && typeof row.payload === 'object' ? { ...row.payload, ...row } : row;
     const hash = String(unpacked.compliance_hash || '').trim().toUpperCase();
@@ -716,6 +734,30 @@ export function normalizeTableRecordFields(tableName: string, r: any): any {
       code: resolvedCode || undefined,
       subtext: resolvedSubtext || undefined,
       status: r.status || 'نشط',
+    };
+  }
+
+  if (
+    tableName === 'contracts' ||
+    tableName === 'recruitment_contracts' ||
+    tableName === 'recruitment-contracts'
+  ) {
+    const resolvedWorker =
+      String(r.maid_name || r.worker_name || '').trim() || 'قيد تعيين العاملة';
+    const resolvedPassport =
+      String(r.maid_passport || r.passport_number || r.passport_no || '').trim() || undefined;
+    const resolvedMusaned =
+      String(r.musaned_number || r.musaned_contract_no || '').trim() ||
+      (r.visa_number ? `تأشيرة ${String(r.visa_number).trim()}` : undefined);
+    const resolvedAmount = Number(r.amount ?? r.total_amount ?? r.total ?? 0);
+    return {
+      ...r,
+      maid_name: resolvedWorker,
+      worker_name: r.worker_name || resolvedWorker,
+      maid_passport: resolvedPassport,
+      musaned_number: resolvedMusaned,
+      amount: resolvedAmount,
+      total_amount: Number(r.total_amount ?? resolvedAmount),
     };
   }
 
@@ -2639,23 +2681,40 @@ export const realErpDataStore = {
           let pending = inFlightRemoteReads.get(cacheKey);
           if (!pending) {
             pending = (async () => {
-              let query = supabase
-                .from(supabaseTable)
-                .select('*')
-                .order('created_at', { ascending: false, nullsFirst: false });
-              if (
-                activeCompany &&
-                activeCompany !== 'all' &&
-                !NO_COMPANY_ID_TABLES.has(supabaseTable)
-              ) {
-                if (!UUID_SCOPED_TABLES.has(supabaseTable) || isUuidValue(activeCompany)) {
-                  query = query.eq('company_id', activeCompany);
+              const buildBaseQuery = () => {
+                let q = supabase
+                  .from(supabaseTable)
+                  .select('*')
+                  .order('created_at', { ascending: false, nullsFirst: false });
+                if (
+                  activeCompany &&
+                  activeCompany !== 'all' &&
+                  !NO_COMPANY_ID_TABLES.has(supabaseTable)
+                ) {
+                  if (!UUID_SCOPED_TABLES.has(supabaseTable) || isUuidValue(activeCompany)) {
+                    q = q.eq('company_id', activeCompany);
+                  }
                 }
-              }
-              const { data, error } = await query;
+                return q;
+              };
+
+              const { data, error } = await buildBaseQuery().range(0, 999);
               if (!error && Array.isArray(data)) {
-                recentRemoteReads.set(cacheKey, { ts: Date.now(), rows: data });
-                return data;
+                let allRows = data;
+                // Fetch remaining pages for large contract datasets (e.g. 4,009 SAF contracts)
+                if (supabaseTable === 'contracts' && data.length === 1000) {
+                  for (let offset = 1000; offset < 5000; offset += 1000) {
+                    const { data: nextPage, error: nextErr } = await buildBaseQuery().range(
+                      offset,
+                      offset + 999
+                    );
+                    if (nextErr || !Array.isArray(nextPage) || nextPage.length === 0) break;
+                    allRows = allRows.concat(nextPage);
+                    if (nextPage.length < 1000) break;
+                  }
+                }
+                recentRemoteReads.set(cacheKey, { ts: Date.now(), rows: allRows });
+                return allRows;
               }
               if (isMissingTableError(error)) {
                 markRemoteTableMissing(supabaseTable);

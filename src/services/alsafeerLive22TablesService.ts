@@ -599,26 +599,101 @@ export async function syncAlSafeerOperationalSliceToErp(): Promise<AlSafeerErpSy
       status: 'نشط',
     }));
 
-  const contractRecords = contractsBundle.rows.slice(0, 250).map((r) => ({
-    id: `SAF-CNT-${r.contract_no}`,
-    company_id: 'SAF',
-    contract_number: String(r.contract_no),
-    musaned_number: String(r.musaned_no || r.contract_no),
-    client_name: String(r.customer_name_ar || ''),
-    client_national_id: String(r.customer_national_id || ''),
-    client_phone: String(r.customer_mobile || ''),
-    nationality: String(r.nationality_ar || ''),
-    profession: String(r.profession_ar || ''),
-    maid_name: String(r.worker_name || 'قيد التعيين'),
-    external_office: String(r.foreign_agent || ''),
-    visa_number: String(r.visa_no || ''),
-    created_at: String(r.created_date || ''),
-    stage: String(r.status_ar || 'نشط'),
-    amount: Number(r.total_amount_sar) || 0,
-    total_amount: Number(r.total_amount_sar) || 0,
-    created_by_name: String(r.created_by_ar || ''),
-    branch: 'شركة السفير الماسي للاستقدام',
-  }));
+  const followupByNo = new Map<string, Record<string, unknown>>();
+  for (const f of followupsBundle.rows) {
+    const k = String(f.contract_no || '').trim();
+    if (k && !followupByNo.has(k)) followupByNo.set(k, f);
+  }
+  const liquidityByNo = new Map<string, Record<string, unknown>>();
+  for (const l of liquidityBundle.rows) {
+    const k = String(l.contract_no || '').trim();
+    if (k && !liquidityByNo.has(k)) liquidityByNo.set(k, l);
+  }
+  const warrantyByNo = new Map<string, Record<string, unknown>>();
+  for (const w of warrantiesBundle.rows) {
+    const k = String(w.contract_no || '').trim();
+    if (k && !warrantyByNo.has(k)) warrantyByNo.set(k, w);
+  }
+
+  const parseMdyToIso = (raw: unknown): string => {
+    const s = String(raw || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (!m) return '';
+    const p1 = Number(m[1]);
+    const p2 = Number(m[2]);
+    const yr = Number(m[3]);
+    const mo = p1 > 12 ? p2 : p1;
+    const dy = p1 > 12 ? p1 : p2;
+    return `${String(yr).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(dy).padStart(2, '0')}`;
+  };
+
+  const contractRecords = contractsBundle.rows.slice(0, 250).map((r) => {
+    const cNo = String(r.contract_no || '').trim();
+    const fol = followupByNo.get(cNo);
+    const liq = liquidityByNo.get(cNo);
+    const war = warrantyByNo.get(cNo);
+    const statusAr = String(r.status_ar || '').trim();
+    const musanedNo = String(r.musaned_no || '').trim();
+    const visaNo = String(r.visa_no || fol?.visa_no || '').trim();
+    const arrivalIso = parseMdyToIso(r.arrival_date);
+    const hasWarranty = Boolean(war && Number(war.days_remaining) > 0);
+    let canonicalStage = 'عقود جديدة';
+    if (statusAr.includes('ملغ') || statusAr.includes('مرتجع')) {
+      canonicalStage = 'مرتجع';
+    } else if (statusAr.includes('تذكرة') && !arrivalIso) {
+      canonicalStage = 'تذكرة';
+    } else if (statusAr === 'تم الوصول' || statusAr.startsWith('تم الوصول') || arrivalIso) {
+      canonicalStage = hasWarranty ? 'وصول' : 'مكتمل';
+    } else if (statusAr.includes('تفييز') || statusAr.includes('سفارة')) {
+      canonicalStage = 'تفييز';
+    } else if (
+      statusAr.includes('تفويض') ||
+      statusAr.includes('ارسال العقد') ||
+      statusAr.includes('TESDA') ||
+      statusAr.includes('OWWA') ||
+      statusAr.includes('الفحص')
+    ) {
+      canonicalStage = 'تفويض';
+    } else if (
+      statusAr.includes('تم سداد') ||
+      statusAr.includes('تم الدفع') ||
+      statusAr === 'موقع' ||
+      Boolean(musanedNo)
+    ) {
+      canonicalStage = 'مساند';
+    }
+
+    const totalAmt = Number(r.total_amount_sar) || Number(liq?.contract_total_sar) || 0;
+    const creatorName = String(r.created_by_ar || '').trim();
+    const workerLabel = String(r.worker_name || fol?.worker_name || '').trim() || 'قيد تعيين العاملة';
+
+    return {
+      id: `SAF-CNT-${cNo}`,
+      company_id: 'SAF',
+      contract_number: cNo,
+      musaned_number: musanedNo || (visaNo ? `تأشيرة ${visaNo}` : `عقد ${cNo}`),
+      client_name: String(r.customer_name_ar || fol?.customer_name_ar || ''),
+      client_national_id: String(r.customer_national_id || fol?.customer_national_id || ''),
+      client_phone: String(r.customer_mobile || fol?.customer_mobile || ''),
+      nationality: String(r.nationality_ar || 'أثيوبيا'),
+      profession: String(r.profession_ar || 'عاملة منزلية'),
+      maid_name: workerLabel,
+      worker_name: workerLabel,
+      external_office: String(r.foreign_agent || fol?.foreign_agent || ''),
+      visa_number: visaNo,
+      created_at: parseMdyToIso(r.created_date) || '2026-12-01',
+      stage: canonicalStage,
+      warranty_status: hasWarranty ? `ساري (${war?.days_remaining} يوم)` : 'نشط',
+      payment_status: totalAmt > 0 && canonicalStage !== 'عقود جديدة' ? 'مدفوع' : 'بانتظار السداد',
+      amount: totalAmt,
+      total_amount: totalAmt,
+      created_by_ar: creatorName || undefined,
+      sales_rep: creatorName || undefined,
+      created_by_name: creatorName,
+      branch: 'شركة السفير الماسي للاستقدام',
+    };
+  });
 
   const customerRecords = customersBundle.rows.slice(0, 250).map((r) => ({
     id: `SAF-CUS-${r.customer_key}`,

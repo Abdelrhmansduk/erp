@@ -185,6 +185,8 @@ export const RecruitmentContractsPage: React.FC = () => {
   const [showSoundAlertsModal, setShowSoundAlertsModal] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const CONTRACTS_PAGE_SIZE = 50;
   const [showAddModal, setShowAddModal] = useState(() => storeActiveTab === 'create-contract');
   const [editingContract, setEditingContract] = useState<RecruitmentContractItem | null>(null);
   const [selectedContractForPrint, setSelectedContractForPrint] = useState<RecruitmentContractItem | null>(null);
@@ -1190,13 +1192,24 @@ export const RecruitmentContractsPage: React.FC = () => {
   const getFilteredContracts = () => {
     const allowedTrackStages =
       MusanedLifecycleEngine.ROLE_TRACK_DEFINITIONS[selectedRoleTrack]?.uiStages || STAGES_LIST;
+    const q = searchQuery.trim().toLowerCase();
 
     return contracts.filter((c) => {
+      const cNo = String(c.contract_number || '');
+      const cClient = String(c.client_name || '');
+      const cPhone = String(c.client_phone || '');
+      const cMaid = String(c.maid_name || '');
+      const cMusaned = String(c.musaned_number || '');
+      const cPass = String(c.maid_passport || '');
+
       const matchesSearch =
-        c.contract_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        c.client_name.includes(searchQuery) ||
-        c.maid_name.includes(searchQuery) ||
-        (c.maid_passport && c.maid_passport.includes(searchQuery));
+        !q ||
+        cNo.toLowerCase().includes(q) ||
+        cMusaned.toLowerCase().includes(q) ||
+        cClient.toLowerCase().includes(q) ||
+        cPhone.includes(q) ||
+        cMaid.toLowerCase().includes(q) ||
+        cPass.toLowerCase().includes(q);
 
       if (!matchesSearch) return false;
 
@@ -1227,6 +1240,12 @@ export const RecruitmentContractsPage: React.FC = () => {
   };
 
   const currentDisplayList = getFilteredContracts();
+  const totalPages = Math.max(1, Math.ceil(currentDisplayList.length / CONTRACTS_PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedDisplayList = currentDisplayList.slice(
+    (safeCurrentPage - 1) * CONTRACTS_PAGE_SIZE,
+    safeCurrentPage * CONTRACTS_PAGE_SIZE
+  );
 
   return (
     <div className="space-y-6">
@@ -1618,6 +1637,7 @@ export const RecruitmentContractsPage: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setSelectedRoleTrack(trackKey);
+                    setCurrentPage(1);
                     if (!['all', 'active', 'completed', 'returned'].includes(activeTab)) {
                       setActiveTab('all');
                     }
@@ -1655,7 +1675,10 @@ export const RecruitmentContractsPage: React.FC = () => {
           return (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
+              onClick={() => {
+                setActiveTab(tab.id as any);
+                setCurrentPage(1);
+              }}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -2213,17 +2236,45 @@ export const RecruitmentContractsPage: React.FC = () => {
               <Search className="w-4 h-4 absolute right-3 top-3 text-[#707070]" />
               <input
                 type="text"
-                aria-label="البحث برقم العقد، اسم العميل، اسم العاملة، أو الجواز"
-                placeholder="البحث برقم العقد، اسم العميل، اسم العاملة، أو الجواز..."
+                aria-label="البحث برقم العقد، اسم العميل، الجوال، اسم العاملة، أو الجواز"
+                placeholder="البحث برقم العقد، اسم العميل، الجوال، العاملة، أو مساند..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
                 className="text-input"
                 style={{ width: '100%', height: '36px', minHeight: '36px', borderRadius: '9999px', paddingRight: '36px', fontSize: '12px' }}
               />
             </div>
-            <span className="pill-tag-mint" style={{ fontSize: '11px' }}>
-              العدد المعروض: {currentDisplayList.length} عقد
-            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeCurrentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1 rounded-full text-[11px] font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] disabled:opacity-40 cursor-pointer"
+                  >
+                    السابق
+                  </button>
+                  <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-[#ffffff] text-[#141414] border border-[#e0e0e0]">
+                    صفحة {safeCurrentPage} من {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeCurrentPage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="px-3 py-1 rounded-full text-[11px] font-bold bg-[#f3f3f3] text-[#141414] border border-[#e0e0e0] disabled:opacity-40 cursor-pointer"
+                  >
+                    التالي
+                  </button>
+                </div>
+              )}
+              <span className="pill-tag-mint" style={{ fontSize: '11px' }}>
+                إجمالي العقود المطابقة: {currentDisplayList.length} عقد
+              </span>
+            </div>
           </div>
 
           {viewMode === 'table' ? (
@@ -2232,7 +2283,7 @@ export const RecruitmentContractsPage: React.FC = () => {
                 <thead className="bg-[#f3f3f3] text-[#141414] font-bold border-b border-[#e0e0e0]">
                   <tr>
                     <th className="p-3.5">رقم العقد</th>
-                    <th className="p-3.5">توثيق مساند</th>
+                    <th className="p-3.5">توثيق مساند / التأشيرة</th>
                     <th className="p-3.5">العميل</th>
                     <th className="p-3.5">العاملة</th>
                     <th className="p-3.5">الجنسية والمكتب</th>
@@ -2244,7 +2295,7 @@ export const RecruitmentContractsPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e0e0e0]">
-                  {currentDisplayList.map((c) => {
+                  {paginatedDisplayList.map((c) => {
                     const microSla = musanedLifecycleEngine.evaluateMicroSla({
                       stage: c.stage,
                       createdAtIso: c.created_at,
@@ -2256,13 +2307,22 @@ export const RecruitmentContractsPage: React.FC = () => {
                         : microSla.status === 'WARNING'
                         ? 'warning'
                         : 'success';
+                    const workerDisplay = c.maid_name || 'قيد تعيين العاملة';
+                    const workerSub =
+                      c.maid_passport ||
+                      String((c as unknown as Record<string, unknown>).profession || 'عاملة منزلية');
+                    const musanedDisplay =
+                      c.musaned_number ||
+                      (String((c as unknown as Record<string, unknown>).visa_number || '').trim()
+                        ? `تأشيرة ${String((c as unknown as Record<string, unknown>).visa_number).trim()}`
+                        : 'قيد التوثيق');
 
                     return (
                     <tr key={c.id} className="hover:bg-[#f3f3f3]">
                       <td className="p-3.5 font-mono font-bold text-[#141414]">{c.contract_number}</td>
                       <td className="p-3.5">
                         <span className="pill-tag-shade" style={{ fontFamily: 'monospace', fontSize: '10.5px' }}>
-                          {c.musaned_number || 'MSN-9982'}
+                          {musanedDisplay}
                         </span>
                       </td>
                       <td className="p-3.5">
@@ -2270,16 +2330,16 @@ export const RecruitmentContractsPage: React.FC = () => {
                           <CorporateAvatar name={c.client_name} category={c.client_type || 'أفراد'} isClient size="xs" />
                           <div>
                             <div className="font-bold text-[#141414]">{c.client_name}</div>
-                            <div className="text-[#707070] font-mono">{c.client_phone}</div>
+                            <div className="text-[#707070] font-mono">{c.client_phone || c.delivery_city || ''}</div>
                           </div>
                         </div>
                       </td>
                       <td className="p-3.5">
                         <div className="flex items-center gap-2">
-                          <CorporateAvatar name={c.maid_name} role="عاملة منزلية" isCandidate size="xs" />
+                          <CorporateAvatar name={workerDisplay} role="عاملة منزلية" isCandidate size="xs" />
                           <div>
-                            <div className="font-bold text-[#141414]">{c.maid_name}</div>
-                            <div className="text-[#707070] font-mono">{c.maid_passport}</div>
+                            <div className="font-bold text-[#141414]">{workerDisplay}</div>
+                            <div className="text-[#707070] font-mono text-[11px]">{workerSub}</div>
                           </div>
                         </div>
                       </td>
@@ -2367,7 +2427,7 @@ export const RecruitmentContractsPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
-              {currentDisplayList.map((c) => {
+              {paginatedDisplayList.map((c) => {
                 const microSla = musanedLifecycleEngine.evaluateMicroSla({
                   stage: c.stage,
                   createdAtIso: c.created_at,

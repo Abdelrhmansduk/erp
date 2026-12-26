@@ -371,16 +371,24 @@ export async function distributeMusanedRpaSnapshot(
           );
           branchesTouched.add(companyId);
           const amount = num(pickDeep(full, ['amount', 'totalAmount', 'contractAmount', 'price', 'payment.amount']));
+          const eproLabel = str(pickDeep(full, ['epro.name', 'epro.nameAr', 'epro']));
+          const employerLabel = fullName(
+            pickDeep(full, ['employerFirstNameAr', 'employer.firstNameAr']),
+            pickDeep(full, ['employerLastNameAr', 'employer.familyNameAr', 'employer.lastNameAr']),
+            pickDeep(full, ['employerFirstNameEn', 'employer.firstNameEn']),
+            pickDeep(full, ['employerLastNameEn', 'employer.familyNameEn', 'employer.lastNameEn'])
+          );
           const id = `MSN-PRT-${companyId}-${orderNo}`;
           contracts.set(id, {
             id,
             company_id: companyId,
+            contract_kind: 'B2B_PARTNERSHIP',
             musaned_contract_no: orderNo,
             musaned_number: orderNo,
             contract_number: `${companyId}-PRT-${orderNo.slice(-6)}`,
-            client_name: str(pickDeep(full, ['organization.name', 'organization.nameAr']), 'عقد ارتباط مساند'),
+            client_name: employerLabel || (eproLabel ? `اتفاقية وكالة: ${eproLabel}` : 'عقد ارتباط مساند'),
             maid_name: str(pickDeep(full, ['candidateName', 'candidate.name'])),
-            external_office: str(pickDeep(full, ['epro.name', 'epro.nameAr', 'epro'])),
+            external_office: eproLabel,
             nationality: str(pickDeep(full, ['nationality.nameAr', 'nationality.nameEn', 'nationality'])),
             amount: amount || undefined,
             total_amount: amount || undefined,

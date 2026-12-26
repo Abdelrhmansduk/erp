@@ -10,6 +10,7 @@ import {
   isSidebarDepartmentAllowedForEmployee,
   MOATH_MARKETING_CLIENTS_EMAIL,
 } from '../employeeDataScopeEngine';
+import { isBannedLegacyDemoRecord, normalizeTableRecordFields } from '../realErpDataStore';
 import contractsBundleJson from '../../../public/data/alsafeer-22-tables/rec_mediation_contracts.json';
 import productivityBundleJson from '../../../public/data/alsafeer-22-tables/rec_employee_productivity.json';
 
@@ -214,5 +215,53 @@ describe('Employee Classification Scope Engine — Company, Job-Role & Moath-Onl
     expect(
       filterErpRecordsForEmployeeScope('arrival_flights', flights, solimanDriver).map((f) => f.id)
     ).toEqual(['f2', 'f3']);
+
+    // Verify synced `contracts` records preserve real Arabic client names for Huzaifa and purge broken RPA stubs
+    expect(
+      isBannedLegacyDemoRecord('contracts', {
+        id: 'MSN-PRT-SAF-719298',
+        company_id: 'SAF',
+        client_name: 'شركة السفير الماسي للاستقدام الايدي العامله',
+        source: 'MUSANED_RPA_AUTO',
+      })
+    ).toBe(true);
+    expect(
+      isBannedLegacyDemoRecord('contracts', {
+        id: 'MSN-EMP-SAF-2005804170',
+        company_id: 'SAF',
+        client_name: 'عميل مساند',
+        maid_name: '',
+        source: 'MUSANED_RPA_AUTO',
+      })
+    ).toBe(true);
+
+    const mappedErpContracts = realContractRows.map((r) =>
+      normalizeTableRecordFields('contracts', {
+        id: `SAF-CNT-${r.contract_no}`,
+        company_id: 'SAF',
+        contract_number: String(r.contract_no),
+        musaned_number: String(r.musaned_no || ''),
+        visa_number: String(r.visa_no || ''),
+        client_name: String(r.customer_name_ar || ''),
+        maid_name: String(r.worker_name || ''),
+        amount: Number(r.total_amount_sar) || 0,
+        created_by_ar: String(r.created_by_ar || ''),
+      })
+    );
+    const huzaifaErpContracts = filterErpRecordsForEmployeeScope(
+      'contracts',
+      mappedErpContracts,
+      huzaifa
+    );
+    expect(huzaifaErpContracts.length).toBe(99);
+    expect(
+      huzaifaErpContracts.every(
+        (c) =>
+          Boolean(c.client_name) &&
+          c.client_name !== 'عميل مساند' &&
+          !c.client_name.includes('شركة السفير الماسي')
+      )
+    ).toBe(true);
+    expect(huzaifaErpContracts.every((c) => Boolean(c.maid_name))).toBe(true);
   });
 });
